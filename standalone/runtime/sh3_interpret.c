@@ -1,6 +1,8 @@
-#include "../gen/sh3_types.h"
+#include "sh3_types.h"
 #include <stdio.h>
 #include <stdlib.h>
+
+#define ctx vm
 
 static inline int32_t sign_extend_8(uint32_t val) {
     return (val & 0x80) ? ((int32_t)val - 0x100) : (int32_t)val;
@@ -285,25 +287,19 @@ static void sh3_exec_insn(Sh3VM *vm, uint32_t inst_pc, uint16_t op, bool *branch
             else if (sub == 0xd) { /* bt/s disp */
                 if (branched) {
                     *branched = true;
-                    if (vm->t) {
-                        uint16_t delay_op = cv1k_read_w_pc(vm, inst_pc + 2);
-                        sh3_exec_insn(vm, inst_pc + 2, delay_op, NULL, NULL);
-                        *target_pc = inst_pc + 4 + i8 * 2;
-                    } else {
-                        *target_pc = inst_pc + 4;
-                    }
+                    bool taken = (vm->t != 0);
+                    uint16_t delay_op = cv1k_read_w_pc(vm, inst_pc + 2);
+                    sh3_exec_insn(vm, inst_pc + 2, delay_op, NULL, NULL);
+                    *target_pc = taken ? (inst_pc + 4 + i8 * 2) : (inst_pc + 4);
                 }
             }
             else if (sub == 0xf) { /* bf/s disp */
                 if (branched) {
                     *branched = true;
-                    if (!vm->t) {
-                        uint16_t delay_op = cv1k_read_w_pc(vm, inst_pc + 2);
-                        sh3_exec_insn(vm, inst_pc + 2, delay_op, NULL, NULL);
-                        *target_pc = inst_pc + 4 + i8 * 2;
-                    } else {
-                        *target_pc = inst_pc + 4;
-                    }
+                    bool taken = (vm->t == 0);
+                    uint16_t delay_op = cv1k_read_w_pc(vm, inst_pc + 2);
+                    sh3_exec_insn(vm, inst_pc + 2, delay_op, NULL, NULL);
+                    *target_pc = taken ? (inst_pc + 4 + i8 * 2) : (inst_pc + 4);
                 }
             }
             break;

@@ -19,6 +19,7 @@ extern "C" {
 	extern uint8_t *g_main_ram;
 	extern uint8_t *g_main_rom;
 	extern uint8_t *g_cache_ram;
+	extern uint32_t g_main_ram_mask;
 	extern void sh3_init_dispatch_table(void);
 	extern int g_sh3_static_rec_enabled;
 	extern uint32_t g_inputs[4];
@@ -489,6 +490,9 @@ static void speedhack_set(UINT32 ram, UINT32 pc)
 
 static INT32 DrvDoReset()
 {
+#if defined(__PS3__) && defined(EPIC12_PPU_WORKER) && EPIC12_PPU_WORKER
+	epic12_drain_worker();
+#endif
 	memset (AllRam, 0, RamEnd - AllRam);
 
 	Sh3Open(0);
@@ -509,6 +513,43 @@ static INT32 DrvDoReset()
 	hold_coin.reset();
 
 	HiscoreReset();
+
+#ifdef SH3_STATIC_REC
+	if (g_sh3_static_rec_enabled && BurnDrvGetTextA(DRV_NAME)) {
+		if (strcmp(BurnDrvGetTextA(DRV_NAME), "ddpdfk") == 0) {
+			if (cv1k_fastboot_preload_ram()) {
+				bprintf(0, _T("[FASTBOOT] Fastboot RAM preload completed successfully!\n"));
+#ifdef __PS3__
+				ps3_mem_diag_print("[FASTBOOT] Fastboot RAM preload completed successfully!\n");
+#endif
+			}
+		} else if (strcmp(BurnDrvGetTextA(DRV_NAME), "mmpork") == 0) {
+			if (cv1k_fastboot_preload_ram_mmpork()) {
+				bprintf(0, _T("[FASTBOOT] mmpork Fastboot RAM preload completed successfully!\n"));
+#ifdef __PS3__
+				ps3_mem_diag_print("[FASTBOOT] mmpork Fastboot RAM preload completed successfully!\n");
+#endif
+			} else {
+				bprintf(0, _T("[BOOT] mmpork clean boot from 0x00000000 (RAM test bypass enabled via cv1k_boot_step)\n"));
+#ifdef __PS3__
+				ps3_mem_diag_print("[BOOT] mmpork clean boot from 0x00000000 (RAM test bypass enabled via cv1k_boot_step)\n");
+#endif
+			}
+		} else if (strcmp(BurnDrvGetTextA(DRV_NAME), "ibara") == 0 || strcmp(BurnDrvGetTextA(DRV_NAME), "ibarao") == 0) {
+			if (cv1k_fastboot_preload_ram_ibara()) {
+				bprintf(0, _T("[FASTBOOT] ibara Fastboot RAM preload completed successfully!\n"));
+#ifdef __PS3__
+				ps3_mem_diag_print("[FASTBOOT] ibara Fastboot RAM preload completed successfully!\n");
+#endif
+			} else {
+				bprintf(0, _T("[BOOT] ibara clean boot from 0x00000000 (ibara_ram_init.bin not found)\n"));
+#ifdef __PS3__
+				ps3_mem_diag_print("[BOOT] ibara clean boot from 0x00000000 (ibara_ram_init.bin not found)\n");
+#endif
+			}
+		}
+	}
+#endif
 
 	return 0;
 }
@@ -727,7 +768,6 @@ static INT32 DrvInit()
 
 	Sh3Close();
 
-	epic12_init((is_type_d) ? 0x1000000 : 0x0800000, (UINT16*)DrvMainRAM, &DrvDips[0]);
 #ifdef __PS3__
 	if (serflash_init_file(Cv1kFlashPath, 0x8400000)) return 1;
 #else
@@ -739,11 +779,14 @@ static INT32 DrvInit()
 	ymz770_set_volume(2.0);
 	ymz770_set_buffered(Sh3TotalCycles, SH3_CLOCK);
 
+	epic12_init((is_type_d) ? 0x1000000 : 0x0800000, (UINT16*)DrvMainRAM, &DrvDips[0]);
+
 #ifdef SH3_STATIC_REC
-	if (BurnDrvGetTextA(DRV_NAME) && (strcmp(BurnDrvGetTextA(DRV_NAME), "ddpdfk") == 0 || strcmp(BurnDrvGetTextA(DRV_NAME), "mmpork") == 0)) {
+	if (BurnDrvGetTextA(DRV_NAME) && (strcmp(BurnDrvGetTextA(DRV_NAME), "ddpdfk") == 0 || strcmp(BurnDrvGetTextA(DRV_NAME), "mmpork") == 0 || strcmp(BurnDrvGetTextA(DRV_NAME), "ibara") == 0 || strcmp(BurnDrvGetTextA(DRV_NAME), "ibarao") == 0)) {
 		g_main_ram = DrvMainRAM;
 		g_main_rom = DrvMainROM;
 		g_cache_ram = DrvCacheRAM;
+		g_main_ram_mask = is_type_d ? 0x00ffffff : 0x007fffff;
 		sh3_init_dispatch_table();
 		g_sh3_static_rec_enabled = 1;
 		bprintf(0, _T("[SH3REC] %s Static Recompiler Active!\n"), BurnDrvGetTextA(DRV_NAME));
@@ -753,6 +796,9 @@ static INT32 DrvInit()
 #endif
 
 	DrvDoReset();
+#ifdef __PS3__
+	ps3_mem_diag_print("[BOOT] DrvInit complete, returning 0\n");
+#endif
 
 	return 0;
 }
@@ -796,7 +842,7 @@ static INT32 DrvFrame()
 {
 #ifdef __PS3__
 	static INT32 ps3_cv1k_frame_count = 0;
-	if (ps3_cv1k_frame_count < 10 || (ps3_cv1k_frame_count % 60) == 0) {
+	if (ps3_cv1k_frame_count < 10 || (!PS3_QUIET_FRAME_LOGS && (ps3_cv1k_frame_count % 60) == 0)) {
 		ps3_mem_diag_print("[CV1K FRAME %d] enter DrvFrame\n", ps3_cv1k_frame_count);
 	}
 #endif
@@ -829,7 +875,10 @@ static INT32 DrvFrame()
 
 		epic12_set_blitterdelay_method(DrvDips[2] & 0x20);
 		epic12_set_blitterdelay((delay) ? ((delay - 1) + 50) : 0, speedhack_burn);
-#ifdef __PS3__
+#if defined(__PS3__) && defined(EPIC12_PPU_WORKER) && EPIC12_PPU_WORKER
+		// Experimental native Cell worker with bounded immutable commands.
+		epic12_set_blitterthreading(DrvDips[1] & 1);
+#elif defined(__PS3__)
 		// PSL1GHT's pthread scheduling can deadlock the CV1000 worker on the
 		// first 128 MiB EPIC12 blit. Execute it synchronously on PS3.
 		epic12_set_blitterthreading(0);
@@ -846,6 +895,9 @@ static INT32 DrvFrame()
 		epic12_set_blitter_sleep_on_busy(!(DrvDips[2] & 0x80));
 	}
 
+#ifdef __PS3__
+	serflash_rsx_warmup();
+#endif
 	{
 		DrvInputs[0] = 0xff;
 		DrvInputs[1] = 0xff;
@@ -891,7 +943,9 @@ static INT32 DrvFrame()
 
 	ps3_bench_phase_begin(0);
 #if defined(__PS3__)
+#if !PS3_QUIET_FRAME_LOGS
 	unsigned long long ps3_run_t0 = ps3_cv1k_tb();
+#endif
 #endif
 	for (INT32 i = 0; i < nInterleave; i++)
 	{
@@ -906,7 +960,7 @@ static INT32 DrvFrame()
 	Sh3SetIRQLine(2, CPU_IRQSTATUS_HOLD);
 
 	ps3_bench_phase_end(0);
-#if defined(__PS3__)
+#if defined(__PS3__) && !PS3_QUIET_FRAME_LOGS
 	{
 		static unsigned long long run_ticks = 0;
 		const unsigned long long now = ps3_cv1k_tb();
@@ -938,6 +992,11 @@ static INT32 DrvFrame()
 	if (DrvDips[1] & 4) { // Thread Sync: Before Draw
 		epic12_wait_blitterthread();
 	}
+#if defined(__PS3__) && defined(EPIC12_PPU_WORKER) && EPIC12_PPU_WORKER
+	// Even on skipped video frames, drain before next-frame DIP/benchmark access.
+	// This host barrier must not clear the guest blitter timer when bit 4 is off.
+	epic12_drain_worker();
+#endif
 
 	if (pBurnDraw) {
 #ifdef __PS3__
@@ -949,6 +1008,8 @@ static INT32 DrvFrame()
 		BurnDrvRedraw();
 		ps3_bench_phase_end(2);
 #ifdef __PS3__
+		/* Frame dumps are requested by the benchmark harness. Do not perform
+		 * synchronous screenshot I/O during ordinary gameplay. */
 		if (ps3_cv1k_frame_count < 10) {
 			ps3_mem_diag_print("[CV1K FRAME %d] after redraw\n", ps3_cv1k_frame_count);
 		}
@@ -957,7 +1018,7 @@ static INT32 DrvFrame()
 
 #ifdef __PS3__
 	ps3_cv1k_frame_count++;
-#if defined(SH3_PPC_DRC_TEST) || defined(__PS3__)
+#if !PS3_QUIET_FRAME_LOGS
 #ifdef SH3_PPC_DRC_TEST
 	if ((ps3_cv1k_frame_count % 60) == 0) Sh3DrcLogCounters((unsigned)ps3_cv1k_frame_count);
 #endif

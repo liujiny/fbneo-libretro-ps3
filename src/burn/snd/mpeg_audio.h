@@ -11,6 +11,8 @@
 
 #pragma once
 
+extern UINT8 (*g_mpeg_audio_read_byte_cb)(UINT32 offset);
+
 class mpeg_audio {
 public:
 	// Accepted layers.  Beware that AMM is incompatible with L2 (and

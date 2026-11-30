@@ -31,7 +31,7 @@ static unsigned epic12_staging_collect_columns(const uint16_t *ram,
         unsigned off = (address + i * 20) & mask;
         if ((off & 1u) || off > bytes || bytes - off < 20) break;
         const uint16_t *p = ram + (off >> 1);
-        if ((p[0] & 0xff00) != 0x1000 || (p[6] & 8191) != 1 ||
+        if ((p[0] & 0xff00) != 0x1000 || (p[1] & 0x0300) != 0 || (p[6] & 8191) != 1 ||
             p[8] != 0x0080 || p[9] != 0x8080) break;
         const int nx = (int16_t)p[4], ny = (int16_t)p[5];
         const unsigned sx = p[2] & 8191, sy = p[3] & 4095;

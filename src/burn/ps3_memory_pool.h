@@ -1,6 +1,11 @@
 #ifndef FBNEO_PS3_MEMORY_POOL_H
 #define FBNEO_PS3_MEMORY_POOL_H
 #include <stddef.h>
+/* Keep startup/error diagnostics; omit synchronous periodic frame logs only
+ * when explicitly requested by the measured release configuration. */
+#ifndef PS3_QUIET_FRAME_LOGS
+#define PS3_QUIET_FRAME_LOGS 0
+#endif
 #ifdef __cplusplus
 extern "C" {
 #endif

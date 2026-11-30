@@ -192,6 +192,115 @@ void Arm9Reset()
 	arm7_core_reset();
 }
 
+#if defined(KOV3_ARM9_STATIC_REC) && KOV3_ARM9_STATIC_REC
+#include "arm9_types.h"
+
+extern "C" void kov3_arm9_vm_ptrs(UINT8 **int_rom, UINT8 **arm_rom, UINT8 **arm_ram, UINT8 **vid_ram, UINT8 **ext_ram, int *ext_rom_ready);
+
+extern "C" uint8_t  arm9_mmio_read8(uint32_t addr)  { return Arm9ReadByte(addr); }
+extern "C" uint16_t arm9_mmio_read16(uint32_t addr) { return Arm9ReadWord(addr); }
+extern "C" uint32_t arm9_mmio_read32(uint32_t addr) { return Arm9ReadLong(addr); }
+extern "C" void arm9_mmio_write8(uint32_t addr, uint8_t val)   { Arm9WriteByte(addr, val); }
+extern "C" void arm9_mmio_write16(uint32_t addr, uint16_t val) { Arm9WriteWord(addr, val); }
+extern "C" void arm9_mmio_write32(uint32_t addr, uint32_t val) { Arm9WriteLong(addr, val); }
+
+static int Arm9Run_normal(int cycles)
+{
+#include "arm7/arm7exec.c"
+}
+
+int Arm9Run(int cycles)
+{
+	if (burn_until_irq) {
+		arm9_total_cycles += cycles;
+		return cycles;
+	}
+	arm7_check_irq_state();
+
+	UINT8 *int_rom = NULL, *arm_rom = NULL, *arm_ram = NULL, *vid_ram = NULL, *ext_ram = NULL;
+	int ext_rom_ready = 0;
+	kov3_arm9_vm_ptrs(&int_rom, &arm_rom, &arm_ram, &vid_ram, &ext_ram, &ext_rom_ready);
+
+	Arm9VM vm;
+	for (int i = 0; i < 15; ++i) vm.r[i] = GetRegister(i);
+	vm.r[15] = arm9.sArmRegister[eR15];
+	vm.pc = arm9.sArmRegister[eR15];
+	vm.cpsr = arm9.sArmRegister[eCPSR];
+	vm.cycles = cycles;
+	vm.exit_code = 0;
+	vm.int_rom = int_rom;
+	vm.arm_rom = arm_rom;
+	vm.arm_ram = arm_ram;
+	vm.vid_ram = vid_ram;
+	vm.ext_ram = ext_ram;
+
+	arm9_end_run = 0;
+	arm9_curr_cycles = 0;
+	arm9_icount = 0;
+	int fallback_cyc = 0;
+
+	while (vm.cycles > 0 && !arm9_end_run) {
+		const uint32_t phys = vm.pc & 0x7FFFFFFFu;
+		Arm9BlockFn fn = NULL;
+		if (phys < 0x00004000u || (ext_rom_ready && phys >= 0x10000000u && phys < 0x11000000u)) {
+			const uint32_t pc_t = (vm.pc & ~1u) | ((vm.cpsr >> 5) & 1u);
+			fn = arm9_find_block(pc_t);
+		}
+		if (__builtin_expect(fn != NULL, 1)) {
+			vm.exit_code = 0;
+			fn(&vm);
+			if (__builtin_expect(vm.exit_code == 2, 0)) {
+				Arm9BurnUntilInterrupt();
+				vm.cycles = 0;
+				break;
+			} else if (__builtin_expect(vm.exit_code != 0, 0)) {
+				for (int i = 0; i < 15; ++i) SetRegister(i, vm.r[i]);
+				arm9.sArmRegister[eR15] = vm.pc;
+				arm9.sArmRegister[eCPSR] = vm.cpsr;
+				int step = Arm9Run_normal(1);
+				vm.cycles -= step;
+				fallback_cyc += step;
+				for (int i = 0; i < 15; ++i) vm.r[i] = GetRegister(i);
+				vm.pc = arm9.sArmRegister[eR15];
+				vm.cpsr = arm9.sArmRegister[eCPSR];
+			} else if (__builtin_expect((arm9.pendingIrq && !(vm.cpsr & 0x80u)) || (arm9.pendingFiq && !(vm.cpsr & 0x40u)), 0)) {
+				for (int i = 0; i < 15; ++i) SetRegister(i, vm.r[i]);
+				arm9.sArmRegister[eR15] = vm.pc;
+				arm9.sArmRegister[eCPSR] = vm.cpsr;
+				arm7_check_irq_state();
+				for (int i = 0; i < 15; ++i) vm.r[i] = GetRegister(i);
+				vm.pc = arm9.sArmRegister[eR15];
+				vm.cpsr = arm9.sArmRegister[eCPSR];
+			}
+		} else {
+			for (int i = 0; i < 15; ++i) SetRegister(i, vm.r[i]);
+			arm9.sArmRegister[eR15] = vm.pc;
+			arm9.sArmRegister[eCPSR] = vm.cpsr;
+			do {
+				int step = Arm9Run_normal(1);
+				vm.cycles -= step;
+				fallback_cyc += step;
+				if (vm.cycles <= 0 || arm9_end_run) break;
+				const uint32_t np = arm9.sArmRegister[eR15] & 0x7FFFFFFFu;
+				if (np < 0x00004000u || (ext_rom_ready && np >= 0x10000000u && np < 0x11000000u)) {
+					const uint32_t npc_t = (arm9.sArmRegister[eR15] & ~1u) | ((arm9.sArmRegister[eCPSR] >> 5) & 1u);
+					if (arm9_find_block(npc_t) != NULL) break;
+				}
+			} while (1);
+			for (int i = 0; i < 15; ++i) vm.r[i] = GetRegister(i);
+			vm.pc = arm9.sArmRegister[eR15];
+			vm.cpsr = arm9.sArmRegister[eCPSR];
+		}
+	}
+
+	for (int i = 0; i < 15; ++i) SetRegister(i, vm.r[i]);
+	arm9.sArmRegister[eR15] = vm.pc;
+	arm9.sArmRegister[eCPSR] = vm.cpsr;
+	int done = cycles - vm.cycles;
+	arm9_total_cycles += (done - fallback_cyc);
+	return done;
+}
+#else
 int Arm9Run(int cycles)
 {
 #if defined FBNEO_DEBUG
@@ -201,6 +310,7 @@ int Arm9Run(int cycles)
 /* include the arm9 core execute code (ARM9_MODE=1 enables ARMv5TE) */
 #include "arm7/arm7exec.c"
 }
+#endif
 
 void arm9_set_irq_line(int irqline, int state)
 {

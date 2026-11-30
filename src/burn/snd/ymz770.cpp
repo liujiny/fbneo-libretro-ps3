@@ -40,6 +40,10 @@ TODO:
 #include "ymz770.h"
 #include "stream.h"
 #include "mpeg_audio.h"
+#if defined(__PS3__) && defined(CV1K_GAME_MMPORK) && !PS3_QUIET_FRAME_LOGS
+#include "ps3_memory_pool.h"
+static unsigned mmpork_audio_frames, mmpork_audio_writes;
+#endif
 
 #define logerror
 
@@ -60,13 +64,13 @@ static void ymz770_sequencer();
 static void ymz774_sequencer();
 static void ymz770_stream_update(INT16 **streams, INT32 samples);
 
-static UINT32 ymz770_get_phrase_offs(int phrase) { return m_rom[(4 * phrase) + 1] << 16 | m_rom[(4 * phrase) + 2] << 8 | m_rom[(4 * phrase) + 3]; }
-static UINT32 ymz770_get_seq_offs(int sqn) { return m_rom[(4 * sqn) + 1 + 0x400] << 16 | m_rom[(4 * sqn) + 2 + 0x400] << 8 | m_rom[(4 * sqn) + 3 + 0x400]; }
-static UINT8 get_rom_byte(UINT32 offset) { return m_rom[offset & m_rom_mask]; }
+static UINT8 get_rom_byte(UINT32 offset) { return m_rom ? m_rom[offset & m_rom_mask] : g_mpeg_audio_read_byte_cb(offset & m_rom_mask); }
+static UINT32 ymz770_get_phrase_offs(int phrase) { return get_rom_byte((4 * phrase) + 1) << 16 | get_rom_byte((4 * phrase) + 2) << 8 | get_rom_byte((4 * phrase) + 3); }
+static UINT32 ymz770_get_seq_offs(int sqn) { return get_rom_byte((4 * sqn) + 1 + 0x400) << 16 | get_rom_byte((4 * sqn) + 2 + 0x400) << 8 | get_rom_byte((4 * sqn) + 3 + 0x400); }
 
-static UINT32 ymz774_get_phrase_offs(int phrase) { int ph = phrase * 4; return ((m_rom[ph] & 0x0f) << 24 | m_rom[ph + 1] << 16 | m_rom[ph + 2] << 8 | m_rom[ph + 3]) * 2; }
-static UINT32 ymz774_get_seq_offs(int sqn) { int sq = sqn * 4 + 0x2000; return ((m_rom[sq] & 0x0f) << 24 | m_rom[sq + 1] << 16 | m_rom[sq + 2] << 8 | m_rom[sq + 3]) * 2; }
-static UINT32 ymz774_get_sqc_offs(int sqc) { int sq = sqc * 4 + 0x6000; return ((m_rom[sq] & 0x0f) << 24 | m_rom[sq + 1] << 16 | m_rom[sq + 2] << 8 | m_rom[sq + 3]) * 2; }
+static UINT32 ymz774_get_phrase_offs(int phrase) { int ph = phrase * 4; return ((get_rom_byte(ph) & 0x0f) << 24 | get_rom_byte(ph + 1) << 16 | get_rom_byte(ph + 2) << 8 | get_rom_byte(ph + 3)) * 2; }
+static UINT32 ymz774_get_seq_offs(int sqn) { int sq = sqn * 4 + 0x2000; return ((get_rom_byte(sq) & 0x0f) << 24 | get_rom_byte(sq + 1) << 16 | get_rom_byte(sq + 2) << 8 | get_rom_byte(sq + 3)) * 2; }
+static UINT32 ymz774_get_sqc_offs(int sqc) { int sq = sqc * 4 + 0x6000; return ((get_rom_byte(sq) & 0x0f) << 24 | get_rom_byte(sq + 1) << 16 | get_rom_byte(sq + 2) << 8 | get_rom_byte(sq + 3)) * 2; }
 
 // data
 static UINT8 m_cur_reg;
@@ -227,6 +231,9 @@ void ymz774_init(UINT8 *rom, INT32 rom_length)
 
 void ymz770_reset()
 {
+#if defined(__PS3__) && defined(CV1K_GAME_MMPORK) && !PS3_QUIET_FRAME_LOGS
+	mmpork_audio_frames = mmpork_audio_writes = 0;
+#endif
 	memset(&m_channels, 0, sizeof(m_channels));
 	for (int i = 0; i < 16; i++)
 	{
@@ -274,6 +281,16 @@ void ymz770_update(INT16 *output, INT32 samples_len)
 	}
 
 	stream.render(output, samples_len);
+#if defined(__PS3__) && defined(CV1K_GAME_MMPORK) && !PS3_QUIET_FRAME_LOGS
+	if (++mmpork_audio_frames % 120 == 0) {
+		unsigned channels = 0, sequences = 0, nonzero = 0;
+		for (unsigned i = 0; i < 16; ++i) channels += m_channels[i].is_playing;
+		for (unsigned i = 0; i < 8; ++i) sequences += m_sequences[i].is_playing;
+		for (INT32 i = 0; i < samples_len * 2; ++i) nonzero += output[i] != 0;
+		ps3_mem_diag_print("[MMPORK AUDIO] frame=%u writes=%u channels=%u sequences=%u nonzero=%u\n",
+			mmpork_audio_frames, mmpork_audio_writes, channels, sequences, nonzero);
+	}
+#endif
 }
 
 void ymz770_scan(INT32 nAction, INT32 *pnMin)
@@ -344,7 +361,7 @@ retry:
 							--channel.loop;
 						// loop sample
 						int phrase = channel.phrase;
-						channel.atbl = m_rom[(4*phrase)+0] >> 4 & 7;
+						channel.atbl = get_rom_byte(4*phrase) >> 4 & 7;
 						channel.pptr = 8 * get_phrase_offs(phrase);
 					}
 					else
@@ -456,7 +473,11 @@ void ymz770_write(INT32 offset, UINT8 data)
 {
 	if (offset & 1)
 	{
-		stream.update();
+#if defined(__PS3__) && defined(CV1K_GAME_MMPORK) && !PS3_QUIET_FRAME_LOGS
+		++mmpork_audio_writes;
+#endif
+		if (m_cur_reg < 0x40 || (m_cur_reg < 0x60 && (m_cur_reg & 3) == 3) || m_cur_reg >= 0x80)
+			stream.update();
 		internal_reg_write(m_cur_reg, data);
 	}
 	else
@@ -516,7 +537,7 @@ static void ymz770_internal_reg_write(UINT8 reg, UINT8 data)
 				if ((data & 6) == 2 || ((data & 6) == 6 && !m_channels[ch].is_playing)) // both KON bits is 1 = "Keep Playing", do not restart channel in this case
 				{
 					UINT8 phrase = m_channels[ch].phrase;
-					m_channels[ch].atbl = m_rom[(4*phrase)+0] >> 4 & 7;
+					m_channels[ch].atbl = get_rom_byte(4*phrase) >> 4 & 7;
 					m_channels[ch].pptr = 8 * get_phrase_offs(phrase);
 					m_channels[ch].last_block = false;
 
@@ -651,7 +672,7 @@ static void ymz774_internal_reg_write(UINT8 reg, UINT8 data)
 			if (data)
 			{
 				int phrase = m_channels[ch].phrase;
-				m_channels[ch].atbl = m_rom[(4 * phrase) + 0] >> 4 & 7;
+				m_channels[ch].atbl = get_rom_byte(4 * phrase) >> 4 & 7;
 				m_channels[ch].pptr = 8 * get_phrase_offs(phrase);
 				m_channels[ch].last_block = false;
 

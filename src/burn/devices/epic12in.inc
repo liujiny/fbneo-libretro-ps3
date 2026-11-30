@@ -2,6 +2,9 @@
 
 static const void FUNCNAME(BLIT_PARAMS)
 {
+#if defined(EPIC12_DRAW_PROFILE) && EPIC12_DRAW_PROFILE
+    unsigned profile_written=0;
+#endif
 #ifdef __PS3__
 	UINT16* gfx2;
 #else
@@ -181,6 +184,9 @@ static const void FUNCNAME(BLIT_PARAMS)
 
 	}
 
+#if defined(EPIC12_DRAW_PROFILE) && EPIC12_DRAW_PROFILE
+    if(epic12_draw_profile_active) epic12_draw_written+=profile_written;
+#endif
 //  g_profiler.stop();
 }
 

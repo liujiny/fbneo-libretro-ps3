@@ -1,7 +1,7 @@
 #include "sh3_types.h"
 
-Sh3BlockFn g_rom_blocks[2097152];
-Sh3BlockFn g_ram_blocks[2097152];
+Sh3BlockFn g_rom_blocks[MMPORK_ROM_BLOCKS];
+Sh3BlockFn g_ram_blocks[MMPORK_RAM_BLOCKS];
 
 void sh3_register_blocks_0(void);
 void sh3_register_blocks_1(void);

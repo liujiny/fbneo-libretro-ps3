@@ -215,7 +215,12 @@
 #include "e132xs.h"
 #include "e132xs_intf.h"
 
+#ifdef __PS3__
+// On PS3: allocate dynamically on demand to save 8.0 MB of BSS memory for CV1000 and other non-E132XS drivers
+static UINT8 **mem[2] = {NULL, NULL};
+#else
 static UINT8 *mem[2][0x100000];
+#endif
 
 static void (*write_byte_handler)(UINT32,UINT8);
 static void (*write_word_handler)(UINT32,UINT16);
@@ -4690,7 +4695,16 @@ static void core_init(int scale_mask)
 
 void E132XSInit(INT32 , INT32 type, INT32 )
 {
+#ifdef __PS3__
+	if (!mem[0]) {
+		mem[0] = (UINT8**)BurnMalloc(0x100000 * sizeof(UINT8*));
+		mem[1] = (UINT8**)BurnMalloc(0x100000 * sizeof(UINT8*));
+	}
+	if (mem[0]) memset(mem[0], 0, 0x100000 * sizeof(UINT8*));
+	if (mem[1]) memset(mem[1], 0, 0x100000 * sizeof(UINT8*));
+#else
 	memset (mem, 0, sizeof(mem));
+#endif
 
 	write_byte_handler = NULL;
 	write_word_handler = NULL;
@@ -4829,7 +4843,16 @@ void E132XSClose()
 
 void E132XSExit()
 {
-
+#ifdef __PS3__
+	if (mem[0]) {
+		BurnFree(mem[0]);
+		mem[0] = NULL;
+	}
+	if (mem[1]) {
+		BurnFree(mem[1]);
+		mem[1] = NULL;
+	}
+#endif
 }
 
 INT64 E132XSTotalCycles()

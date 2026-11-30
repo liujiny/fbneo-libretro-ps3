@@ -55,46 +55,52 @@ def upload_file_atomic(ftp, local_path, remote_path):
     log(f"Uploading {local_path.name} ({total_size / (1024*1024):.1f} MB) -> {remote_path} ...")
 
     remote_tmp = remote_path + ".upload"
-    try:
-        ftp.delete(remote_tmp)
-    except:
-        pass
+    for attempt in range(1, 4):
+        try:
+            ftp.delete(remote_tmp)
+        except:
+            pass
 
-    uploaded = 0
-    t0 = time.time()
-    last_t = t0
+        uploaded = 0
+        t0 = time.time()
+        last_t = t0
 
-    def callback(chunk):
-        nonlocal uploaded, last_t
-        uploaded += len(chunk)
-        now = time.time()
-        if now - last_t >= 2.0 or uploaded == total_size:
-            speed = (uploaded / (1024*1024)) / max(0.001, now - t0)
-            pct = (uploaded / total_size) * 100
-            print(f"  {uploaded / (1024*1024):.1f} / {total_size / (1024*1024):.1f} MB ({pct:.1f}%) @ {speed:.2f} MB/s", end="\r", flush=True)
-            last_t = now
+        def callback(chunk):
+            nonlocal uploaded, last_t
+            uploaded += len(chunk)
+            now = time.time()
+            if now - last_t >= 2.0 or uploaded == total_size:
+                speed = (uploaded / (1024*1024)) / max(0.001, now - t0)
+                pct = (uploaded / total_size) * 100
+                print(f"  {uploaded / (1024*1024):.1f} / {total_size / (1024*1024):.1f} MB ({pct:.1f}%) @ {speed:.2f} MB/s", end="\r", flush=True)
+                last_t = now
 
-    with open(local_path, "rb") as f:
-        ftp.storbinary(f"STOR {remote_tmp}", f, blocksize=128*1024, callback=callback)
-    print()
+        try:
+            with open(local_path, "rb") as f:
+                ftp.storbinary(f"STOR {remote_tmp}", f, blocksize=256*1024, callback=callback)
+            print()
+        except Exception as e:
+            print(f"\nUpload error: {e}, reconnecting...")
+            ftp = get_ftp(IP)
 
-    # Re-connect if control connection dropped
-    try:
-        rem_size = ftp.size(remote_tmp)
-    except Exception:
-        ftp = get_ftp(IP)
-        rem_size = ftp.size(remote_tmp)
+        try:
+            rem_size = ftp.size(remote_tmp)
+        except Exception:
+            ftp = get_ftp(IP)
+            rem_size = ftp.size(remote_tmp)
 
-    if rem_size != total_size:
-        raise RuntimeError(f"Size mismatch on {remote_tmp}: local={total_size}, remote={rem_size}")
+        if rem_size == total_size:
+            try:
+                ftp.delete(remote_path)
+            except:
+                pass
+            ftp.rename(remote_tmp, remote_path)
+            log(f"Successfully deployed {remote_path} ({rem_size} bytes)")
+            return
+        log(f"Attempt {attempt} size mismatch: local={total_size}, remote={rem_size}. Retrying...")
+        time.sleep(2)
 
-    try:
-        ftp.delete(remote_path)
-    except:
-        pass
-
-    ftp.rename(remote_tmp, remote_path)
-    log(f"Successfully deployed {remote_path} ({rem_size} bytes)")
+    raise RuntimeError(f"Failed to upload {remote_path} after 3 attempts")
 
 def ensure_dir(ftp, remote_dir):
     parts = remote_dir.strip("/").split("/")
@@ -119,7 +125,7 @@ def main():
     ftp = get_ftp(IP)
 
     # 1. Deploy core to SSNE10001
-    core_self = ROOT / "build-cellsdk-drc-gpu" / "rel.self"
+    core_self = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else ROOT / "build-cellsdk-drc-gpu" / "rel.self"
     if not core_self.exists():
         log(f"Error: {core_self} does not exist!")
         sys.exit(1)
@@ -139,6 +145,14 @@ def main():
     if launcher_bin.exists():
         upload_file_atomic(ftp, launcher_bin, "/dev_hdd0/game/CAVE00001/USRDIR/EBOOT.BIN")
     upload_file_atomic(ftp, core_self, "/dev_hdd0/game/CAVE00001/USRDIR/cores/fbneo_libretro_psl1ght.self")
+
+    cfg_file = ROOT / "packages/ddpdfk/USRDIR/retroarch.cfg"
+    if cfg_file.exists():
+        upload_file_atomic(ftp, cfg_file, "/dev_hdd0/game/CAVE00001/USRDIR/retroarch.cfg")
+    info_file = ROOT / "packages/ddpdfk/USRDIR/info/fbneo_libretro.info"
+    if info_file.exists():
+        ensure_dir(ftp, "/dev_hdd0/game/CAVE00001/USRDIR/info")
+        upload_file_atomic(ftp, info_file, "/dev_hdd0/game/CAVE00001/USRDIR/info/fbneo_libretro.info")
 
     # 3. Upload standalone PKG to /dev_hdd0/packages
     ensure_dir(ftp, "/dev_hdd0/packages")
@@ -160,11 +174,34 @@ def main():
     ftp.storbinary("STOR /dev_hdd0/game/CAVE00001/USRDIR/retroarch-salamander.cfg", io.BytesIO(salamander_cfg_cave.encode()))
     log("Pinned /dev_hdd0/game/CAVE00001/USRDIR/retroarch-salamander.cfg")
 
-    # Remove any old stale benchmark report
+    # Remove any old stale benchmark report & miss list & frame dump
     try:
         ftp.delete("/dev_hdd0/tmp/fbneo_benchmark_report.txt")
     except:
         pass
+    try:
+        ftp.delete("/dev_hdd0/tmp/sh3_miss_pcs.txt")
+    except:
+        pass
+    try:
+        ftp.delete("/dev_hdd0/tmp/frame_600.ppm")
+    except:
+        pass
+
+    # Ensure ddpdfk_ram_init.bin is on PS3 for Fastboot
+    ram_init = ROOT / "roms" / "ddpdfk" / "ddpdfk_ram_init.bin"
+    force_ram = "--force-ram" in sys.argv
+    if ram_init.exists():
+        try:
+            remote_size = ftp.size("/dev_hdd0/tmp/ddpdfk_ram_init.bin")
+        except:
+            remote_size = 0
+        if force_ram or remote_size != ram_init.stat().st_size:
+            log("Uploading ddpdfk_ram_init.bin (16MB)...")
+            upload_file_atomic(ftp, ram_init, "/dev_hdd0/tmp/ddpdfk_ram_init.bin")
+            log("Uploaded /dev_hdd0/tmp/ddpdfk_ram_init.bin")
+        else:
+            log("Verified /dev_hdd0/tmp/ddpdfk_ram_init.bin (16MB) already on PS3")
 
     ftp.quit()
     log("=== Deploy Complete! ===")

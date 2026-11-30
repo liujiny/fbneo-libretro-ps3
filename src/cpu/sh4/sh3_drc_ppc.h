@@ -104,142 +104,9 @@ static int sh3_ppc_enter(void *code, struct Sh3PpcState *st)
  return ret;
 }
 
-static int sh3_ppc_call(int (*entry)(struct Sh3PpcState*), struct Sh3PpcState *st)
+static inline int sh3_ppc_call(int (*entry)(struct Sh3PpcState*), struct Sh3PpcState *st)
 {
  int ret;
- /* Bisect switch: with /dev_hdd0/tmp/fbneo-drc-skip present the block is not
-  * entered at all, which separates "hangs inside generated code" from
-  * "hangs in the dispatcher". */
- {
-  static int skip = -1;
-  if (skip < 0)
-  {
-   int fd = open("/dev_hdd0/tmp/fbneo-drc-skip", O_RDONLY);
-   skip = (fd >= 0) ? 1 : 0;
-   if (fd >= 0) close(fd);
-  }
-  if (skip) return 0;
- }
-
- /* Probe mode: enter a hand-written `li r3,1 ; blr` block through the same
-  * path, to test entry/return independently of the generated translation. */
- {
-  static int probe = -1;
-  if (probe < 0)
-  {
-   int fd = open("/dev_hdd0/tmp/fbneo-drc-probe", O_RDONLY);
-   probe = (fd >= 0) ? 1 : 0;
-   if (fd >= 0) close(fd);
-   if (probe)
-   {
-    static UINT32 probe_code[2] = { 0x38600001u, 0x4e800020u }; /* li r3,1; blr */
-    ps3_clear_cache(probe_code, probe_code + 2);
-   }
-  }
-  if (probe)
-  {
-   static UINT32 probe_code2[2] = { 0x38600001u, 0x4e800020u };
-   return sh3_ppc_enter(probe_code2, st);
-  }
- }
-
- /* sys_memory_allocate probe: does LV2 allow executing pages obtained through
-  * the PS3 memory API? This decides whether a JIT arena is possible at all. */
- {
-  static int sm = -1;
-  if (sm < 0)
-  {
-   int fd = open("/dev_hdd0/tmp/fbneo-drc-sysmem", O_RDONLY);
-   sm = (fd >= 0) ? 1 : 0;
-   if (fd >= 0) close(fd);
-  }
-  if (sm)
-  {
-   static UINT32 *arena = NULL;
-   static int allocated = 0;
-   if (!allocated)
-   {
-    sys_addr_t addr = 0;
-    int rc = sys_memory_allocate(65536, SYS_MEMORY_PAGE_SIZE_64K, &addr);
-    sh3_drc_log("sysmem probe: allocate rc=%d addr=%08x", rc, (unsigned)addr);
-    if (rc == 0)
-     arena = (UINT32*)(uintptr_t)addr;
-    allocated = 1;
-   }
-   if (arena)
-   {
-    int r;
-    arena[0] = 0x38600001u;
-    arena[1] = 0x4e800020u;
-    ps3_clear_cache(arena, arena + 2);
-    r = sh3_ppc_enter((void*)arena, st);
-    sh3_drc_log("sysmem probe returned %d", r);
-    return r;
-   }
-  }
- }
-
- /* Text-RW probe: write the two instructions into .text at runtime, then
-  * execute them. Success means an arena can live in the text segment. */
- {
-  static int tr = -1;
-  if (tr < 0)
-  {
-   int fd = open("/dev_hdd0/tmp/fbneo-drc-textrw", O_RDONLY);
-   tr = (fd >= 0) ? 1 : 0;
-   if (fd >= 0) close(fd);
-  }
-  if (tr)
-  {
-   int r;
-   sh3_drc_text_rw[0] = 0x38600001u;
-   sh3_drc_text_rw[1] = 0x4e800020u;
-   ps3_clear_cache(sh3_drc_text_rw, sh3_drc_text_rw + 2);
-   r = sh3_ppc_enter((void*)sh3_drc_text_rw, st);
-   sh3_drc_log("textrw probe returned %d", r);
-   return r;
-  }
- }
-
- /* Text-segment probe: same two instructions, but placed in .text. */
- {
-  static int tb = -1;
-  if (tb < 0)
-  {
-   int fd = open("/dev_hdd0/tmp/fbneo-drc-text", O_RDONLY);
-   tb = (fd >= 0) ? 1 : 0;
-   if (fd >= 0) close(fd);
-  }
-  if (tb)
-  {
-   int r = sh3_ppc_enter((void*)sh3_drc_text_probe, st);
-   sh3_drc_log("text probe returned %d", r);
-   return r;
-  }
- }
-
- /* C-function probe: same trampoline, but the target is a compiled function.
-  * On PPC64 ELFv1 a function pointer holds a descriptor, so the raw entry is
-  * its first word. Returns 7 when the trampoline works. */
- {
-  static int cfunc = -1;
-  if (cfunc < 0)
-  {
-   int fd = open("/dev_hdd0/tmp/fbneo-drc-cfunc", O_RDONLY);
-   cfunc = (fd >= 0) ? 1 : 0;
-   if (fd >= 0) close(fd);
-   if (cfunc)
-    sh3_drc_log("cfunc probe enabled, entry=%08x",
-          (unsigned)(uintptr_t)((void**)&sh3_drc_cfunc_probe)[0]);
-  }
-  if (cfunc)
-  {
-   void **desc = (void**)&sh3_drc_cfunc_probe;
-   int r = sh3_ppc_enter(desc[0], st);
-   sh3_drc_log("cfunc probe returned %d", r);
-   return r;
-  }
- }
  void *code = (void*)entry;
  __asm__ __volatile__(
    "mtctr %1\n\t"
@@ -269,6 +136,14 @@ static int sh3_ppc_call(int (*entry)(struct Sh3PpcState*), struct Sh3PpcState *s
 // while 16 MiB already regressed to 58511 rebuilds. On a 512 MiB console the
 // arena is a static array in .bss, and the Xenos compositor still has to find
 // room for its atlas, so the arena is pinned to the knee instead of the cap.
+#ifndef SH3_PPC_CACHE_BYTES
+#if defined(__PS3__)
+#define SH3_PPC_CACHE_BYTES (8 * 1024 * 1024)
+#else
+#define SH3_PPC_CACHE_BYTES (32 * 1024 * 1024)
+#endif
+#endif
+
 #if defined(__PS3__)
 /* LV2 executes only the loaded image's text pages, and allows them to be
  * written at run time despite the R-E segment flags, so the code cache lives
@@ -280,16 +155,6 @@ static UINT32 sh3_drc_text_arena[SH3_PPC_CACHE_BYTES / 4]
 
 #if defined(__PS3__)
 extern unsigned sh3_dbg_compiles, sh3_dbg_resets, sh3_dbg_invalidates;
-#endif
-
-#ifndef SH3_PPC_CACHE_BYTES
-// The fused blocks of the delayed-conditional fall-through grow the live code
-// by about 40% (host: 1.23M -> 1.79M arena words at 60 frames, 3.72M -> 5.24M
-// at 1800), so the working set reaches a 20 MiB arena inside one 3,500-frame
-// console window and the ring starts reusing 1 MiB sectors. 32 MiB is the size
-// the pre-ring sweep measured as the default; it keeps the same state inside
-// ~62% instead of 99.9% and delays the first reuse by about 1,000 frames.
-#define SH3_PPC_CACHE_BYTES (32 * 1024 * 1024)
 #endif
 
 // How many instructions past a delayed conditional's delay slot the fused
@@ -314,7 +179,7 @@ extern unsigned sh3_dbg_compiles, sh3_dbg_resets, sh3_dbg_invalidates;
 // sources.
 #ifndef SH3_PPC_TABLE_SIZE
 #ifdef __PS3__
-#define SH3_PPC_TABLE_SIZE 65536
+#define SH3_PPC_TABLE_SIZE 32768
 #else
 #define SH3_PPC_TABLE_SIZE 131072
 #endif
@@ -651,7 +516,7 @@ static bool delay_slot_eligible(UINT16 op)
   case 0x0029: return true; // MOVT
   case 0x3005: case 0x300d: return true; // DMULU.L / DMULS.L
   case 0x300c: case 0x3008: return true; // ADD/SUB Rm,Rn
-  case 0x2008: case 0x2009: case 0x200a: case 0x200b: return true; // TST/AND/XOR/OR Rm,Rn
+  case 0x2008: case 0x2009: case 0x200a: case 0x200b: case 0x200c: return true; // TST/AND/XOR/OR/CMPSTR Rm,Rn
   case 0x200e: case 0x200f: return true; // MULU.W/MULS.W Rm,Rn
   case 0x400c: case 0x400d: return true; // SHAD/SHLD Rm,Rn
  }
@@ -930,15 +795,13 @@ struct Compiler {
   const RamWindow &ram=ram_window;
   const unsigned device_opcode=service_opcode;
   bool constant_ram=ram.base && base==-1 &&
-   ((absolute&0x7fffffffu)&~(ram.span-1))==ram.start;
-  bool constant_rom=!write && base==-1 &&
-   ((absolute&AM)<0x20000000u) && (uintptr_t)MemMapR[(absolute&AM)>>SH3_SHIFT]>=SH3_MAXHANDLER;
-  bool direct=true;
+   ((absolute&AM)&~(ram.span-1))==ram.start;
+  bool direct=constant_ram || (ram.base && base!=-1 &&
+   ((block_pc&AM)&~(ram.span-1))==ram.start);
   // A constant PC-relative operand needs no runtime address translation.
   // Keep real memory reads: literal data can change without changing code.
   if (constant_ram && ((absolute&(size-1)) ||
       (!write && size==4 && (absolute&AM)==ram.watch))) return false;
-  if (constant_rom && (absolute&(size-1))) return false;
   // A load overwrites its destination. Its old value is needed only when
   // that same guest register supplies the address. Guard exits preserve an
   // uncached destination in architectural RAM; already dirty slots retain
@@ -947,40 +810,125 @@ struct Compiler {
   int data = reg(value,write || address_value);
   if (constant_ram) {
    // A compile-time-bound RAM operand needs no runtime translation at all.
-   ram_address(12,(absolute-ram.start)&ram.mask);
-  } else if (constant_rom) {
-   UINT32 host_addr = (UINT32)(uintptr_t)(MemMapR[(absolute&AM)>>SH3_SHIFT] + (absolute&0xffff));
-   imm(12, host_addr);
-  } else {
-   address(base, index, disp, absolute);
-   // Match every external alias accepted by the interpreter, including the
-   // uncached acxxxxxx addresses used heavily by CV1000. Internal addresses
-   // >= e0000000 must never alias ordinary RAM. Word compares and rotates also
-   // discard Xenon's upper 32 general-register bits.
+   ram_address(12,((absolute&AM)-ram.start)&ram.mask);
+  } else if (direct) {
+   address(base,index,disp,absolute);
+   // Match every external alias accepted by the interpreter, including
+   // the uncached acxxxxxx addresses used heavily by CV1000. Internal
+   // addresses >= e0000000 must never alias ordinary RAM. Word compares
+   // and rotates also discard Xenon's upper 32 general-register bits.
    //
-   // Bits 29..31 of the effective address are its area select and bits 0..1 its
-   // alignment. Rotating left by three places both fields next to each other,
-   // so one five-bit (three-bit + 2-byte alignment) or four-bit (three-bit +
-   // halfword alignment) extract is "<= 6" exactly when the address is outside
-   // the internal area and aligned. That folds the alignment guard into the area
-   // guard, saving a rotate, a compare and a branch on every translated word and
-   // long access.
+   // Bits 29..31 of the effective address are its area select and bits 0..1
+   // its alignment. Rotating left by three places both fields next to each
+   // other, so one five-bit (three-bit + 2-byte alignment) or four-bit
+   // (three-bit + halfword alignment) extract is "<= 6" exactly when the
+   // address is outside the internal area and aligned. That folds the
+   // alignment guard into the area guard, saving a rotate, a compare and a
+   // branch on every translated word and long access.
    if (size > 1) {
     rotate(0,11,3,size==2?28:27,31);
     cmpi(0,6,true); guard(1,false,device_opcode);
    } else {
     rotate(0,11,3,29,31); cmpi(0,7,true); guard(0,true,device_opcode);
    }
-   rotate(0,11,32-ram.span_bits,ram.span_bits+3,31);
-   cmpi(0,ram.start>>ram.span_bits,true); guard(2,true,device_opcode);
-   const unsigned extract_bits=(ram.backing_bits && ram.backing_bits<ram.span_bits)?ram.backing_bits:ram.span_bits;
-   rotate(12,11,0,32-extract_bits,31);
-   if(!write && size==4 && ram.watch!=0xffffffffu) {
-    UINT32 watch_off=(ram.watch-ram.start)&((1u<<extract_bits)-1);
-    if(watch_off<=0xffff) { cmpi(12,(int)watch_off,true); guard(2,false,service_opcode); }
-    else { imm(0,watch_off); cmp(12,0); guard_watch(service_opcode); }
+   if (write) {
+    rotate(0,11,32-ram.span_bits,ram.span_bits+3,31);
+    cmpi(0,ram.start>>ram.span_bits,true);
+    UINT32 *not_ram = branch(2, false);
+    const unsigned extract_bits=(ram.backing_bits && ram.backing_bits<ram.span_bits)?ram.backing_bits:ram.span_bits;
+    rotate(12,11,0,32-extract_bits,31);
+    ram_bias(12);
+    UINT32 src=source_begin&~((UINT32)size-1);
+    imm(0,src);
+    sub(0,12,0);
+    CodeWriteCheck &w=write_checks[write_check_count++];
+    w.compare=out; w.size=size;
+    cmpi(0,0,true); guard(0,false);
+    {
+     CatGuard accessScope(*this, CAT_MEMACCESS);
+     emit(d(size == 1 ? 38 : size == 2 ? 44 : 36, data, 12, 0));
+#if SALVIA_CV1K_STAMP_PROBE
+     if (ram_base_registered()) mark_store();
+#endif
+#if SALVIA_CV1K_CHAIN_PROBE
+     if (ram_base_registered()) {
+      imm(0, 1);
+      imm(12, (UINT32)(uintptr_t)&sh3_chain_dirty);
+      emit(d(38, 0, 12, 0)); // stb r0,0(r12)
+     }
+#endif
+    }
+    UINT32 *store_done = jump();
+
+    patch(not_ram);
+    rotate(0, 11, 0, 3, 31); // r0 = r11 & 0x1fffffff (physical address)
+    imm(12, 0x04000100);
+    sub(0, 0, 12); // r0 = physical - 0x04000100
+    cmpi(0, 0x40, true);
+    guard(0, true, device_opcode); // if >= 0x40 (outside Port registers), exit!
+    imm(12, (UINT32)(uintptr_t)((UINT8*)::m_sh3internal_lower + 0x100));
+    add(12, 12, 0); // r12 = host address in m_sh3internal_lower
+    {
+     CatGuard accessScope(*this, CAT_MEMACCESS);
+     emit(d(size == 1 ? 38 : size == 2 ? 44 : 36, data, 12, 0));
+    }
+    patch(store_done);
+   } else {
+    rotate(0,11,32-ram.span_bits,ram.span_bits+3,31);
+    cmpi(0,ram.start>>ram.span_bits,true); guard(2,true,device_opcode);
+    const unsigned extract_bits=(ram.backing_bits && ram.backing_bits<ram.span_bits)?ram.backing_bits:ram.span_bits;
+    rotate(12,11,0,32-extract_bits,31);
+    if(size==4 && ram.watch!=0xffffffffu) {
+     UINT32 watch_off=(ram.watch-ram.start)&((1u<<extract_bits)-1);
+     if(watch_off<=0xffff) { cmpi(12,(int)watch_off,true); guard(2,false,service_opcode); }
+     else { imm(0,watch_off); cmp(12,0); guard_watch(service_opcode); }
+    }
+    ram_bias(12);
+    {
+     CatGuard accessScope(*this, CAT_MEMACCESS);
+     if (size == 2) emit(d(42, data, 12, 0));
+     else emit(d(size == 1 ? 34 : 32, data, 12, 0));
+     if (size == 1) emit(x(data, data, 0, 954));
+     dirty(data);
+    }
    }
-   ram_bias(12);
+   if (pre || (post && value != base)) {
+    int b = reg(base); addi(b, b, pre ? -size : size); dirty(b);
+   }
+   return true;
+  } else {
+   address(base, index, disp, absolute);
+   // All address arithmetic is explicitly reduced to 32 bits for Xenon.
+   rotate(11, 11, 0, 0, 31);
+   if (size > 1) { emit(d(28, 11, 0, size - 1)); guard(2, true,device_opcode); }
+   rotate(0, 11, 16, 16, 31); // r0 = (r11 >> 16) & 0xffff
+   cmpi(0, 0xe000, true);
+   UINT32 *not_p4 = branch(0, true); // if r0 < 0xe000, P0..P3
+   cmpi(0, 0xf000, true);
+   guard(2, true, device_opcode); // if not DrvCacheRAM, guard trips
+   UINT32 *is_cache_ram = jump();
+   patch(not_p4);
+   rotate(11, 11, 0, 3, 31); // SH3 physical address mask (AM) for P0..P3
+   patch(is_cache_ram);
+   rotate(0, 11, 18, 14, 29); // (address >> 16) * sizeof(pointer)
+   load(12, write ? SO(write_map) : SO(read_map));
+   emit(x(12, 12, 0, 23)); // lwzx map entry
+   cmpi(12, SH3_MAXHANDLER, true);
+   if (write) guard(0, false, device_opcode);
+   else {
+    UINT32 *mapped = branch(0, false);
+    // CV1000 routes a busy RAM page through its idle-loop read handler.
+    // The board can explicitly expose that RAM while keeping the watched
+    // longword on its real handler. Explicitly registered device reads can
+    // use the tagged service exit; other handlers still fall back normally.
+    load(0, SO(mirror_handler)); cmp(12, 0); guard(2, true,device_opcode);
+    rotate(0, 11, 0, 0, 15); load(12, SO(mirror_page)); cmp(0, 12); guard(2, true,device_opcode);
+    if (size == 4) { load(12, SO(mirror_watch)); cmp(11, 12); guard_watch(service_opcode); }
+    load(12, SO(read_mirror)); cmpi(12, SH3_MAXHANDLER, true); guard(0, false, device_opcode);
+    patch(mapped);
+   }
+   rotate(11, 11, 0, 16, 31);
+   add(12, 12, 11);
   }
   if (write) {
    UINT32 src=source_begin&~((UINT32)size-1);
@@ -995,15 +943,9 @@ struct Compiler {
   if (write) {
    emit(d(size == 1 ? 38 : size == 2 ? 44 : 36, data, 12, 0));
 #if SALVIA_CV1K_STAMP_PROBE
-   // Stamp the guest line just written. Only when the driver registered its RAM
-   // window: that registration is what makes the window offset this uses a
-   // guest line number, and the dispatcher checks the same condition before it
-   // trusts a clean stamp.
    if (ram_base_registered()) mark_store();
 #endif
 #if SALVIA_CV1K_CHAIN_PROBE
-   // Tell the dispatcher this chain executed a store. Four words per store,
-   // and only r0/r12 are touched, which the earlier bisect showed is safe.
    if (ram_base_registered()) {
     imm(0, 1);
     imm(12, (UINT32)(uintptr_t)&sh3_chain_dirty);
@@ -1032,10 +974,10 @@ struct Compiler {
   unlock();
   // Transfers, with every alignment/MMIO/self-modification guard preceding
   // architectural changes (including predecrement, T and effective address).
-  if ((op & 0xf000) == 0x1000) return memory(true,4,m,n,-1,lo*4,0,true,false,false);
-  if ((op & 0xf000) == 0x5000) return memory(false,4,n,m,-1,lo*4,0,true,false,false);
-  if ((op & 0xf000) == 0x9000) return memory(false,2,n,-1,-1,0,pc+4+(op&255)*2,true,false,false);
-  if ((op & 0xf000) == 0xd000) return memory(false,4,n,-1,-1,0,((pc+4)&~3u)+(op&255)*4,true,false,false);
+  if ((op & 0xf000) == 0x1000) return memory(true,4,m,n,-1,lo*4,0,true,false,false,op);
+  if ((op & 0xf000) == 0x5000) return memory(false,4,n,m,-1,lo*4,0,true,false,false,op);
+  if ((op & 0xf000) == 0x9000) return memory(false,2,n,-1,-1,0,pc+4+(op&255)*2,true,false,false,op);
+  if ((op & 0xf000) == 0xd000) return memory(false,4,n,-1,-1,0,((pc+4)&~3u)+(op&255)*4,true,false,false,op);
   if ((op & 0xf000) == 0x2000 && (lo <= 2 || (lo >= 4 && lo <= 6))) {
    int size = 1 << (lo & 3); bool pre = (lo & 4) != 0;
    return memory(true,size,m,n,-1,pre?-size:0,0,!pre,pre,false,op);
@@ -1046,29 +988,29 @@ struct Compiler {
   }
   if ((op & 0xf000) == 0 && ((lo >= 4 && lo <= 6) || (lo >= 12 && lo <= 14))) {
    bool wr = lo < 8;
-   return memory(wr,1<<(lo&3),wr?m:n,wr?n:m,0,0,0,true,false,false);
+   return memory(wr,1<<(lo&3),wr?m:n,wr?n:m,0,0,0,true,false,false,op);
   }
   if ((op & 0xff00) == 0x8000 || (op & 0xff00) == 0x8100 ||
       (op & 0xff00) == 0x8400 || (op & 0xff00) == 0x8500) {
    int size = (op & 0x100) ? 2 : 1;
-   return memory(!(op&0x400),size,0,m,-1,lo*size,0,true,false,false);
+   return memory(!(op&0x400),size,0,m,-1,lo*size,0,true,false,false,op);
   }
   if ((op & 0xf000) == 0xc000 && (n <= 2 || (n >= 4 && n <= 6))) {
    int size = 1 << (n & 3);
-   return memory(!(n&4),size,0,-2,-1,(op&255)*size,0,true,false,false);
+   return memory(!(n&4),size,0,-2,-1,(op&255)*size,0,true,false,false,op);
   }
   if ((op & 0xf0ff) == 0x4002 || (op & 0xf0ff) == 0x4012 || (op & 0xf0ff) == 0x4022 ||
       (op & 0xf0ff) == 0x4006 || (op & 0xf0ff) == 0x4016 || (op & 0xf0ff) == 0x4026) {
    int special=(op&0xf0)==0?G_MACH:(op&0xf0)==0x10?G_MACL:G_PR;
    bool wr=(op&15)==2;
-   return memory(wr,4,special,n,-1,wr?-4:0,0,true,wr,!wr);
+   return memory(wr,4,special,n,-1,wr?-4:0,0,true,wr,!wr,op);
   }
   if ((op & 0xf0ff) == 0x4013 || (op & 0xf0ff) == 0x4017) {
    // STC.L GBR,@-Rn / LDC.L @Rn+,GBR. Reuse the checked memory
    // transfer, including EA and stack updates only after its guards.
    // These control transfers cost 2 / 3 guest cycles respectively.
    bool wr=(op&15)==3;
-   if(!memory(wr,4,G_GBR,n,-1,wr?-4:0,0,true,wr,!wr))return false;
+   if(!memory(wr,4,G_GBR,n,-1,wr?-4:0,0,true,wr,!wr,op))return false;
    cycles+=wr?1:2;
    return true;
   }
@@ -1171,6 +1113,17 @@ struct Compiler {
    case 0x3000: case 0x3002: case 0x3003: case 0x3006: case 0x3007:
     a=reg(n); b=reg(m); cmp(a,b,lo==2||lo==6);
     compare_t(lo==0?2:lo==2||lo==3?0:1,lo!=2&&lo!=3); return true;
+   case 0x200c: { // CMP/STR Rm, Rn: T = (any byte of Rn ^ Rm == 0)
+    a = reg(n); b = reg(m);
+    emit(x(a, 0, b, 316));        // xor r0, a, b (r0 = a ^ b)
+    imm(12, 0x01010101);          // r12 = 0x01010101
+    sub(11, 0, 12);               // subf r11, r12, r0: r11 = r0 - 0x01010101
+    emit(x(11, 11, 0, 60));       // andc r11, r11, r0: r11 = r11 & ~r0
+    imm(12, 0x80808080);          // r12 = 0x80808080
+    emit(x(11, 12, 12, 28) | 1);  // and. r12, r11, r12 (Rc=1, tests CR0)
+    compare_t(2, false);          // T = (CR0_EQ == 0)
+    return true;
+   }
    case 0x200d:
     a=reg(n); b=reg(m); rotate(0,b,16,0,15); rotate(a,a,16,16,31); logic(a,a,0,444); dirty(a); return true;
    case 0x3005: case 0x300d: { // DMULU.L / DMULS.L, exact 32x32 -> 64
@@ -1252,12 +1205,9 @@ struct Compiler {
 
  bool delay_instruction(int op) {
   if (op < 0) return false;
-  // PC-relative operands use the branch target while in a delay slot.
-  // DT also peeks at the next opcode for the interpreter's idle shortcut.
-  // Keep both on the existing path until their distinct semantics are
-  // explicitly implemented here. Control/system ops are not in instruction().
-  if ((op&0xf000)==0x9000 || (op&0xf000)==0xd000 ||
-      (op&0xff00)==0xc700 || (op&0xf0ff)==0x4010) return false;
+  // DT peeks at the next opcode for the interpreter's idle shortcut.
+  // Control/system ops are not in instruction().
+  if ((op&0xf0ff)==0x4010) return false;
   pc += 2;
   in_delay_slot = true;
   bool ok = instruction((UINT16)op);
@@ -1691,6 +1641,8 @@ void Sh3SetDrcDeviceRead(INT32 slot, UINT32 address, INT32 handler)
  Sh3DrcDeviceRead &read=sh3_device_reads[slot];
  read.address=0; read.handler=0; read.callback=NULL;
  if(handler>=0 && handler<SH3_MAXHANDLER && address<=AM && !(address&3)) {
+  UINT8 *pr = MemMapR[(address&AM) >> SH3_SHIFT];
+  if((uintptr_t)pr < SH3_MAXHANDLER) handler = (INT32)(uintptr_t)pr;
   read.address=address; read.handler=handler; read.callback=ReadLong[handler];
  }
  // Tagged exits depend on registration at compile time, not just execution.

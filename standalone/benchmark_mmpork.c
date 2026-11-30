@@ -8,8 +8,24 @@
 void epic12_init(int ram_size, uint16_t *ram, uint8_t *dippy) { (void)ram_size; (void)ram; (void)dippy; }
 void epic12_exit(void) {}
 void epic12_reset(void) {}
-uint32_t epic12_blitter_read(uint32_t offset) { (void)offset; return 0; }
-void epic12_blitter_write(uint32_t offset, uint32_t data) { (void)offset; (void)data; }
+static uint64_t s_blitter_writes = 0;
+static uint64_t s_blitter_triggers = 0;
+uint32_t epic12_blitter_read(uint32_t offset) {
+    if ((offset & 0x7f) == 0x10) return 0x10;
+    return 0;
+}
+void epic12_blitter_write(uint32_t offset, uint32_t data) {
+    s_blitter_writes++;
+    if ((offset & 0x7f) == 0x08) {
+        printf(">>> [BLITTER] ADDR = 0x%08x\n", data);
+    }
+    if ((offset & 0x7f) == 0x04) {
+        printf(">>> [BLITTER] EXEC = 0x%08x\n", data);
+    }
+    if ((offset & 0x7f) == 0x00) {
+        s_blitter_triggers++;
+    }
+}
 void epic12_draw_screen(uint8_t *recalc_palette) { (void)recalc_palette; }
 
 void ymz770_init(uint8_t *rom, int rom_length) { (void)rom; (void)rom_length; }
@@ -57,7 +73,15 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    printf("Runtime successfully initialized.\n");
+            /* Clean boot at mmpork main entry point 0x0c0603d0 */
+    g_vm.pc = 0x0c0603d0;
+    g_vm.pr = 0x00000000;
+    g_vm.sr = 0x40000000;
+    g_vm.vbr = 0x8c000000;
+    g_vm.gbr = 0xffffff00;
+    for (int i = 0; i < 16; i++) g_vm.r[i] = 0;
+    g_vm.r[15] = 0x0c800000; /* 8MB RAM top */
+printf("Runtime successfully initialized.\n");
     printf("Boot PC: 0x%08x, SP: 0x%08x\n", g_vm.pc, g_vm.r[15]);
 
     int total_frames = (argc > 1) ? atoi(argv[1]) : 300;
@@ -66,11 +90,12 @@ int main(int argc, char *argv[]) {
     double t0 = get_time_sec();
     for (int f = 0; f < total_frames; ++f) {
         cv1k_runtime_run_frame();
-        if ((f + 1) % 60 == 0) {
+        if (f >= 35 && f <= 45) {
             double now = get_time_sec();
             double elapsed = now - t0;
             double fps = (f + 1) / elapsed;
-            printf("Frame %4d: %.2f FPS (PC: 0x%08x, cycles: %d)\n", f + 1, fps, g_vm.pc, g_vm.cycles);
+            printf("Frame %4d: %.2f FPS (PC: 0x%08x, PR: 0x%08x, SP: 0x%08x, blit_writes: %lu)\n",
+                f + 1, fps, g_vm.pc, g_vm.pr, g_vm.r[15], (unsigned long)s_blitter_writes);
         }
     }
     double t1 = get_time_sec();
@@ -82,6 +107,7 @@ int main(int argc, char *argv[]) {
     printf(" Total Frames: %d\n", total_frames);
     printf(" Total Time:   %.4f seconds\n", total_time);
     printf(" Average FPS:  %.2f FPS (%.2f ms/frame)\n", avg_fps, (total_time / total_frames) * 1000.0);
+    printf(" Blitter Writes:   %lu (triggers: %lu)\n", (unsigned long)s_blitter_writes, (unsigned long)s_blitter_triggers);
     printf(" Final PC:     0x%08x\n", g_vm.pc);
     for (int i = 0; i < 16; ++i) {
         printf(" R%-2d: 0x%08x%s", i, g_vm.r[i], (i % 4 == 3) ? "\n" : "  ");

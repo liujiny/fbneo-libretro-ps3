@@ -252,11 +252,11 @@ static inline UINT16 pgm2_mask_bitswap(UINT16 v)
         (pg2_bit(v, 4) << 3) | (pg2_bit(v, 5) << 2) | (pg2_bit(v, 6) << 1) | (pg2_bit(v, 7) << 0));
 }
 
-static void pgm2_iga_u16_decode(UINT16 *rom, INT32 len, UINT16 ixor)
+void pgm2_iga_u16_decode_chunk(UINT16 *rom, INT32 len, UINT16 ixor, UINT32 basePair)
 {
     for (INT32 i = 1; i < (len / 2); i += 2) {
         UINT16 x = ixor;
-        INT32 t = (i >> 1);
+        INT32 t = (INT32)(basePair + (UINT32)(i >> 1));
 
         if (t & 0x000001) x ^= 0x0010;
         if (t & 0x000002) x ^= 0x2004;
@@ -277,11 +277,16 @@ static void pgm2_iga_u16_decode(UINT16 *rom, INT32 len, UINT16 ixor)
     }
 }
 
-static void pgm2_iga_u12_decode(UINT16 *rom, INT32 len, UINT16 ixor)
+static void pgm2_iga_u16_decode(UINT16 *rom, INT32 len, UINT16 ixor)
+{
+    pgm2_iga_u16_decode_chunk(rom, len, ixor, 0u);
+}
+
+void pgm2_iga_u12_decode_chunk(UINT16 *rom, INT32 len, UINT16 ixor, UINT32 basePair)
 {
     for (INT32 i = 0; i < (len / 2); i += 2) {
         UINT16 x = ixor;
-        INT32 t = (i >> 1);
+        INT32 t = (INT32)(basePair + (UINT32)(i >> 1));
 
         if (t & 0x000001) x ^= 0x9004;
         if (t & 0x000002) x ^= 0x0028;
@@ -299,7 +304,12 @@ static void pgm2_iga_u12_decode(UINT16 *rom, INT32 len, UINT16 ixor)
     }
 }
 
-static void pgm2_sprite_colour_decode(UINT16 *rom, INT32 len)
+static void pgm2_iga_u12_decode(UINT16 *rom, INT32 len, UINT16 ixor)
+{
+    pgm2_iga_u12_decode_chunk(rom, len, ixor, 0u);
+}
+
+void pgm2_sprite_colour_decode_chunk(UINT16 *rom, INT32 len)
 {
     for (INT32 i = 0; i < (len / 2); i++) {
         UINT16 v = BURN_ENDIAN_SWAP_INT16(rom[i]);
@@ -311,6 +321,11 @@ static void pgm2_sprite_colour_decode(UINT16 *rom, INT32 len)
                      (pg2_bit(v, 0) << 0));
         rom[i] = BURN_ENDIAN_SWAP_INT16(v);
     }
+}
+
+static void pgm2_sprite_colour_decode(UINT16 *rom, INT32 len)
+{
+    pgm2_sprite_colour_decode_chunk(rom, len);
 }
 
 void pgm2_decode_sprite_data(INT32 maskOffset, INT32 maskLen, INT32 colourOffset, INT32 colourLen)

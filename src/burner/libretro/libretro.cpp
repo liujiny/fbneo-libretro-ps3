@@ -1,3 +1,4 @@
+extern "C" int cv1k_get_frame_nonzero_pixels(void);
 #include <vector>
 #include <string>
 #include <sys/types.h>
@@ -1331,15 +1332,8 @@ void retro_init()
 	struct retro_log_callback log;
 
 #ifdef __PS3__
-	{
-		FILE *bfp = fopen("/dev_hdd0/tmp/cv1k_boot.log", "a");
-		if (bfp) {
-			fprintf(bfp, "[BOOT] retro_init entered\n");
-			fflush(bfp);
-			fclose(bfp);
-		}
-	}
 	ps3_mem_diag_reset();
+	ps3_mem_diag_print("[BOOT] retro_init entered\n");
 	ps3_mem_diag_stage("retro_init_entry");
 	ps3_mem_diag_probe_enabled();
 #endif
@@ -1493,12 +1487,13 @@ static void VideoBufferInit()
 
 void retro_run()
 {
-#if defined(__PS3__)
+#if defined(__PS3__) && !(defined(PS3_BENCH_FRAME_CENSUS) && PS3_BENCH_FRAME_CENSUS)
 	ps3_bench_phase_begin(4); /* whole retro_run, to separate frontend cost */
 #endif
 #ifdef __PS3__
+	ps3_benchmark_state_restore();
 	ps3_benchmark_frame_before(ps3_diag_frame_number);
-	if (ps3_diag_frame_number < 10 || (ps3_diag_frame_number % 60) == 0) {
+	if (ps3_diag_frame_number < 10 || (!PS3_QUIET_FRAME_LOGS && (ps3_diag_frame_number % 60) == 0)) {
 		ps3_mem_diag_print("[RETRO_RUN] frame=%u ENTER\n", ps3_diag_frame_number);
 	}
 	if (ps3_diag_frame_number < 3) {
@@ -1507,6 +1502,52 @@ void retro_run()
 		ps3_mem_diag_frame_event("retro_run ENTER", ps3_diag_frame_number, 0);
 		ps3_mem_diag_stage("retro_run_entry");
 	}
+#if 0 /* Disabled: periodic synchronous fopen on dev_hdd0 introduces 20-30ms disk seek latency spikes */
+	static unsigned s_trigger_save_check = 0;
+	if (++s_trigger_save_check >= 60) {
+		s_trigger_save_check = 0;
+		FILE *trig = fopen("/dev_hdd0/tmp/fbneo_trigger_save.txt", "r");
+		if (trig) {
+			fclose(trig);
+			remove("/dev_hdd0/tmp/fbneo_trigger_save.txt");
+			int ok = ps3_direct_stream_save("/dev_hdd0/tmp/ddpdfk_manual.state");
+			ps3_mem_diag_print("[DIRECT STREAM SAVE] saved to /dev_hdd0/tmp/ddpdfk_manual.state ok=%d (frame=%u)\n", ok, (unsigned)nCurrentFrame);
+			FILE *res = fopen("/dev_hdd0/tmp/fbneo_trigger_result.txt", "w");
+			if (res) {
+				if (ok) BurnDrvRedraw();
+                unsigned image_hash = 2166136261u;
+                if (ok && pBurnDraw) {
+                    const unsigned char *pixels = (const unsigned char *)pBurnDraw;
+                    for (unsigned i = 0; i < (unsigned)(nBurnPitch * nGameHeight); ++i)
+                        image_hash = (image_hash ^ pixels[i]) * 16777619u;
+                }
+                fprintf(res, "save ok=%d frame=%u nonzero=%d image_hash=%08x\n", ok,
+                    (unsigned)nCurrentFrame, ok ? cv1k_get_frame_nonzero_pixels() : -1, image_hash);
+				fclose(res);
+			}
+		}
+		FILE *trig_load = fopen("/dev_hdd0/tmp/fbneo_trigger_load.txt", "r");
+		if (trig_load) {
+			fclose(trig_load);
+			remove("/dev_hdd0/tmp/fbneo_trigger_load.txt");
+			int ok = ps3_direct_stream_load("/dev_hdd0/tmp/ddpdfk_manual.state");
+			ps3_mem_diag_print("[DIRECT STREAM LOAD] loaded from /dev_hdd0/tmp/ddpdfk_manual.state ok=%d (frame=%u)\n", ok, (unsigned)nCurrentFrame);
+			FILE *res = fopen("/dev_hdd0/tmp/fbneo_trigger_result.txt", "w");
+			if (res) {
+				if (ok) BurnDrvRedraw();
+                unsigned image_hash = 2166136261u;
+                if (ok && pBurnDraw) {
+                    const unsigned char *pixels = (const unsigned char *)pBurnDraw;
+                    for (unsigned i = 0; i < (unsigned)(nBurnPitch * nGameHeight); ++i)
+                        image_hash = (image_hash ^ pixels[i]) * 16777619u;
+                }
+                fprintf(res, "load ok=%d frame=%u nonzero=%d image_hash=%08x\n", ok,
+                    (unsigned)nCurrentFrame, ok ? cv1k_get_frame_nonzero_pixels() : -1, image_hash);
+				fclose(res);
+			}
+		}
+	}
+#endif
 #endif
 	bool bEnableVideo  = true;
 	bool bEmulateAudio = true;
@@ -1632,7 +1673,14 @@ audio_batch_cb(pAudBuffer, nBurnSoundLen);
 			ps3_mem_diag_audio(pBurnSoundOut, nBurnSoundLen);
 		}
 #endif
+#if defined(__PS3__) && defined(PS3_BENCH_FRAME_CENSUS) && PS3_BENCH_FRAME_CENSUS
+		/* Census phase 4 measures audio output/backpressure, not synthesis. */
+		ps3_bench_phase_begin(4);
+#endif
 		audio_batch_cb(pBurnSoundOut, nBurnSoundLen);
+#if defined(__PS3__) && defined(PS3_BENCH_FRAME_CENSUS) && PS3_BENCH_FRAME_CENSUS
+		ps3_bench_phase_end(4);
+#endif
 #ifdef __PS3__
 		if (ps3_diag_frame_number < 5) ps3_mem_diag_frame_event("after audio callback", ps3_diag_frame_number, 0);
 #endif
@@ -1655,7 +1703,9 @@ audio_batch_cb(pAudBuffer, nBurnSoundLen);
 #endif
 	ps3_mem_diag_dump_video_frame(pBurnDraw, nGameWidth, nGameHeight, nBurnPitch, ps3_diag_frame_number);
 	ps3_benchmark_note_image(ps3_diag_frame_number, pBurnDraw, nGameWidth, nGameHeight, nBurnPitch);
+	ps3_bench_phase_begin(3);
 	video_cb(pBurnDraw, nGameWidth, nGameHeight, nBurnPitch);
+	ps3_bench_phase_end(3);
 #ifdef __PS3__
 	if (ps3_diag_frame_number < 5) {
 		ps3_mem_diag_frame_event("after video callback", ps3_diag_frame_number, 0);
@@ -1700,13 +1750,16 @@ audio_batch_cb(pAudBuffer, nBurnSoundLen);
 		ps3_mem_diag_frame_event("retro_run EXIT", ps3_diag_frame_number, 0);
 	}
 	ps3_benchmark_frame_after(ps3_diag_frame_number);
+	ps3_benchmark_state_tick(ps3_diag_frame_number);
 	if (ps3_benchmark_check_exit(ps3_diag_frame_number)) {
-#if defined(__PS3__)
+#if defined(__PS3__) && !(defined(PS3_BENCH_FRAME_CENSUS) && PS3_BENCH_FRAME_CENSUS)
 		ps3_bench_phase_end(4);
 #endif
 		return;
 	}
+#if !(defined(PS3_BENCH_FRAME_CENSUS) && PS3_BENCH_FRAME_CENSUS)
 	ps3_bench_phase_end(4);
+#endif
 	ps3_diag_frame_number++;
 #endif
 }
@@ -2404,18 +2457,20 @@ static bool retro_load_game_common()
 
 		// Initialize game driver
 #ifdef __PS3__
-		{
-			FILE *bfp = fopen("/dev_hdd0/tmp/cv1k_boot.log", "a");
-			if (bfp) {
-				fprintf(bfp, "[BOOT] BurnDrvInit_begin: driver=%s (idx=%d)\n", g_driver_name, nBurnDrvActive);
-				fflush(bfp);
-				fclose(bfp);
-			}
-		}
+		ps3_mem_diag_print("[BOOT] BurnDrvInit_begin: driver=%s (idx=%d)\n", g_driver_name, nBurnDrvActive);
 		ps3_mem_diag_stage("BurnDrvInit_begin");
+		ps3_mem_diag_print("[BOOT] Calling BurnDrvInit()...\n");
 #endif
 		if(BurnDrvInit() == 0)
+		{
+#ifdef __PS3__
+			ps3_mem_diag_print("[BOOT] BurnDrvInit returned 0, calling HandleMessage...\n");
+#endif
 			HandleMessage(RETRO_LOG_INFO, "[FBNeo] Initialized driver for %s\n", g_driver_name);
+#ifdef __PS3__
+			ps3_mem_diag_print("[BOOT] HandleMessage finished!\n");
+#endif
+		}
 		else
 		{
 			SetUguiError(RETRO_ERROR_MESSAGES_08);
@@ -2424,14 +2479,7 @@ static bool retro_load_game_common()
 			goto end;
 		}
 #ifdef __PS3__
-		{
-			FILE *bfp = fopen("/dev_hdd0/tmp/cv1k_boot.log", "a");
-			if (bfp) {
-				fprintf(bfp, "[BOOT] BurnDrvInit SUCCESS!\n");
-				fflush(bfp);
-				fclose(bfp);
-			}
-		}
+		ps3_mem_diag_print("[BOOT] BurnDrvInit SUCCESS!\n");
 		ps3_mem_diag_stage("BurnDrvInit_end");
 		ps3_mem_diag_summary("game_load_success");
 #endif
@@ -2629,15 +2677,8 @@ static int retro_dat_romset_path(const struct retro_game_info* info)
 bool retro_load_game(const struct retro_game_info *info)
 {
 #ifdef __PS3__
-	{
-		FILE *bfp = fopen("/dev_hdd0/tmp/cv1k_boot.log", "a");
-		if (bfp) {
-			fprintf(bfp, "[BOOT] retro_load_game entered: info=%p, path=%s\n",
-				info, (info && info->path) ? info->path : "(null)");
-			fflush(bfp);
-			fclose(bfp);
-		}
-	}
+	ps3_mem_diag_print("[BOOT] retro_load_game entered: info=%p, path=%s\n",
+		info, (info && info->path) ? info->path : "(null)");
 #endif
 	if (!info)
 		return false;
@@ -2932,6 +2973,7 @@ bool retro_load_game_special(unsigned game_type, const struct retro_game_info *i
 void retro_unload_game(void)
 {
 #ifdef __PS3__
+	ps3_benchmark_shutdown();
 	ps3_mem_diag_life("retro_unload_game ENTER");
 	ps3_mem_diag_stage("retro_unload_game_begin");
 #endif

@@ -11,8 +11,18 @@
 #endif
 static SH3_HOT_INLINE void sh3_execute_hot_fallback(const UINT16 opcode)
 {
-#if defined(SH3_PPC_DRC) || defined(SH3_HOT_FALLBACK_TEST)
+#if defined(SH3_PPC_DRC) || defined(SH3_HOT_FALLBACK_TEST) || (defined(SH3_STATIC_NATIVE_HOT) && SH3_STATIC_NATIVE_HOT)
 	switch (opcode & 0xf000) {
+		case 0x0000:
+			switch (opcode & 0x0f) {
+				case 0x04: MOVBS0(opcode); return;
+				case 0x05: MOVWS0(opcode); return;
+				case 0x06: MOVLS0(opcode); return;
+				case 0x0c: MOVBL0(opcode); return;
+				case 0x0d: MOVWL0(opcode); return;
+				case 0x0e: MOVLL0(opcode); return;
+			}
+			break;
 		case 0x1000:
 			MOVLS4(opcode);
 			return;
@@ -24,6 +34,16 @@ static SH3_HOT_INLINE void sh3_execute_hot_fallback(const UINT16 opcode)
 				case 0x04: MOVBM(opcode); return;
 				case 0x05: MOVWM(opcode); return;
 				case 0x06: MOVLM(opcode); return;
+				case 0x0c: CMPSTR(opcode); return;
+			}
+			break;
+		case 0x3000:
+			switch (opcode & 0x0f) {
+				case 0x00: CMPEQ(opcode); return;
+				case 0x02: CMPHS(opcode); return;
+				case 0x03: CMPGE(opcode); return;
+				case 0x06: CMPHI(opcode); return;
+				case 0x07: CMPGT(opcode); return;
 			}
 			break;
 		case 0x5000:
@@ -52,8 +72,24 @@ static SH3_HOT_INLINE void sh3_execute_hot_fallback(const UINT16 opcode)
 		case 0x7000:
 			ADDI(opcode);
 			return;
+		case 0x8000:
+			switch ((opcode >> 8) & 0x0f) {
+				case 0x00: MOVBS4(opcode); return;
+				case 0x01: MOVWS4(opcode); return;
+				case 0x04: MOVBL4(opcode); return;
+				case 0x05: MOVWL4(opcode); return;
+				case 0x08: CMPIM(opcode); return;
+				case 0x09: BT(opcode); return;
+				case 0x0b: BF(opcode); return;
+				case 0x0d: BTS(opcode); return;
+				case 0x0f: BFS(opcode); return;
+			}
+			break;
 		case 0x9000:
 			MOVWI(opcode);
+			return;
+		case 0xa000:
+			BRA(opcode);
 			return;
 		case 0xd000:
 			MOVLI(opcode);

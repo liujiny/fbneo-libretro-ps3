@@ -9,14 +9,45 @@ Redistributions may not be sold, nor may they be used in a commercial product or
 #include "burnint.h"
 #include "tiles_generic.h"
 #include "sh4_intf.h"
+#if defined(__PS3__) && defined(EPIC12_PPU_WORKER) && EPIC12_PPU_WORKER
+#include "epic12_ppu_worker.h"
+#include "epic12_command_snapshot.h"
+#ifndef EPIC12_COMMAND_SNAPSHOT_WORDS
+#define EPIC12_COMMAND_SNAPSHOT_WORDS 131072
+#endif
+static UINT16 epic12_commands[EPIC12_COMMAND_SNAPSHOT_WORDS] __attribute__((aligned(128)));
+static UINT32 epic12_command_mask;
+#define EPIC12_READ_MASK epic12_command_mask
+unsigned epic12_worker_jobs() { return thready.submitted; }
+unsigned epic12_worker_sync_jobs() { return thready.synchronous; }
+void epic12_drain_worker() { thready.notify_wait(); }
+#else
 #include "thready.h"
+#define EPIC12_READ_MASK m_main_rammask
+#endif
+#if defined(EPIC12_SPU_GATE) && EPIC12_SPU_GATE
+#include "epic12_spu_gate.h"
+#endif
 #include "rectangle.h"
 #include <math.h> // floor()
+#if defined(__PS3__) && defined(EPIC12_PRESENT_VMX) && EPIC12_PRESENT_VMX
+#include "epic12_present_vmx.h"
+#endif
+#if defined(EPIC12_OVERLAP_PROFILE) && EPIC12_OVERLAP_PROFILE
+#include "epic12_overlap_profile.h"
+#endif
+#if defined(EPIC12_DRAW_PROFILE) && EPIC12_DRAW_PROFILE
+#include "epic12_draw_profile.h"
+#endif
 #ifdef __PS3__
 #include "ps3_memory_pool.h"
 #include <sys/memory.h>
 #include <fcntl.h>
 #include <unistd.h>
+#endif
+
+#if defined(EPIC12_SPU_STARTUP_PROBE) && EPIC12_SPU_STARTUP_PROBE
+#include "epic12_spu_probe_ppu.h"
 #endif
 
 static const int EP1C_VRAM_CLK_NANOSEC = 13;
@@ -74,7 +105,14 @@ static rectangle m_clip;
 
 static UINT16 *epic12_slabs[EPIC12_SLAB_COUNT];
 static UINT16 *epic12_row_ptrs[EPIC12_TOTAL_LINES];
+#if defined(EPIC12_CACHE_SPU_ROWS)
+static unsigned epic12_row_generation;
+#endif
+
 static UINT16 *epic12_zero_row = NULL;
+/* Slabs [tail_first, tail_first+tail_count) share one contiguous block. */
+static UINT16 *epic12_slab_tail;
+static UINT32 epic12_slab_tail_first, epic12_slab_tail_count;
 static UINT16 *epic12_scratch_slab = NULL;
 
 /* Unallocated VRAM rows must read as zeros. Returning the NULL entry from the
@@ -111,6 +149,18 @@ static inline UINT16* epic12_get_write_row(UINT32 y)
 	y &= (EPIC12_TOTAL_LINES - 1);
 	UINT32 slab_idx = y / EPIC12_SLAB_LINES;
 	if (!epic12_slabs[slab_idx]) {
+		sys_memory_info_t mi;
+		if (sys_memory_get_user_memory_size(&mi) == 0 && mi.available_user_memory < 1024u * 1024u) {
+#if defined(EPIC12_DIAGNOSTIC_SLAB_DENIAL)
+            static bool reported[EPIC12_SLAB_COUNT];
+            if (!reported[slab_idx]) {
+                reported[slab_idx] = true;
+                ps3_mem_diag_print("[EPIC12] denied slab=%u row=%u available=%u\n",
+                    slab_idx, y, mi.available_user_memory);
+            }
+#endif
+			return NULL;
+		}
 		ps3_mem_diag_set_next_label("epic12_vram");
 		epic12_slabs[slab_idx] = (UINT16*)BurnMalloc(EPIC12_SLAB_LINES * EPIC12_LINE_WIDTH * sizeof(UINT16));
 		ps3_mem_diag_print("[EPIC12] alloc slab %u line %u ptr=%p\n", slab_idx, y, epic12_slabs[slab_idx]);
@@ -118,6 +168,9 @@ static inline UINT16* epic12_get_write_row(UINT32 y)
 			return NULL;
 		}
 		memset(epic12_slabs[slab_idx], 0, EPIC12_SLAB_LINES * EPIC12_LINE_WIDTH * sizeof(UINT16));
+#if defined(EPIC12_CACHE_SPU_ROWS)
+        ++epic12_row_generation;
+#endif
 		UINT32 base = slab_idx * EPIC12_SLAB_LINES;
 		for (UINT32 r = 0; r < EPIC12_SLAB_LINES; r++) {
 			epic12_row_ptrs[base + r] = epic12_slabs[slab_idx] + (r * EPIC12_LINE_WIDTH);
@@ -129,6 +182,7 @@ static inline UINT16* epic12_get_write_row(UINT32 y)
 
 static UINT64 epic12_device_blit_delay;
 static int m_blitter_busy;
+static unsigned g_epic12_blitter_commands = 0;
 
 static int m_main_ramsize; // type D has double the main ram
 static int m_main_rammask;
@@ -355,8 +409,15 @@ typedef const void (*epic12_device_blitfunction)(
 #include "epic12_blit7.inc"
 #include "epic12_blit8.inc"
 
+#if defined(__PS3__) && defined(EPIC12_FIXED_FAST) && EPIC12_FIXED_FAST
+#include "epic12_fixed_ps3.h"
+#endif
+
 #ifdef __PS3__
 #include "epic12_gpu.h"
+#if defined(EPIC12_SPU_BATCH_RENDER) && EPIC12_SPU_BATCH_RENDER
+#include "epic12_spu_batch_ppu.h"
+#endif
 #endif
 
 static UINT8 *dips; // pointer to cv1k's dips
@@ -384,8 +445,22 @@ static inline void epic12_count_draw(int dimx, int dimy)
 		epic12_blit_pixels += (unsigned long long)dimx * (unsigned long long)dimy;
 }
 static unsigned long long epic12_blit_ticks;
+#if defined(EPIC12_PRESENT_PROFILE) && EPIC12_PRESENT_PROFILE
+int epic12_present_profile_active;
+unsigned long long epic12_present_profile[20];
+#endif
 unsigned long long epic12_blit_skipped, epic12_blit_calls;
 unsigned long long epic12_GetBlitTicks(void) { return epic12_blit_ticks; }
+
+static inline void epic12_wait_for_job(unsigned reason)
+{
+#if defined(EPIC12_OVERLAP_PROFILE) && EPIC12_OVERLAP_PROFILE
+	epic12_overlap_barrier(reason, epic12_tb_now());
+#else
+	(void)reason;
+#endif
+	thready.notify_wait();
+}
 
 static int epic12_skip_blit = -1;
 static void run_blitter_cb()
@@ -400,9 +475,17 @@ static void run_blitter_cb()
 #ifdef __PS3__
 	{
 		const unsigned long long t0 = epic12_tb_now();
+#if EPIC12_SPU_PROFILE
+        {E12ProfileScope gfx_scope(0);gfx_exec();}
+#else
 		gfx_exec();
+#endif
 		++epic12_blit_calls;
-		epic12_blit_ticks += epic12_tb_now() - t0;
+		const unsigned long long t1=epic12_tb_now();
+		epic12_blit_ticks += t1 - t0;
+#if defined(EPIC12_OVERLAP_PROFILE) && EPIC12_OVERLAP_PROFILE
+		epic12_overlap_job(t0,t1);
+#endif
 	}
 #else
 	gfx_exec();
@@ -412,11 +495,23 @@ static void run_blitter_cb()
 void epic12_exit()
 {
 	thready.exit();
+#if defined(EPIC12_SPU_BATCH_RENDER) && EPIC12_SPU_BATCH_RENDER
+    e12_runtime.finish();
+#if EPIC12_SPU_PROFILE
+    e12_profile_dump();
+#endif
+#endif
 #ifdef __PS3__
 	epic12_gpu_exit();
 #endif
 
 #ifdef __PS3__
+	if (epic12_slab_tail) {
+		for (UINT32 k = 0; k < epic12_slab_tail_count; k++)
+			epic12_slabs[epic12_slab_tail_first + k] = NULL;
+		BurnFree(epic12_slab_tail);
+		epic12_slab_tail = NULL;
+	}
 	for (UINT32 i = 0; i < EPIC12_SLAB_COUNT; i++) {
 		if (epic12_slabs[i]) {
 			BurnFree(epic12_slabs[i]);
@@ -447,6 +542,14 @@ void epic12_exit()
 
 void epic12_init(INT32 ram_size, UINT16 *ram, UINT8 *dippy)
 {
+#if defined(EPIC12_SPU_BATCH_RENDER) && EPIC12_SPU_BATCH_RENDER
+#if !defined(EPIC12_DIAGNOSTIC_PPU_ONLY)
+    e12_runtime.init();
+#endif
+#endif
+#if defined(EPIC12_SPU_STARTUP_PROBE) && EPIC12_SPU_STARTUP_PROBE
+    epic12_spu_startup_probe();
+#endif
 	m_main_ramsize = ram_size;
 	m_main_rammask = ram_size - 1;
 
@@ -456,10 +559,12 @@ void epic12_init(INT32 ram_size, UINT16 *ram, UINT8 *dippy)
 	ps3_mem_diag_set_next_label("epic12_ram16");
 #endif
 #ifdef __PS3__
-	/* The shadow copy costs 16 MiB and PS3 needs that memory for VRAM. The
-	 * blitter reads main RAM directly instead; a torn read can only affect one
-	 * command word. */
+	/* Synchronous fallback reads main RAM. The optional native worker uses a
+	 * bounded immutable command snapshot instead of a full 16 MiB shadow. */
 	m_ram16_copy = m_ram16;
+#if defined(EPIC12_PPU_WORKER) && EPIC12_PPU_WORKER
+	epic12_command_mask = m_main_rammask;
+#endif
 #else
 	m_ram16_copy = (UINT16*)BurnMalloc(ram_size);
 #endif
@@ -481,6 +586,9 @@ void epic12_init(INT32 ram_size, UINT16 *ram, UINT8 *dippy)
 	for (UINT32 i = 0; i < EPIC12_TOTAL_LINES; i++) {
 		epic12_row_ptrs[i] = epic12_zero_row ? epic12_zero_row : (UINT16*)m_ram16;
 	}
+#if defined(EPIC12_CACHE_SPU_ROWS)
+    ++epic12_row_generation;
+#endif
 	/* Allocate the VRAM slabs now, while the game has not yet taken the memory.
 	 * Lazy allocation during play always failed: by the first blit the process is
 	 * down to a few megabytes, so every write was dropped and the screen stayed
@@ -500,10 +608,21 @@ void epic12_init(INT32 ram_size, UINT16 *ram, UINT8 *dippy)
 			int fd = open("/dev_hdd0/tmp/fbneo-vram-small", O_RDONLY);
 			if (fd >= 0) { close(fd); slab_limit = 8; }
 		}
+		/* Cap pre-allocated VRAM slabs to 112 slabs (3,584 lines out of 4,096).
+		 * Cave CV1000 visible lines are 0-448; 112 slabs provides massive offscreen
+		 * staging headroom while reserving 8 MB of user memory for RetroArch frontend
+		 * and expanding the RSX starvation safety margin from 80 KB to > 4,000 KB. */
+        unsigned reserve_bytes = 12u * 1024u * 1024u;
+        const char *game = BurnDrvGetTextA(DRV_NAME);
+        const bool full_vram = game && (strcmp(game, "mmpork") == 0 || strcmp(game, "ddpdfk") == 0 || strncmp(game, "ddpdfk", 6) == 0 || strcmp(game, "ibara") == 0 || strcmp(game, "ibarao") == 0);
+        if (full_vram)
+            reserve_bytes = 8u * 1024u * 1024u;
+        else
+            if (slab_limit > 112) slab_limit = 112;
 		for (i = 0; i < slab_limit; i++) {
 			sys_memory_info_t mi;
 			if (sys_memory_get_user_memory_size(&mi) != 0) break;
-			if (mi.available_user_memory < 4u * 1024u * 1024u) break;
+			if (mi.available_user_memory < reserve_bytes) break;
 			ps3_mem_diag_set_next_label("epic12_vram");
 			epic12_slabs[i] = (UINT16*)BurnMalloc(EPIC12_SLAB_LINES * EPIC12_LINE_WIDTH * sizeof(UINT16));
 			if (!epic12_slabs[i]) break;
@@ -515,6 +634,36 @@ void epic12_init(INT32 ram_size, UINT16 *ram, UINT8 *dippy)
 			}
 			++reserved;
 		}
+		if (full_vram && slab_limit == EPIC12_SLAB_COUNT && reserved < slab_limit) {
+            const size_t slab_bytes = (size_t)EPIC12_SLAB_LINES * EPIC12_LINE_WIDTH * sizeof(UINT16);
+            const UINT32 missing = slab_limit - reserved;
+            const bool reuse_scratch = slab_limit == EPIC12_SLAB_COUNT && epic12_scratch_slab;
+            const UINT32 tail_count = missing - (reuse_scratch ? 1u : 0u);
+            sys_memory_info_t mi_tail;
+            const bool tail_headroom_ok = (sys_memory_get_user_memory_size(&mi_tail) == 0) &&
+                (mi_tail.available_user_memory >= reserve_bytes + (size_t)slab_bytes * tail_count);
+            UINT16 *tail = (tail_count && tail_headroom_ok) ? (UINT16*)BurnMalloc(slab_bytes * tail_count) : NULL;
+            if (!tail_count || tail) {
+                if (tail) memset(tail, 0, slab_bytes * tail_count);
+                const UINT32 tail_first = reserved + (reuse_scratch ? 1u : 0u);
+                for (UINT32 index = reserved; index < slab_limit; ++index) {
+                    UINT16 *slab = index < tail_first ? epic12_scratch_slab :
+                        tail + (index - tail_first) * (EPIC12_SLAB_LINES * EPIC12_LINE_WIDTH);
+                    epic12_slabs[index] = slab;
+                    for (UINT32 row = 0; row < EPIC12_SLAB_LINES; ++row)
+                        epic12_row_ptrs[index * EPIC12_SLAB_LINES + row] = slab + row * EPIC12_LINE_WIDTH;
+                }
+                if (reuse_scratch) epic12_scratch_slab = NULL;
+                epic12_slab_tail = tail;
+                epic12_slab_tail_first = tail_first;
+                epic12_slab_tail_count = tail_count;
+                reserved = slab_limit;
+                ps3_mem_diag_print("[EPIC12] tail reuse=%u bytes=%u slabs=%u\n",
+                    (unsigned)reuse_scratch, (unsigned)(slab_bytes * tail_count), (unsigned)tail_count);
+            } else {
+                ps3_mem_diag_print("[EPIC12] tail reuse allocation failed: slabs=%u\n", (unsigned)tail_count);
+            }
+        }
 		ps3_mem_diag_print("[EPIC12] reserved %u of %u VRAM slabs at init\n", reserved, (unsigned)EPIC12_SLAB_COUNT);
 	}
 	m_gfx_size = 0x2000 * 0x1000;
@@ -585,6 +734,7 @@ void epic12_set_blitter_sleep_on_busy(INT32 busysleep_on)
 
 void epic12_reset()
 {
+	thready.notify_wait();
 	// cache table to avoid divides in blit code, also pre-clamped
 	int x,y;
 	for (y=0;y<0x40;y++)
@@ -608,6 +758,9 @@ void epic12_reset()
 			if (epic12_device_colrtable_add[x][y]>0x1f) epic12_device_colrtable_add[x][y] = 0x1f;
 		}
 	}
+#if defined(__PS3__) && defined(EPIC12_FIXED_FAST) && EPIC12_FIXED_FAST
+    epic12_fixed_init();
+#endif
 
 	m_blitter_busy = 0;
 	m_gfx_addr = 0;
@@ -633,7 +786,7 @@ void epic12_reset()
 
 static inline UINT16 READ_NEXT_WORD(UINT32 *addr)
 {
-	const UINT16 data = m_ram16_copy[((*addr & m_main_rammask) >> 1)];
+	const UINT16 data = m_ram16_copy[((*addr & EPIC12_READ_MASK) >> 1)];
 
 	*addr += 2;
 
@@ -685,6 +838,15 @@ static void gfx_upload_shadow_copy(UINT32 *addr)
 
 static void gfx_upload(UINT32 *addr)
 {
+#if defined(EPIC12_SPU_BATCH_RENDER) && EPIC12_SPU_BATCH_RENDER
+    epic12_spu_batch_flush(6);
+#endif
+#if EPIC12_SPU_PROFILE
+    E12ProfileScope upload_scope(6);
+#endif
+#if defined(EPIC12_DRAW_PROFILE) && EPIC12_DRAW_PROFILE
+    Epic12DrawScope draw_scope(4098);
+#endif
 	UINT32 x,y, dst_p,dst_x_start,dst_y_start, dimx,dimy;
 #ifdef __PS3__
 	UINT16 *dst;
@@ -712,6 +874,9 @@ static void gfx_upload(UINT32 *addr)
 
 	if (dst_x_start + dimx > 8192) dimx = 8192 - dst_x_start;
 	if (dst_y_start + dimy > 4096) dimy = 4096 - dst_y_start;
+#if defined(EPIC12_DRAW_PROFILE) && EPIC12_DRAW_PROFILE
+    draw_scope.pixels=dimx*dimy;
+#endif
 
 #ifdef __PS3__
 	epic12_gpu_cpu_write(dst_x_start, dst_y_start, dimx, dimy, EPIC12_GPU_FLUSH_CPU_UPLOAD);
@@ -859,37 +1024,49 @@ static epic12_device_blitfunction epic12_device_f1_ti0_tr0_blit_funcs[] =
     but if the destination start coordinate is (x=10, y=10), each of the 32x32px chunks of source data will
     touch 4 rows of destination VRAM, leading to a total of 8 destination VRAM accesses.
 */
+static inline UINT32 vram_rows_on_axis(UINT16 start, UINT16 dimension)
+{
+    const UINT32 offset = start & 31;
+    const UINT32 full_blocks = dimension >> 5;
+    const UINT32 tail = dimension & 31;
+    return full_blocks * (1 + (offset != 0)) + (tail != 0) + (offset + tail > 32);
+}
+
 inline UINT16 calculate_vram_accesses(UINT16 start_x, UINT16 start_y, UINT16 dimx, UINT16 dimy)
 {
-	int x_rows = 0;
-	int num_vram_rows = 0;
-	for (int x_pixels = dimx; x_pixels > 0; x_pixels -= 32)
-	{
-		x_rows++;
-		if (((start_x & 31) + MIN(32, x_pixels)) > 32)
-			x_rows++;  // Drawing across multiple horizontal VRAM row boundaries.
-	}
-	for (int y_pixels = dimy; y_pixels > 0; y_pixels -= 32)
-	{
-		num_vram_rows += x_rows;
-		if (((start_y & 31) + MIN(32, y_pixels)) > 32)
-			num_vram_rows += x_rows;  // Drawing across multiple vertical VRAM row boundaries.	
-	}
-	return num_vram_rows;
+    return vram_rows_on_axis(start_x, dimx) * vram_rows_on_axis(start_y, dimy);
 }
 
 static void gfx_draw_shadow_copy(UINT32 *addr)
 {
-	COPY_NEXT_WORD(addr);
-	COPY_NEXT_WORD(addr);
-	UINT16 src_x_start = COPY_NEXT_WORD(addr);
-	UINT16 src_y_start = COPY_NEXT_WORD(addr);
-	UINT16 dst_x_start = COPY_NEXT_WORD(addr);
-	UINT16 dst_y_start = COPY_NEXT_WORD(addr);
-	UINT16 src_dimx = (COPY_NEXT_WORD(addr) & 0x1fff) + 1;
-	UINT16 src_dimy = (COPY_NEXT_WORD(addr) & 0x0fff) + 1;
-	COPY_NEXT_WORD(addr);
-	COPY_NEXT_WORD(addr);
+    UINT16 src_x_start, src_y_start, dst_x_start, dst_y_start, src_dimx, src_dimy;
+#if defined(__PS3__) && defined(EPIC12_PPU_WORKER) && EPIC12_PPU_WORKER
+    const UINT32 ram_mask = m_main_rammask;
+    const UINT32 offset = *addr & ram_mask;
+    if (m_ram16_copy == m_ram16 && ram_mask >= 19 && offset <= ram_mask - 19) {
+        // The worker takes a complete command snapshot after this timing pass.
+        const UINT16 *words = m_ram16 + (offset >> 1);
+        src_x_start = words[2];
+        src_y_start = words[3];
+        dst_x_start = words[4];
+        dst_y_start = words[5];
+        src_dimx = (words[6] & 0x1fff) + 1;
+        src_dimy = (words[7] & 0x0fff) + 1;
+        *addr += 20;
+    } else
+#endif
+    {
+        COPY_NEXT_WORD(addr);
+        COPY_NEXT_WORD(addr);
+        src_x_start = COPY_NEXT_WORD(addr);
+        src_y_start = COPY_NEXT_WORD(addr);
+        dst_x_start = COPY_NEXT_WORD(addr);
+        dst_y_start = COPY_NEXT_WORD(addr);
+        src_dimx = (COPY_NEXT_WORD(addr) & 0x1fff) + 1;
+        src_dimy = (COPY_NEXT_WORD(addr) & 0x0fff) + 1;
+        COPY_NEXT_WORD(addr);
+        COPY_NEXT_WORD(addr);
+    }
 
 	// Calculate Blitter delay for the Draw operation.
 	// On real hardware, the Blitter will read operations into a FIFO queue
@@ -951,6 +1128,9 @@ static void gfx_draw_shadow_copy(UINT32 *addr)
 
 static void gfx_draw(UINT32 *addr)
 {
+#if defined(EPIC12_DRAW_PROFILE) && EPIC12_DRAW_PROFILE
+    Epic12DrawScope draw_scope(4097);
+#endif
 	int x,y, dimx,dimy, flipx,flipy;//, src_p;
 	int trans,blend, s_mode, d_mode;
 	clr_t tint_clr;
@@ -985,7 +1165,7 @@ static void gfx_draw(UINT32 *addr)
 	flipy   =    attr & 0x0400;
 	flipx   =    attr & 0x0800;
 
-	const UINT8 d_alpha =   ((alpha & 0x00ff)       )>>3;
+	UINT8 d_alpha =   ((alpha & 0x00ff)       )>>3;
 	const UINT8 s_alpha =   ((alpha & 0xff00) >> 8  )>>3;
 
 //  src_p   =   0;
@@ -1001,19 +1181,44 @@ static void gfx_draw(UINT32 *addr)
 
 	// Fast clip rejection
 	if (x > m_clip.max_x || y > m_clip.max_y || x + dimx - 1 < m_clip.min_x || y + dimy - 1 < m_clip.min_y) {
+#if defined(EPIC12_SPU_GATE) && EPIC12_SPU_GATE
+        if(epic12_spu_gate_active)++epic12_spu_gate_clipped;
+#endif
 		return;
 	}
+#if defined(EPIC12_DRAW_PROFILE) && EPIC12_DRAW_PROFILE
+    const int px0=x<m_clip.min_x?m_clip.min_x:x;
+    const int py0=y<m_clip.min_y?m_clip.min_y:y;
+    const int px1=x+dimx-1>m_clip.max_x?m_clip.max_x:x+dimx-1;
+    const int py1=y+dimy-1>m_clip.max_y?m_clip.max_y:y+dimy-1;
+    draw_scope.pixels=(px1-px0+1)*(py1-py0+1);
+#endif
 
 #ifdef __PS3__
-	// Direct stream execution for off-screen staging blits (x >= 768, non-blended 2-pixel columns)
-	if (x >= 768 && !blend && dimx == 2 && dimy >= 8) {
+	// Direct stream execution for off-screen staging blits (x >= 768, non-blended, non-transparent 2-pixel columns)
+	if (x >= 768 && !blend && !trans && dimx == 2 && dimy >= 8) {
 		const UINT32 cur_addr = *addr - 20;
 		Epic12StagingColumns cols;
-		unsigned ccount = epic12_staging_collect_columns(m_ram16_copy, m_main_rammask, cur_addr,
+		unsigned ccount = epic12_staging_collect_columns(m_ram16_copy, EPIC12_READ_MASK, cur_addr,
 			m_clip.min_x, m_clip.min_y, m_clip.max_x, m_clip.max_y, cols);
 		if (ccount > 0) {
-			epic12_staging_draw_columns_ps3(x, y, cols);
+#if defined(EPIC12_SPU_BATCH_RENDER) && EPIC12_SPU_BATCH_RENDER
+			// Column detection only reads the immutable command list.
+			// Drain pending writes just before the CPU touches VRAM.
+			epic12_spu_batch_flush(7);
+#endif
+#if EPIC12_SPU_PROFILE
+			E12ProfileScope staging_scope(5);
+#endif
+#if defined(EPIC12_SPU_GATE) && EPIC12_SPU_GATE
+            if(epic12_spu_gate_active)epic12_spu_gate_staging+=ccount;
+#endif
+#if defined(EPIC12_DRAW_PROFILE) && EPIC12_DRAW_PROFILE
+            draw_scope.key=4096; draw_scope.pixels=cols.width*cols.height;
+            if(epic12_draw_profile_active) epic12_draw_written+=draw_scope.pixels;
+#endif
 			epic12_gpu_cpu_write(x, y, cols.width, cols.height, EPIC12_GPU_FLUSH_CPU_DRAW);
+			epic12_staging_draw_columns_ps3(x, y, cols);
 			*addr = cur_addr + ccount * 20;
 			return;
 		}
@@ -1040,12 +1245,56 @@ static void gfx_draw(UINT32 *addr)
 	// surprisingly frequent, need to verify if it produces a worthwhile speedup tho.
 	if ((s_mode==0 && s_alpha==0x1f) && (d_mode==4 && d_alpha==0x1f))
 		blend = 0;
+#if defined(__PS3__) && defined(EPIC12_FIXED_REVERSE_ALPHA)
+    // The reverse destination table is the fixed-alpha table at 31 - alpha.
+    // Route the equivalent blend through the existing fixed-alpha paths.
+    if (blend && s_mode == 0 && d_mode == 4) {
+        d_mode = 0;
+        d_alpha = 31 - d_alpha;
+    }
+#endif
+#if defined(__PS3__) && defined(EPIC12_FIXED_ADDITIVE)
+    // Both of these modes add the full destination channel to the source.
+    if (blend && s_mode == 0 && (d_mode == 3 || d_mode == 7)) {
+        d_mode = 0;
+        d_alpha = 31;
+    }
+#endif
+#if defined(EPIC12_DRAW_PROFILE) && EPIC12_DRAW_PROFILE
+    draw_scope.key=d_mode+(s_mode<<3)+(blend?64:0)+(tinted?128:0)+
+        (trans?256:0)+(flipx?512:0)+(x>=768?1024:0)+(flipy?2048:0);
+#endif
 
 #ifdef __PS3__
+#if defined(EPIC12_SPU_GATE) && EPIC12_SPU_GATE
+    epic12_spu_gate_draw(!blend?1:((s_mode==0 && d_mode==0)?0:2),flipx,flipy,
+        src_x,src_y,x,y,dimx,dimy,m_clip.min_x,m_clip.min_y,m_clip.max_x,m_clip.max_y);
+#endif
+#if defined(EPIC12_SPU_BATCH_RENDER) && EPIC12_SPU_BATCH_RENDER
+    if(epic12_spu_batch_submit(*addr-20,flipx,trans,blend,s_mode,d_mode,draw_params))return;
+#endif
+#if EPIC12_SPU_PROFILE
+    E12ProfileScope fallback_scope(4,blend?(s_mode|(d_mode<<3)):64,
+        (e12_min(x+dimx-1,m_clip.max_x)-e12_max(x,m_clip.min_x)+1)*
+        (e12_min(y+dimy-1,m_clip.max_y)-e12_max(y,m_clip.min_y)+1));
+#endif
 	if (epic12_gpu_submit(flipx, trans, blend, s_mode, d_mode, draw_params)) {
 		return;
 	}
 	epic12_gpu_cpu_draw(x, y, dimx, dimy, m_clip);
+#if defined(EPIC12_FIXED_FAST) && EPIC12_FIXED_FAST
+    if (blend && s_mode==0 && d_mode==0) {
+        epic12_count_draw(dimx,dimy);
+        if (flipx) {
+            if (trans) epic12_fixed_select<true,true>(draw_params);
+            else epic12_fixed_select<true,false>(draw_params);
+        } else {
+            if (trans) epic12_fixed_select<false,true>(draw_params);
+            else epic12_fixed_select<false,false>(draw_params);
+        }
+        return;
+    }
+#endif
 #endif
 
 	if (tinted)
@@ -1209,9 +1458,13 @@ static void gfx_draw(UINT32 *addr)
 	}
 }
 
-static void gfx_create_shadow_copy()
+static UINT32 gfx_create_shadow_copy()
 {
 	UINT32 addr = m_gfx_addr & 0x1fffffff;
+	const UINT32 start = addr;
+#if defined(EPIC12_OVERLAP_PROFILE) && EPIC12_OVERLAP_PROFILE
+	Epic12OverlapShadowScope overlap_scope(addr);
+#endif
 
 	m_clip.set(m_gfx_clip_x_shadowcopy - EP1C_CLIP_MARGIN, m_gfx_clip_x_shadowcopy + 320 - 1 + EP1C_CLIP_MARGIN,
 			   m_gfx_clip_y_shadowcopy - EP1C_CLIP_MARGIN, m_gfx_clip_y_shadowcopy + 240 - 1 + EP1C_CLIP_MARGIN);
@@ -1225,7 +1478,7 @@ static void gfx_create_shadow_copy()
 		{
 			case 0x0000:
 			case 0xf000:
-				return;
+				return addr-start;
 
 			case 0xc000:
 				if (COPY_NEXT_WORD(&addr)) // cliptype
@@ -1248,14 +1501,20 @@ static void gfx_create_shadow_copy()
 
 			default:
 				//popmessage("GFX op = %04X", data);
-				return;
+				return addr-start;
 		}
 	}
 }
 
 
+#if defined(SH3_BATTLE_PROFILE) && SH3_BATTLE_PROFILE
+#include "sh3_battle_profile.h"
+#endif
 static void gfx_exec()
 {
+#if defined(SH3_BATTLE_PROFILE) && SH3_BATTLE_PROFILE
+    sh3_battle_scope battle_render(3);
+#endif
 	UINT32 addr = m_gfx_addr_shadowcopy & 0x1fffffff;
 	m_clip.set(m_gfx_clip_x_shadowcopy - EP1C_CLIP_MARGIN, m_gfx_clip_x_shadowcopy + 320 - 1 + EP1C_CLIP_MARGIN,
 			   m_gfx_clip_y_shadowcopy - EP1C_CLIP_MARGIN, m_gfx_clip_y_shadowcopy + 240 - 1 + EP1C_CLIP_MARGIN);
@@ -1271,6 +1530,9 @@ static void gfx_exec()
 			case 0x0000:
 			case 0xf000:
 #ifdef __PS3__
+#if defined(EPIC12_SPU_BATCH_RENDER) && EPIC12_SPU_BATCH_RENDER
+                epic12_spu_batch_flush(8);
+#endif
 				epic12_gpu_flush(EPIC12_GPU_FLUSH_END_LIST);
 #endif
 				return;
@@ -1284,11 +1546,13 @@ static void gfx_exec()
 				break;
 
 			case 0x2000:
+				g_epic12_blitter_commands++;
 				addr -= 2;
 				gfx_upload(&addr);
 				break;
 
 			case 0x1000:
+				g_epic12_blitter_commands++;
 				addr -= 2;
 				gfx_draw(&addr);
 				break;
@@ -1296,6 +1560,9 @@ static void gfx_exec()
 			default:
 				//popmessage("GFX op = %04X", data);
 #ifdef __PS3__
+#if defined(EPIC12_SPU_BATCH_RENDER) && EPIC12_SPU_BATCH_RENDER
+                epic12_spu_batch_flush();
+#endif
 				epic12_gpu_flush(EPIC12_GPU_FLUSH_OTHER);
 #endif
 				return;
@@ -1306,9 +1573,13 @@ static void gfx_exec()
 
 void epic12_wait_blitterthread()
 {
-	thready.notify_wait();
+	epic12_wait_for_job(3);
+	/* Host completion is not guest-time completion. Keep pending busy time
+	 * across presentation and state scans; only guest events may end it. */
+#if !defined(__PS3__)
 	m_blitter_busy = 0;
 	sh4_clear_cave_blitter_delay_timer();
+#endif
 }
 
 static void gfx_exec_write(UINT32 data)
@@ -1317,7 +1588,8 @@ static void gfx_exec_write(UINT32 data)
 	{
 		if (data & 1)
 		{
-			thready.notify_wait();
+			epic12_wait_for_job(2);
+			g_epic12_blitter_commands++;
 
 			m_gfx_clip_x_shadowcopy = m_gfx_clip_x;
 			m_gfx_clip_y_shadowcopy = m_gfx_clip_y;
@@ -1325,7 +1597,19 @@ static void gfx_exec_write(UINT32 data)
 			// Create a copy of the blit list so we can safely thread it.
 			// Copying the Blitter operations will also estimate the delay needed for processing.
 			m_blit_delay_ns = 0;
+#if defined(__PS3__) && defined(EPIC12_PPU_WORKER) && EPIC12_PPU_WORKER
+			m_ram16_copy = m_ram16;
+			epic12_command_mask = m_main_rammask;
+			const UINT32 command_bytes = gfx_create_shadow_copy();
+			const bool immutable = epic12_snapshot_copy(epic12_commands,sizeof(epic12_commands),
+				m_ram16,m_main_rammask,m_gfx_addr & 0x1fffffff,command_bytes);
+			if (immutable) {
+				m_ram16_copy = epic12_commands;
+				epic12_command_mask = sizeof(epic12_commands)-1;
+			}
+#else
 			gfx_create_shadow_copy();
+#endif
 
 			m_gfx_addr_shadowcopy = m_gfx_addr;
 
@@ -1376,7 +1660,15 @@ static void gfx_exec_write(UINT32 data)
 			}
 
 			epic12_device_blit_delay = 0;
+#if defined(__PS3__) && defined(EPIC12_PPU_WORKER) && EPIC12_PPU_WORKER
+#if EPIC12_RSX_EXACT
+            ++thready.synchronous;run_blitter_cb();
+#else
+            thready.notify(immutable);
+#endif
+#else
 			thready.notify(); // run gfx_exec(), w/ threading if set (via dip option)
+#endif
 		}
 	}
 }
@@ -1403,7 +1695,7 @@ static void epic12_draw_screen16_24bpp()
 
 #ifdef __PS3__
 	static int s_epic12_draw_count = 0;
-	if (s_epic12_draw_count < 10 || (s_epic12_draw_count % 60) == 0) {
+	if (s_epic12_draw_count < 10 || (!PS3_QUIET_FRAME_LOGS && (s_epic12_draw_count % 60) == 0)) {
 		ps3_mem_diag_print("[EPIC12] draw_screen frame=%d bpp=%d scroll=(%d,%d)\n", s_epic12_draw_count, nBurnBpp, scrollx, scrolly);
 	}
 	s_epic12_draw_count++;
@@ -1413,6 +1705,21 @@ static void epic12_draw_screen16_24bpp()
 	UINT32 *src = (UINT32 *)m_bitmaps;
 	const INT32 heightmask = 0x1000 - 1;
 	const INT32 widthmask  = 0x2000 - 1;
+
+#if defined(__PS3__) && defined(EPIC12_PRESENT_PROFILE) && EPIC12_PRESENT_PROFILE
+	if (epic12_present_profile_active) {
+		++epic12_present_profile[16];
+		if (nBurnBpp==2) epic12_present_profile[17]+=(unsigned)nScreenWidth*nScreenHeight;
+		for(int y=0;nBurnBpp==2 && y<nScreenHeight;++y) {
+			const UINT16 *row=epic12_get_read_row((y-scrolly)&heightmask);
+			const unsigned x=(0u-(unsigned)scrollx)&widthmask;
+			++epic12_present_profile[((uintptr_t)(row+x)&15)/2];
+			++epic12_present_profile[8+(((uintptr_t)(dst+y*nScreenWidth*2)&15)/2)];
+			if(x+(unsigned)nScreenWidth>8192)++epic12_present_profile[18];
+			if((uintptr_t)row&15)++epic12_present_profile[19];
+		}
+	}
+#endif
 
 	for (INT32 y = 0; y < nScreenHeight; y++)
 	{
@@ -1425,6 +1732,13 @@ static void epic12_draw_screen16_24bpp()
 
 		switch (nBurnBpp) {
 			case 2: // 16bpp
+#if defined(__PS3__) && defined(EPIC12_PRESENT_VMX) && EPIC12_PRESENT_VMX
+				if(epic12_present_rgb565_row((UINT16*)dst,s0,
+					(0u-(unsigned)scrollx)&widthmask,(unsigned)nScreenWidth)) {
+					dst+=nScreenWidth*2;
+					break;
+				}
+#endif
 				for (INT32 x = 0; x < nScreenWidth; x++, dst += nBurnBpp)
 				{
 					sx = x - scrollx;
@@ -1454,9 +1768,13 @@ static void epic12_draw_screen16_24bpp()
 
 void epic12_draw_screen(UINT8 &recalc_palette)
 {
-	thready.notify_wait();
+	epic12_wait_for_job(4);
+	/* Host completion is not guest-time completion. Keep pending busy time
+	 * across presentation and state scans; only guest events may end it. */
+#if !defined(__PS3__)
 	m_blitter_busy = 0;
 	sh4_clear_cave_blitter_delay_timer();
+#endif
 
 	INT32 scrollx = -m_gfx_scroll_x;
 	INT32 scrolly = -m_gfx_scroll_y;
@@ -1577,9 +1895,13 @@ void epic12_blitter_write(UINT32 offset, UINT32 data)
 
 void epic12_scan(INT32 nAction, INT32 *pnMin)
 {
-	thready.notify_wait();
+	epic12_wait_for_job(5);
+	/* Host completion is not guest-time completion. Keep pending busy time
+	 * across presentation and state scans; only guest events may end it. */
+#if !defined(__PS3__)
 	m_blitter_busy = 0;
 	sh4_clear_cave_blitter_delay_timer();
+#endif
 
 	SCAN_VAR(m_gfx_addr);
 //	SCAN_VAR(m_gfx_addr_shadowcopy); // probably not needed!
@@ -1598,8 +1920,22 @@ void epic12_scan(INT32 nAction, INT32 *pnMin)
 	if (~nAction & ACB_RUNAHEAD) {
 #ifdef __PS3__
 		for (int s = 0; s < EPIC12_SLAB_COUNT; s++) {
-			if (epic12_slabs[s]) {
-				ScanVar(epic12_slabs[s], EPIC12_SLAB_LINES * EPIC12_LINE_WIDTH * sizeof(UINT32), "epic12 slab");
+			if ((nAction & ACB_WRITE) && !epic12_slabs[s]) {
+				ps3_mem_diag_set_next_label("epic12_vram");
+				epic12_slabs[s] = (UINT16*)BurnMalloc(EPIC12_SLAB_LINES * EPIC12_LINE_WIDTH * sizeof(UINT16));
+				if (epic12_slabs[s]) {
+					UINT32 base = s * EPIC12_SLAB_LINES;
+					for (UINT32 r = 0; r < EPIC12_SLAB_LINES; r++) {
+						epic12_row_ptrs[base + r] = epic12_slabs[s] + (r * EPIC12_LINE_WIDTH);
+					}
+#if defined(EPIC12_CACHE_SPU_ROWS)
+					++epic12_row_generation;
+#endif
+				}
+			}
+			UINT16 *ptr = epic12_slabs[s] ? epic12_slabs[s] : epic12_scratch_slab;
+			if (ptr) {
+				ScanVar(ptr, EPIC12_SLAB_LINES * EPIC12_LINE_WIDTH * sizeof(*ptr), "epic12 slab");
 			}
 		}
 #else
@@ -1607,5 +1943,62 @@ void epic12_scan(INT32 nAction, INT32 *pnMin)
 #endif
 	}
 	thready.scan();
+}
+
+extern "C" int cv1k_get_frame_nonzero_pixels(void)
+{
+	if (!pBurnDraw) return 0;
+	UINT16 *pix = (UINT16 *)pBurnDraw;
+	int nz = 0;
+	int total = nScreenWidth * nScreenHeight;
+	for (int i = 0; i < total; ++i) {
+		if (pix[i] != 0) nz++;
+	}
+	return nz;
+}
+
+extern "C" unsigned epic12_get_blitter_commands(void)
+{
+#if EPIC12_RSX_EXACT
+    epic12_rsx_diag();
+#endif
+	return g_epic12_blitter_commands;
+}
+
+extern "C" double cv1k_get_frame_nonzero_ratio(void)
+{
+	if (!pBurnDraw || nScreenWidth <= 0 || nScreenHeight <= 0) return 0.0;
+	int total = nScreenWidth * nScreenHeight;
+	int nz = cv1k_get_frame_nonzero_pixels();
+	return ((double)nz / (double)total) * 100.0;
+}
+
+extern "C" void cv1k_dump_frame_ppm(const char *path)
+{
+	if (!pBurnDraw || nScreenWidth <= 0 || nScreenHeight <= 0) return;
+	FILE *fp = fopen(path, "wb");
+	if (!fp) return;
+	fprintf(fp, "P6\n%d %d\n255\n", nScreenWidth, nScreenHeight);
+	int total = nScreenWidth * nScreenHeight;
+	if (nBurnBpp == 2) {
+		const UINT16 *pix = (const UINT16 *)pBurnDraw;
+		for (int i = 0; i < total; ++i) {
+			UINT16 p = pix[i];
+			UINT8 r = (UINT8)(((p >> 11) & 0x1f) * 255 / 31);
+			UINT8 g = (UINT8)(((p >> 5) & 0x3f) * 255 / 63);
+			UINT8 b = (UINT8)((p & 0x1f) * 255 / 31);
+			fputc(r, fp); fputc(g, fp); fputc(b, fp);
+		}
+	} else if (nBurnBpp == 4) {
+		const UINT32 *pix = (const UINT32 *)pBurnDraw;
+		for (int i = 0; i < total; ++i) {
+			UINT32 p = pix[i];
+			UINT8 r = (UINT8)((p >> 16) & 0xff);
+			UINT8 g = (UINT8)((p >> 8) & 0xff);
+			UINT8 b = (UINT8)(p & 0xff);
+			fputc(r, fp); fputc(g, fp); fputc(b, fp);
+		}
+	}
+	fclose(fp);
 }
 

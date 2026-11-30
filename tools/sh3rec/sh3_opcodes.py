@@ -24,6 +24,13 @@ def sign_extend_8(val):
 def sign_extend_12(val):
     return val - 0x1000 if val & 0x800 else val
 
+def emit_load_sr(value, post_register=None):
+    code = f"SH3_UPDATE_SR({value}); "
+    if post_register is not None:
+        code += f"r{post_register} += 4; "
+    return code
+
+
 def decode_insn(pc, op, rom_data=None):
     n = (op >> 8) & 0xf
     m = (op >> 4) & 0xf
@@ -58,7 +65,7 @@ def decode_insn(pc, op, rom_data=None):
         elif op == 0x0019:
             return DecodedInsn(pc, op, "div0u", "sr &= ~(0x00000300); t = 0;", 1)
         elif op == 0x001b:
-            return DecodedInsn(pc, op, "sleep", "if (vm->cycles > 0) vm->cycles = 0;", 1)
+            return DecodedInsn(pc, op, "sleep", "if (ctx->cycles > 0) ctx->cycles = 0;", 1)
         elif op == 0x0028:
             return DecodedInsn(pc, op, "clrmac", "mach = 0; macl = 0;", 1)
         elif op == 0x002b:
@@ -84,9 +91,12 @@ def decode_insn(pc, op, rom_data=None):
         elif (op & 0xf0ff) == 0x002a:
             return DecodedInsn(pc, op, f"sts pr, r{n}", f"r{n} = pr;", 1)
         elif (op & 0xf0ff) == 0x0032:
-            return DecodedInsn(pc, op, f"stc ssr, r{n}", f"r{n} = vm->ssr;", 1)
+            return DecodedInsn(pc, op, f"stc ssr, r{n}", f"r{n} = ssr;", 1)
         elif (op & 0xf0ff) == 0x0042:
-            return DecodedInsn(pc, op, f"stc spc, r{n}", f"r{n} = vm->spc;", 1)
+            return DecodedInsn(pc, op, f"stc spc, r{n}", f"r{n} = spc;", 1)
+        elif (op & 0xf08f) == 0x0082:
+            rbank = (op >> 4) & 0x7
+            return DecodedInsn(pc, op, f"stc r{rbank}_bank, r{n}", f"r{n} = ctx->r_bank[{rbank}];", 1)
         elif (op & 0xf00f) == 0x0004:
             return DecodedInsn(pc, op, f"mov.b r{m}, @(r0, r{n})", f"WRITE_B(r0 + r{n}, (uint8_t)r{m});", 1)
         elif (op & 0xf00f) == 0x0005:
@@ -153,6 +163,13 @@ def decode_insn(pc, op, rom_data=None):
             return DecodedInsn(pc, op, f"cmp/hs r{m}, r{n}", f"t = ((uint32_t)r{n} >= (uint32_t)r{m});", 1)
         elif d4 == 3:
             return DecodedInsn(pc, op, f"cmp/ge r{m}, r{n}", f"t = ((int32_t)r{n} >= (int32_t)r{m});", 1)
+        elif d4 == 4: # div1; Rm must be read after shifting Rn (including m==n).
+            return DecodedInsn(pc, op, f"div1 r{m}, r{n}",
+                f"{{ uint32_t oq=(sr>>8)&1, mq=(sr>>9)&1, q=r{n}>>31; "
+                f"r{n}=(r{n}<<1)|(t&1); uint32_t before=r{n}, carry; "
+                f"if(oq==mq) {{r{n}-=r{m};carry=r{n}>before;}} "
+                f"else {{r{n}+=r{m};carry=r{n}<before;}} "
+                f"q^=carry^mq; sr=(sr&~0x100u)|(q<<8); t=(q==mq); }}",1)
         elif d4 == 5: # dmulu.l
             return DecodedInsn(pc, op, f"dmulu.l r{m}, r{n}",
                                f"{{ uint64_t res = (uint64_t)r{n} * (uint64_t)r{m}; mach = (uint32_t)(res >> 32); macl = (uint32_t)res; }}", 2)
@@ -184,14 +201,14 @@ def decode_insn(pc, op, rom_data=None):
         elif sub == 0x04: return DecodedInsn(pc, op, f"rotl r{n}", f"t = (r{n} >> 31) & 1; r{n} = (r{n} << 1) | t;", 1)
         elif sub == 0x05: return DecodedInsn(pc, op, f"rotr r{n}", f"t = r{n} & 1; r{n} = (r{n} >> 1) | (t << 31);", 1)
         elif sub == 0x06: return DecodedInsn(pc, op, f"lds.l @r{n}+, mach", f"mach = READ_L(r{n}); r{n} += 4;", 1)
-        elif sub == 0x07: return DecodedInsn(pc, op, f"ldc.l @r{n}+, sr", f"sr = READ_L(r{n}); t = sr & 1; r{n} += 4;", 1)
+        elif sub == 0x07: return DecodedInsn(pc, op, f"ldc.l @r{n}+, sr", emit_load_sr(f"READ_L(r{n})", n), 3)
         elif sub == 0x08: return DecodedInsn(pc, op, f"shll2 r{n}", f"r{n} <<= 2;", 1)
         elif sub == 0x09: return DecodedInsn(pc, op, f"shlr2 r{n}", f"r{n} >>= 2;", 1)
         elif sub == 0x0a: return DecodedInsn(pc, op, f"lds r{n}, mach", f"mach = r{n};", 1)
         elif sub == 0x0b: # JSR @Rn
             return DecodedInsn(pc, op, f"jsr @r{n}", f"pr = 0x{pc+4:08x}; /* jsr */", 2,
                                is_branch=True, is_delay_slot=True, is_call=True, is_indirect=True)
-        elif sub == 0x0e: return DecodedInsn(pc, op, f"ldc r{n}, sr", f"sr = r{n}; t = sr & 1;", 1)
+        elif sub == 0x0e: return DecodedInsn(pc, op, f"ldc r{n}, sr", emit_load_sr(f"r{n}"), 1)
         elif sub == 0x10: return DecodedInsn(pc, op, f"dt r{n}", f"r{n}--; t = (r{n} == 0);", 1)
         elif sub == 0x11: return DecodedInsn(pc, op, f"cmp/pz r{n}", f"t = ((int32_t)r{n} >= 0);", 1)
         elif sub == 0x12: return DecodedInsn(pc, op, f"sts.l macl, @-r{n}", f"r{n} -= 4; WRITE_L(r{n}, macl);", 1)
@@ -218,12 +235,21 @@ def decode_insn(pc, op, rom_data=None):
             return DecodedInsn(pc, op, f"jmp @r{n}", "/* jmp */", 2,
                                is_branch=True, is_delay_slot=True, is_indirect=True)
         elif sub == 0x2e: return DecodedInsn(pc, op, f"ldc r{n}, vbr", f"vbr = r{n};", 1)
-        elif sub == 0x33: return DecodedInsn(pc, op, f"stc.l ssr, @-r{n}", f"r{n} -= 4; WRITE_L(r{n}, vm->ssr);", 1)
-        elif sub == 0x43: return DecodedInsn(pc, op, f"stc.l spc, @-r{n}", f"r{n} -= 4; WRITE_L(r{n}, vm->spc);", 1)
-        elif sub == 0x37: return DecodedInsn(pc, op, f"ldc.l @r{n}+, ssr", f"vm->ssr = READ_L(r{n}); r{n} += 4;", 1)
-        elif sub == 0x47: return DecodedInsn(pc, op, f"ldc.l @r{n}+, spc", f"vm->spc = READ_L(r{n}); r{n} += 4;", 1)
-        elif sub == 0x3e: return DecodedInsn(pc, op, f"ldc r{n}, ssr", f"vm->ssr = r{n};", 1)
-        elif sub == 0x4e: return DecodedInsn(pc, op, f"ldc r{n}, spc", f"vm->spc = r{n};", 1)
+        elif sub == 0x33: return DecodedInsn(pc, op, f"stc.l ssr, @-r{n}", f"r{n} -= 4; WRITE_L(r{n}, ssr);", 1)
+        elif sub == 0x43: return DecodedInsn(pc, op, f"stc.l spc, @-r{n}", f"r{n} -= 4; WRITE_L(r{n}, spc);", 1)
+        elif sub == 0x37: return DecodedInsn(pc, op, f"ldc.l @r{n}+, ssr", f"ssr = READ_L(r{n}); r{n} += 4;", 1)
+        elif sub == 0x47: return DecodedInsn(pc, op, f"ldc.l @r{n}+, spc", f"spc = READ_L(r{n}); r{n} += 4;", 1)
+        elif sub == 0x3e: return DecodedInsn(pc, op, f"ldc r{n}, ssr", f"ssr = r{n};", 1)
+        elif sub == 0x4e: return DecodedInsn(pc, op, f"ldc r{n}, spc", f"spc = r{n};", 1)
+        elif (sub & 0x8f) == 0x83:
+            rbank = (op >> 4) & 0x7
+            return DecodedInsn(pc, op, f"stc.l r{rbank}_bank, @-r{n}", f"r{n} -= 4; WRITE_L(r{n}, ctx->r_bank[{rbank}]);", 1)
+        elif (sub & 0x8f) == 0x87:
+            rbank = (op >> 4) & 0x7
+            return DecodedInsn(pc, op, f"ldc.l @r{n}+, r{rbank}_bank", f"ctx->r_bank[{rbank}] = READ_L(r{n}); r{n} += 4;", 1)
+        elif (sub & 0x8f) == 0x8e:
+            rbank = (op >> 4) & 0x7
+            return DecodedInsn(pc, op, f"ldc r{n}, r{rbank}_bank", f"ctx->r_bank[{rbank}] = r{n};", 1)
         elif (op & 0xf00f) == 0x400c: # shad
             return DecodedInsn(pc, op, f"shad r{m}, r{n}",
                                f"{{ int s = (int32_t)r{m}; r{n} = (s >= 0) ? (r{n} << (s & 31)) : ((s <= -32) ? ((int32_t)r{n} >> 31) : ((int32_t)r{n} >> (-s & 31))); }}", 1)
@@ -312,7 +338,13 @@ def decode_insn(pc, op, rom_data=None):
         if sub == 0: return DecodedInsn(pc, op, f"mov.b r0, @(0x{d8:x}, gbr)", f"WRITE_B(gbr + 0x{d8:x}, (uint8_t)r0);", 1)
         elif sub == 1: return DecodedInsn(pc, op, f"mov.w r0, @(0x{d8*2:x}, gbr)", f"WRITE_W(gbr + 0x{d8*2:x}, (uint16_t)r0);", 1)
         elif sub == 2: return DecodedInsn(pc, op, f"mov.l r0, @(0x{d8*4:x}, gbr)", f"WRITE_L(gbr + 0x{d8*4:x}, r0);", 1)
-        elif sub == 3: return DecodedInsn(pc, op, f"trapa #{d8}", f"/* trapa #{d8} */", 8)
+        elif sub == 3:
+            # End the block: the dispatcher raises the architectural exception
+            # after all promoted registers have been written back. Never let
+            # the following instruction execute before the exception handler.
+            return DecodedInsn(pc, op, f"trapa #{d8}",
+                               f"ctx->exit_code = 0x{0x100 | d8:03x}u;", 8,
+                               is_branch=True, is_call=True)
         elif sub == 4: return DecodedInsn(pc, op, f"mov.b @(0x{d8:x}, gbr), r0", f"r0 = (int32_t)(int8_t)READ_B(gbr + 0x{d8:x});", 1)
         elif sub == 5: return DecodedInsn(pc, op, f"mov.w @(0x{d8*2:x}, gbr), r0", f"r0 = (int32_t)(int16_t)READ_W(gbr + 0x{d8*2:x});", 1)
         elif sub == 6: return DecodedInsn(pc, op, f"mov.l @(0x{d8*4:x}, gbr), r0", f"r0 = READ_L(gbr + 0x{d8*4:x});", 1)

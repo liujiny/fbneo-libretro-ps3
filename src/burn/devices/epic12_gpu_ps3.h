@@ -4,6 +4,8 @@
 
 #ifdef __PS3__
 
+#if defined(EPIC12_RSX_LEGACY) && EPIC12_RSX_LEGACY
+
 #include <PSGL/psgl.h>
 #include <GLES/gl.h>
 #include <GLES/glext.h>
@@ -353,6 +355,13 @@ static inline void epic12_ps3_gpu_reset()
 		g_page_cache.clear();
 	}
 }
+
+#else
+// Stub implementation saving 2.16 MB of BSS memory when RSX legacy path is unused (SPU renderer active)
+static inline bool epic12_gpu_render(const Epic12GpuCommand *, int, const rectangle &) { return false; }
+static inline void epic12_ps3_gpu_invalidate(const rectangle &) {}
+static inline void epic12_ps3_gpu_reset() {}
+#endif
 
 #endif // __PS3__
 #endif // FBNEO_EPIC12_GPU_PS3_H

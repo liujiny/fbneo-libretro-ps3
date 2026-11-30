@@ -222,8 +222,89 @@ static UINT32 nTempSize;
 static bool bScanOk;
 static int nSavestateContext = RETRO_SAVESTATE_CONTEXT_NORMAL;
 
+#define SPARSE_PAGE_SIZE 4096
+#define SPARSE_MAGIC 0x53504152u /* "SPAR" */
+
+struct SparsePageHeader {
+	UINT32 magic;
+	UINT32 orig_len;
+	UINT32 packed_len;
+	UINT32 non_zero_pages;
+};
+
+static inline bool IsPageZero(const UINT8 *p, size_t len) {
+	const UINT64 *p64 = (const UINT64 *)p;
+	size_t n64 = len / 8;
+	for (size_t i = 0; i < n64; i++) {
+		if (p64[i] != 0) return false;
+	}
+	for (size_t b = n64 * 8; b < len; b++) {
+		if (p[b] != 0) return false;
+	}
+	return true;
+}
+
+static inline UINT32 GetSparseAreaLen(BurnArea *pba) {
+	UINT32 num_pages = (pba->nLen + SPARSE_PAGE_SIZE - 1) / SPARSE_PAGE_SIZE;
+	UINT32 bitmap_bytes = (num_pages + 7) / 8;
+	UINT32 non_zero_count = 0;
+	const UINT8 *src = (const UINT8 *)pba->Data;
+	for (UINT32 p = 0; p < num_pages; p++) {
+		size_t offset = (size_t)p * SPARSE_PAGE_SIZE;
+		size_t len = pba->nLen - offset;
+		if (len > SPARSE_PAGE_SIZE) len = SPARSE_PAGE_SIZE;
+		if (!IsPageZero(src + offset, len)) {
+			non_zero_count++;
+		}
+	}
+	return (UINT32)sizeof(SparsePageHeader) + bitmap_bytes + non_zero_count * SPARSE_PAGE_SIZE;
+}
+
 static int StateWriteAcb(BurnArea *pba)
 {
+#ifdef __PS3__
+	// Skip transient VRAM render targets (redrawn from display lists every frame)
+	if (pba->szName && strcmp(pba->szName, "epic12 slab") == 0) {
+		return 0;
+	}
+	if (pba->nLen >= 1024 * 1024) {
+		UINT32 num_pages = (pba->nLen + SPARSE_PAGE_SIZE - 1) / SPARSE_PAGE_SIZE;
+		UINT32 bitmap_bytes = (num_pages + 7) / 8;
+		UINT32 packed_len = GetSparseAreaLen(pba);
+
+		nStateTmpLen[nSavestateContext] += packed_len;
+		if (nStateTmpLen[nSavestateContext] > nTempSize) {
+			bScanOk = false;
+			return 1;
+		}
+
+		SparsePageHeader *hdr = (SparsePageHeader *)pStateBuffer;
+		hdr->magic = SPARSE_MAGIC;
+		hdr->orig_len = pba->nLen;
+		hdr->packed_len = packed_len;
+		hdr->non_zero_pages = 0;
+
+		UINT8 *bitmap = pStateBuffer + sizeof(SparsePageHeader);
+		memset(bitmap, 0, bitmap_bytes);
+		UINT8 *out_pages = bitmap + bitmap_bytes;
+
+		const UINT8 *src = (const UINT8 *)pba->Data;
+		for (UINT32 p = 0; p < num_pages; p++) {
+			size_t offset = (size_t)p * SPARSE_PAGE_SIZE;
+			size_t len = pba->nLen - offset;
+			if (len > SPARSE_PAGE_SIZE) len = SPARSE_PAGE_SIZE;
+
+			if (!IsPageZero(src + offset, len)) {
+				bitmap[p / 8] |= (1 << (p % 8));
+				memcpy(out_pages, src + offset, len);
+				out_pages += len;
+				hdr->non_zero_pages++;
+			}
+		}
+		pStateBuffer += packed_len;
+		return 0;
+	}
+#endif
 	nStateTmpLen[nSavestateContext] += pba->nLen;
 	// size is bigger than the buffer we are writing to, abort
 	if (nStateTmpLen[nSavestateContext] > nTempSize)
@@ -239,6 +320,41 @@ static int StateWriteAcb(BurnArea *pba)
 
 static int StateReadAcb(BurnArea *pba)
 {
+#ifdef __PS3__
+	if (pba->szName && strcmp(pba->szName, "epic12 slab") == 0) {
+		memset(pba->Data, 0, pba->nLen);
+		return 0;
+	}
+	if (pba->nLen >= 1024 * 1024) {
+		const SparsePageHeader *hdr = (const SparsePageHeader *)pStateBuffer;
+		if (hdr->magic == SPARSE_MAGIC && hdr->orig_len == pba->nLen) {
+			UINT32 packed_len = hdr->packed_len;
+			nStateTmpLen[nSavestateContext] += packed_len;
+			if (nStateTmpLen[nSavestateContext] > nTempSize) {
+				bScanOk = false;
+				return 1;
+			}
+			UINT32 num_pages = (pba->nLen + SPARSE_PAGE_SIZE - 1) / SPARSE_PAGE_SIZE;
+			UINT32 bitmap_bytes = (num_pages + 7) / 8;
+			const UINT8 *bitmap = pStateBuffer + sizeof(SparsePageHeader);
+			const UINT8 *in_pages = bitmap + bitmap_bytes;
+
+			UINT8 *dst = (UINT8 *)pba->Data;
+			memset(dst, 0, pba->nLen);
+			for (UINT32 p = 0; p < num_pages; p++) {
+				if (bitmap[p / 8] & (1 << (p % 8))) {
+					size_t offset = (size_t)p * SPARSE_PAGE_SIZE;
+					size_t len = pba->nLen - offset;
+					if (len > SPARSE_PAGE_SIZE) len = SPARSE_PAGE_SIZE;
+					memcpy(dst + offset, in_pages, len);
+					in_pages += len;
+				}
+			}
+			pStateBuffer += packed_len;
+			return 0;
+		}
+	}
+#endif
 	nStateTmpLen[nSavestateContext] += pba->nLen;
 	// size is bigger than the buffer we are loading from, abort
 	if (nStateTmpLen[nSavestateContext] > nTempSize)
@@ -254,6 +370,16 @@ static int StateReadAcb(BurnArea *pba)
 
 static int StateLenAcb(BurnArea *pba)
 {
+#ifdef __PS3__
+	if (pba->szName && strcmp(pba->szName, "epic12 slab") == 0) {
+		return 0;
+	}
+	if (pba->nLen >= 1024 * 1024) {
+		UINT32 packed_len = GetSparseAreaLen(pba);
+		nStateLen[nSavestateContext] += packed_len;
+		return 0;
+	}
+#endif
 	nStateLen[nSavestateContext] += pba->nLen;
 #ifdef FBNEO_DEBUG
 	HandleMessage(RETRO_LOG_INFO, "state debug: name %s, len %d, total %d\n", pba->szName, pba->nLen, nStateLen[nSavestateContext]);
@@ -325,9 +451,13 @@ static void TweakScanFlags(INT32 &nAction)
 
 size_t retro_serialize_size()
 {
+#ifdef __PS3__
+	// PS3 direct-stream wrapper manages actual I/O directly without frontend heap allocation.
+	// Return a non-zero size to satisfy core_serialize_size() checks.
+	return 17500000;
+#else
 	if (nBurnDrvActive == ~0U)
 		return 0;
-
 	// This is the size for retro_serialize, so it wants ACB_FULLSCAN | ACB_READ
 	// retro_unserialize doesn't call this function
 	INT32 nAction = ACB_FULLSCAN | ACB_READ;
@@ -341,6 +471,7 @@ size_t retro_serialize_size()
 	LibretroAreaScan(nAction);
 
 	return nStateLen[nSavestateContext];
+#endif
 }
 
 bool retro_serialize(void *data, size_t size)

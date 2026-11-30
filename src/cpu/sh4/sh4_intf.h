@@ -80,6 +80,7 @@ INT32 Sh3TotalCycles();
 INT32 Sh3GetRemainingCycles();
 void Sh3NewFrame();
 void Sh3BurnCycles(INT32 cycles);
+INT32 Sh3EventBoundedBlitterBurn(INT32 max_cycles);
 INT32 Sh3Idle(INT32 cycles);
 void Sh3SetEatCycles(INT32 i);
 

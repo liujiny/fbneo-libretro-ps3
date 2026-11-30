@@ -941,12 +941,21 @@ extern "C" INT32 BurnDrvInit()
 	BurnSoundDCFilterReset();
 	BurnTimerPreInit();
 
+#ifdef __PS3__
+	ps3_mem_diag_print("[BURN] Calling pDriver[%u]->Init...\n", nBurnDrvActive);
+#endif
 	nReturnValue = pDriver[nBurnDrvActive]->Init();	// Forward to drivers function
+#ifdef __PS3__
+	ps3_mem_diag_print("[BURN] pDriver->Init returned %d (active=%u)\n", nReturnValue, nBurnDrvActive);
+#endif
 
 	if (-1 != nBurnDrvSubActive) {
 		BurnLocalisationSetNameEx();
 	}
 
+#ifdef __PS3__
+	ps3_mem_diag_print("[BURN] Reading Players from pDriver[%u]...\n", nBurnDrvActive);
+#endif
 	nMaxPlayers = pDriver[nBurnDrvActive]->Players;
 
 	nCurrentFrame = 0;
@@ -959,6 +968,10 @@ extern "C" INT32 BurnDrvInit()
 	} else {
 		starttime = 0;
 	}
+#endif
+
+#ifdef __PS3__
+	ps3_mem_diag_print("[BURN] BurnDrvInit complete, returning %d (Players=%d)\n", nReturnValue, nMaxPlayers);
 #endif
 
 	return nReturnValue;

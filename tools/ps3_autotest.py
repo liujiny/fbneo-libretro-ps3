@@ -50,6 +50,11 @@ def log(msg):
 
 
 def http_get(ip, path, timeout=20.0):
+    # /quit.ps3 unloads webMAN, including the HTTP/FTP control services.
+    # An app exit is /xmb.ps3$exit; reject the destructive typo before networking.
+    command = path.split("?", 1)[0]
+    if command == "/quit.ps3" or command.startswith("/quit.ps3/"):
+        raise ValueError("/quit.ps3 stops webMAN; use /xmb.ps3$exit to exit a game")
     url = "http://%s%s" % (ip, path)
     req = urllib.request.Request(url, headers={"User-Agent": "fbneo-autotest/1.0"})
     try:
@@ -117,13 +122,30 @@ def app_running(ip):
     return "(XMB)" not in text
 
 
-def wait_for_xmb(ip, timeout=40.0):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+def wait_for_xmb(ip, timeout=90.0):
+    # Recovery may briefly restart HTTP/FTP before XMB becomes observable.
+    # A timeout is an unknown state, never permission to replace a live core.
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         if app_running(ip) is False:
             return True
         time.sleep(2.0)
     return False
+
+
+
+def ensure_xmb_before_control_writes(ip):
+    """Never modify launch controls or mount while app state is unknown/live."""
+    state = app_running(ip)
+    if state is None:
+        raise RuntimeError("console state unavailable; refusing test-control writes or launch")
+    if state:
+        log("app is running, quitting to XMB before changing test controls")
+        http_get(ip, "/xmb.ps3$exit")
+        if not wait_for_xmb(ip):
+            raise RuntimeError("could not get back to the XMB; no further control writes or launch")
+    # Ensure any leftover virtual disc is ejected before mount
+    http_get(ip, "/mount.ps3/unmount", timeout=10.0)
 
 
 def deploy_core(ip, local_path):
@@ -149,7 +171,7 @@ def deploy_core(ip, local_path):
 
 def write_config(ip, frames, coin_frame, start_frame, action_frame,
                  coin_retry=120, start_retry=240, start_retry_count=8, warmup=None,
-                 save_state_frame=0, load_state=0):
+                 save_state_frame=0, load_state=0, log_window_frames=120, auto_bomb=1):
     """Retry mode: coin/start pulses are repeated on an interval, so the game
     picks them up as soon as its title screen accepts input. No per-game
     timing tuning is required."""
@@ -167,10 +189,11 @@ def write_config(ip, frames, coin_frame, start_frame, action_frame,
         "start_retry_interval=%d" % start_retry,
         "start_retry_count=%d" % start_retry_count,
         "auto_action=1",
+        "auto_bomb=%d" % auto_bomb,
         "action_start_frame=%d" % action_frame,
         "action_interval=4",
         "exit_after_frames=1",
-        "log_window_frames=120",
+        "log_window_frames=%d" % log_window_frames,
         "save_state_frame=%d" % save_state_frame,
         "load_state=%d" % load_state,
         "",
@@ -199,18 +222,26 @@ def main():
     ap.add_argument("--ip", default=IP_DEFAULT)
     ap.add_argument("--game", required=True, help="rom name without .zip, e.g. ddpdfk")
     ap.add_argument("--frames", type=int, default=900)
-    ap.add_argument("--wait", type=int, default=300, help="seconds to wait for the report")
+    ap.add_argument("--wait", type=int, default=45, help="seconds to wait for the report")
     ap.add_argument("--deploy", help="local SELF to upload before the run")
     ap.add_argument("--keep-report", action="store_true", help="do not delete an old report")
     ap.add_argument("--coin-frame", type=int, default=None)
     ap.add_argument("--coin-retry", type=int, default=120, help="coin retry interval (0 for single pulse)")
     ap.add_argument("--start-frame", type=int, default=None)
     ap.add_argument("--start-retry", type=int, default=240, help="start retry interval (0 for single pulse)")
+    ap.add_argument("--start-retry-count", type=int, default=8, help="START retry count; 0 keeps attempting continues throughout the test")
+    ap.add_argument("--auto-bomb", type=int, choices=(0, 1), default=1, help="requires benchmark core with auto_bomb support; 0 disables scripted Button 2")
     ap.add_argument("--action-frame", type=int, default=None)
     ap.add_argument("--warmup", type=int, default=None, help="frames to skip before measuring")
     ap.add_argument("--save-state-frame", type=int, default=0, help="save a core state at this frame")
     ap.add_argument("--load-state", type=int, default=0, help="restore the saved state at startup")
+    ap.add_argument("--log-window-frames", type=int, default=120,
+                    help="periodic benchmark disk-log interval; 0 disables writes inside the measured window")
     args = ap.parse_args()
+    if args.log_window_frames < 0:
+        ap.error("--log-window-frames must be non-negative")
+    if args.start_retry_count < 0:
+        ap.error("--start-retry-count must be non-negative")
 
     ip = args.ip
     rom = args.game if args.game.endswith(".zip") else args.game + ".zip"
@@ -223,29 +254,29 @@ def main():
 
     log("target: %s" % rom_path)
 
+    ensure_xmb_before_control_writes(ip)
     if args.deploy:
-        if app_running(ip):
-            log("app is running, quitting to XMB first")
-            http_get(ip, "/xmb.ps3$exit")
-            if not wait_for_xmb(ip):
-                raise RuntimeError("could not get back to the XMB")
         deploy_core(ip, args.deploy)
+
+    # The memory log is append-only across launches. Only a restore record
+    # written by this launch can certify the requested checkpoint test.
+    memory_log_offset = ftp_size(ip, TMP + "/fbneo-ps3-memory.log") or 0
 
     if not args.keep_report:
         ftp_delete(ip, REPORT_PATH)
 
     write_config(ip, args.frames, coin, start, action,
                  coin_retry=args.coin_retry, start_retry=args.start_retry,
+                 start_retry_count=args.start_retry_count, auto_bomb=args.auto_bomb,
                  warmup=warmup,
-                 save_state_frame=args.save_state_frame, load_state=args.load_state)
+                 save_state_frame=args.save_state_frame, load_state=args.load_state,
+                 log_window_frames=args.log_window_frames)
     ftp_write(ip, LAUNCH_PATH, (rom_path + "\n").encode())
     log("launch target written")
 
-    if app_running(ip):
-        log("app already running; quitting so it restarts with the new target")
-        http_get(ip, "/xmb.ps3$exit")
-        if not wait_for_xmb(ip):
-            raise RuntimeError("could not get back to the XMB")
+    # Recheck after FTP transfers: an unknown state is never a launch grant.
+    # The first guard already ensured old-instance shutdown before config writes.
+    ensure_xmb_before_control_writes(ip)
 
     # The frontend rewrites retroarch-salamander.cfg when it exits, and that happens
     # after the quit above, so pin the core again here or the launcher loads the
@@ -258,33 +289,103 @@ def main():
     # process is up.
     launched = False
     for attempt in range(1, 7):
-        status, _ = http_get(ip, "/mount.ps3" + APP_DIR + "/")
+        status, _ = http_get(ip, "/mount.ps3" + APP_DIR + "/", timeout=45.0)
         log("webMAN mount -> %s (attempt %d)" % (status, attempt))
-        time.sleep(15.0)
-        if not app_running(ip):
-            continue
-        launched = True
-        break
+        # Wait up to 35s for the process to start or a short snapshot to complete
+        check_deadline = time.monotonic() + 35.0
+        while time.monotonic() < check_deadline:
+            time.sleep(3.0)
+            if not args.keep_report and ftp_size(ip, REPORT_PATH):
+                log("fresh report already present after launch observation")
+                launched = True
+                break
+            observed_state = app_running(ip)
+            if observed_state is True:
+                log("app confirmed running (attempt %d)" % attempt)
+                launched = True
+                break
+        if launched:
+            break
+        observed_state = app_running(ip)
+        if observed_state is None:
+            raise RuntimeError("launch state unknown; no further mount issued, inspect this launch")
     if not launched:
         log("could not start the app after 6 attempts")
 
-    deadline = time.time() + args.wait
+    deadline = time.monotonic() + args.wait
     size = None
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         time.sleep(5.0)
-        size = ftp_size(ip, REPORT_PATH)
+        try:
+            size = ftp_size(ip, REPORT_PATH)
+        except ftplib.all_errors as error:
+            # A dropped observation connection is not a stopped guest. Keep
+            # observing this launch; never deploy or mount from this branch.
+            log("report observation interrupted (%s); retrying same launch" % error)
+            continue
         if size:
             log("report appeared (%d bytes)" % size)
             break
     if not size:
-        log("NO REPORT after %ds - run failed or hung" % args.wait)
+        state = app_running(ip)
+        log("NO REPORT after %ds; app_running=%s; observation timed out, process left for inspection" % (args.wait, state))
         return 2
 
     raw = ftp_read(ip, REPORT_PATH).decode("utf-8", "ignore")
+    raw += "\nbenchmark_log_window_frames=%d\n" % args.log_window_frames
+    # Requested protocol, not proof that an older core implements auto_bomb.
+    for name, value in (("auto_bomb", args.auto_bomb),
+                        ("start_retry_count", args.start_retry_count),
+                        ("start_retry_interval", args.start_retry),
+                        ("coin_frame", coin), ("start_frame", start),
+                        ("action_frame", action), ("load_state", args.load_state)):
+        raw += "requested_%s=%d\n" % (name, value)
+    if args.load_state:
+        memory_bytes = ftp_read(ip, TMP + "/fbneo-ps3-memory.log")
+        if len(memory_bytes) >= memory_log_offset:
+            memory_bytes = memory_bytes[memory_log_offset:]
+        memory_log = memory_bytes.decode("utf-8", "ignore")
+        restores = [line for line in memory_log.splitlines() if "[BENCH STATE] restore ok=" in line]
+        if not restores or "restore ok=1 " not in restores[-1]:
+            raise RuntimeError("this launch has no verified checkpoint restore; refusing to report it as a quick-state benchmark")
+        raw += "\ncheckpoint_restore_verified=1\n"
+        log("checkpoint restore verified")
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
     stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     out = REPORT_DIR / ("%s_%s.txt" % (args.game, stamp))
     out.write_text(raw, encoding="utf-8")
+
+    # Also retrieve SH3 static recompiler miss addresses if present
+    miss_size = ftp_size(ip, TMP + "/sh3_miss_pcs.txt")
+    if miss_size:
+        miss_data = ftp_read(ip, TMP + "/sh3_miss_pcs.txt").decode("utf-8", "ignore")
+        miss_file = REPORT_DIR / ("%s_%s_misses.txt" % (args.game, stamp))
+        miss_file.write_text(miss_data, encoding="utf-8")
+        miss_count = len([l for l in miss_data.splitlines() if l.strip()])
+        log("saved miss list: %s (%d missed PCs)" % (miss_file, miss_count))
+
+    # Also retrieve frame_600.ppm if dumped
+    ppm_size = ftp_size(ip, TMP + "/frame_600.ppm")
+    if ppm_size:
+        ppm_data = ftp_read(ip, TMP + "/frame_600.ppm")
+        ppm_file = REPORT_DIR / "frame_600.ppm"
+        ppm_file.write_bytes(ppm_data)
+        ppm_stamp_file = REPORT_DIR / ("%s_%s_frame_600.ppm" % (args.game, stamp))
+        ppm_stamp_file.write_bytes(ppm_data)
+        log("saved frame dump: %s (%d bytes)" % (ppm_file, ppm_size))
+
+    # Also capture live screenshot from webMAN if still running
+    try:
+        http_get(ip, "/screenshot.ps3")
+        time.sleep(2)
+        shot_size = ftp_size(ip, TMP + "/game.bmp")
+        if shot_size:
+            shot_data = ftp_read(ip, TMP + "/game.bmp")
+            shot_file = REPORT_DIR / ("%s_%s.bmp" % (args.game, stamp))
+            shot_file.write_bytes(shot_data)
+            log("captured screenshot: %s (%d bytes)" % (shot_file, shot_size))
+    except Exception as e:
+        log("screenshot notice: %s" % e)
 
     metrics = {}
     for line in raw.splitlines():
@@ -295,9 +396,10 @@ def main():
     log("saved: %s" % out)
     for key in ("game", "hardware", "benchmarked_frames", "wall_fps", "emulation_fps",
                 "frame_time_avg_ms", "frame_time_max_ms", "allocation_failures",
+                "epic12_blitter_commands", "non_black_pixels", "non_black_pixel_ratio",
                 "system_live", "user_memory_final"):
         if key in metrics:
-            print("  %-22s %s" % (key, metrics[key]))
+            print("  %-24s %s" % (key, metrics[key]))
 
     log("console state: %s" % ("XMB (app exited)" if app_running(ip) is False else "still running"))
     return 0

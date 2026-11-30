@@ -24,10 +24,16 @@ typedef struct {
 	int auto_action;
 	unsigned action_start_frame;
 	unsigned action_interval;
+	int auto_bomb;
+	unsigned census_start_frame;
+	unsigned census_frames;
 	int exit_after_frames;
 	unsigned log_window_frames;
 	unsigned save_state_frame;   /* 0 = disabled */
 	int load_state;              /* restore the saved state at startup */
+	int record_input;            /* 1 = record digital inputs to record_path */
+	int replay_input;            /* 1 = replay digital inputs from record_path */
+	char record_path[256];
 } ps3_benchmark_config_t;
 
 typedef struct {
@@ -42,6 +48,12 @@ typedef struct {
 	unsigned long long total_emulation_time_us;
 	unsigned long long min_frame_us;
 	unsigned long long max_frame_us;
+	unsigned max_frame_number;
+	unsigned long long max_frame_phase_us[8];
+	unsigned long long frame_phase_us[8];
+	unsigned long long frame_render_ticks;
+	unsigned long long measured_render_ticks;
+	unsigned long long measured_phase_us[8];
 	unsigned long long window_time_us;
 	unsigned window_frames;
 	uint8_t *p_coin;
@@ -73,6 +85,7 @@ void ps3_benchmark_note_image(unsigned frame, const void *buf, unsigned w, unsig
 void ps3_benchmark_frame_before(unsigned frame);
 void ps3_benchmark_frame_after(unsigned frame);
 int  ps3_benchmark_check_exit(unsigned frame);
+void ps3_benchmark_shutdown(void);
 
 void ps3_bench_phase_begin(int idx);
 void ps3_bench_phase_end(int idx);

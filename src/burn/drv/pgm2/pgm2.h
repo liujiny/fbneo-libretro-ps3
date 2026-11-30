@@ -117,3 +117,125 @@ INT32 pgm2DoDraw();
 void pgm2SnapshotOam();     // call at vblank to snapshot sprite OAM
 void pgm2SnapshotScroll();  // call at vblank (before IRQ) to snapshot BG/FG scroll + lineram
 void pgm2ScanDraw(INT32 nAction);  // save/restore OAM double-buffer + scroll snapshot
+
+// ---------------------------------------------------------------------------
+// PS3 / low-RAM file-backed streaming cache for BG / Sprite Mask / Sprite Colour
+// ---------------------------------------------------------------------------
+#ifdef __PS3__
+#include "ps3_memory_pool.h"
+#define PGM2_MEM_LABEL(x) ps3_mem_diag_set_next_label(x)
+#else
+#define PGM2_MEM_LABEL(x) ((void)0)
+#endif
+
+#ifndef PS3_PGM2_FILE_CACHE
+#ifdef __PS3__
+#define PS3_PGM2_FILE_CACHE 1
+#else
+#define PS3_PGM2_FILE_CACHE 0
+#endif
+#endif
+
+#if PS3_PGM2_FILE_CACHE
+#define PGM2_PS3_PAGE_SHIFT       14
+#define PGM2_PS3_PAGE_SIZE        (1u << PGM2_PS3_PAGE_SHIFT)
+#define PGM2_PS3_PAGE_MASK        (PGM2_PS3_PAGE_SIZE - 1u)
+
+#define PGM2_PS3_BG_CACHE_PAGES   128
+#define PGM2_PS3_BG_CACHE_MASK    (PGM2_PS3_BG_CACHE_PAGES - 1u)
+#define PGM2_PS3_BG_SET_MASK      ((PGM2_PS3_BG_CACHE_PAGES >> 1) - 1u)
+#define PGM2_PS3_MASK_CACHE_PAGES 512
+#define PGM2_PS3_MASK_CACHE_MASK  (PGM2_PS3_MASK_CACHE_PAGES - 1u)
+#define PGM2_PS3_MASK_SET_MASK    ((PGM2_PS3_MASK_CACHE_PAGES >> 1) - 1u)
+#define PGM2_PS3_COL_CACHE_PAGES  2048
+#define PGM2_PS3_COL_CACHE_MASK   (PGM2_PS3_COL_CACHE_PAGES - 1u)
+#define PGM2_PS3_COL_SET_MASK     ((PGM2_PS3_COL_CACHE_PAGES >> 1) - 1u)
+
+extern UINT8 *Pgm2BgPageCache;
+extern INT32  Pgm2BgPageTag[PGM2_PS3_BG_CACHE_PAGES];
+extern INT32  nPgm2BgFileCacheActive;
+
+extern UINT8 *Pgm2MaskPageCache;
+extern INT32  Pgm2MaskPageTag[PGM2_PS3_MASK_CACHE_PAGES];
+extern INT32  nPgm2MaskFileCacheActive;
+
+extern UINT8 *Pgm2ColPageCache;
+extern INT32  Pgm2ColPageTag[PGM2_PS3_COL_CACHE_PAGES];
+extern INT32  nPgm2ColFileCacheActive;
+
+#define PGM2_PS3_SND_CACHE_PAGES  1024
+#define PGM2_PS3_SND_CACHE_MASK   (PGM2_PS3_SND_CACHE_PAGES - 1u)
+#define PGM2_PS3_SND_SET_MASK     ((PGM2_PS3_SND_CACHE_PAGES >> 1) - 1u)
+extern UINT8 *Pgm2SndPageCache;
+extern INT32  Pgm2SndPageTag[PGM2_PS3_SND_CACHE_PAGES];
+extern INT32  nPgm2SndFileCacheActive;
+
+UINT32 pgm2_ps3_bg_cache_miss(UINT32 page);
+UINT32 pgm2_ps3_mask_cache_miss(UINT32 page);
+UINT32 pgm2_ps3_col_cache_miss(UINT32 page);
+UINT32 pgm2_ps3_snd_cache_miss(UINT32 page);
+
+static inline UINT32 pgm2_ps3_cache_slot2(const INT32 *tags, UINT32 set_mask, UINT32 page, UINT32 (*miss_fn)(UINT32))
+{
+	UINT32 base = (page & set_mask) << 1;
+	if (__builtin_expect(tags[base] == (INT32)page, 1))
+		return base;
+	if (__builtin_expect(tags[base + 1u] == (INT32)page, 1))
+		return base + 1u;
+	return miss_fn(page);
+}
+
+static inline const UINT8 *pgm2_ps3_bg_row_ptr(UINT32 offset)
+{
+	UINT32 page = offset >> PGM2_PS3_PAGE_SHIFT;
+	UINT32 slot = pgm2_ps3_cache_slot2(Pgm2BgPageTag, PGM2_PS3_BG_SET_MASK, page, pgm2_ps3_bg_cache_miss);
+	return Pgm2BgPageCache + (slot << PGM2_PS3_PAGE_SHIFT) + (offset & PGM2_PS3_PAGE_MASK);
+}
+
+static inline UINT8 pgm2_ps3_mask_read8(UINT32 offset)
+{
+	UINT32 page = offset >> PGM2_PS3_PAGE_SHIFT;
+	UINT32 slot = pgm2_ps3_cache_slot2(Pgm2MaskPageTag, PGM2_PS3_MASK_SET_MASK, page, pgm2_ps3_mask_cache_miss);
+	return Pgm2MaskPageCache[(slot << PGM2_PS3_PAGE_SHIFT) + (offset & PGM2_PS3_PAGE_MASK)];
+}
+
+static inline UINT32 pgm2_ps3_mask_read32(UINT32 offset, UINT32 mask_mask)
+{
+	if (__builtin_expect((offset & PGM2_PS3_PAGE_MASK) <= PGM2_PS3_PAGE_SIZE - 4u, 1)) {
+		UINT32 page = offset >> PGM2_PS3_PAGE_SHIFT;
+		UINT32 slot = pgm2_ps3_cache_slot2(Pgm2MaskPageTag, PGM2_PS3_MASK_SET_MASK, page, pgm2_ps3_mask_cache_miss);
+		const UINT8 *p = Pgm2MaskPageCache + (slot << PGM2_PS3_PAGE_SHIFT) + (offset & PGM2_PS3_PAGE_MASK);
+		return ((UINT32)p[0] << 24) | ((UINT32)p[1] << 16) | ((UINT32)p[2] << 8) | (UINT32)p[3];
+	}
+	return ((UINT32)pgm2_ps3_mask_read8((offset + 0u) & mask_mask) << 24)
+		| ((UINT32)pgm2_ps3_mask_read8((offset + 1u) & mask_mask) << 16)
+		| ((UINT32)pgm2_ps3_mask_read8((offset + 2u) & mask_mask) << 8)
+		| (UINT32)pgm2_ps3_mask_read8((offset + 3u) & mask_mask);
+}
+
+static inline UINT8 pgm2_ps3_col_read(UINT32 offset)
+{
+	UINT32 page = offset >> PGM2_PS3_PAGE_SHIFT;
+	UINT32 slot = pgm2_ps3_cache_slot2(Pgm2ColPageTag, PGM2_PS3_COL_SET_MASK, page, pgm2_ps3_col_cache_miss);
+	return Pgm2ColPageCache[(slot << PGM2_PS3_PAGE_SHIFT) + (offset & PGM2_PS3_PAGE_MASK)];
+}
+
+static inline UINT8 pgm2_ps3_snd_read8(UINT32 offset)
+{
+	UINT32 page = offset >> PGM2_PS3_PAGE_SHIFT;
+	UINT32 slot = pgm2_ps3_cache_slot2(Pgm2SndPageTag, PGM2_PS3_SND_SET_MASK, page, pgm2_ps3_snd_cache_miss);
+	return Pgm2SndPageCache[(slot << PGM2_PS3_PAGE_SHIFT) + (offset & PGM2_PS3_PAGE_MASK)];
+}
+#else
+#define nPgm2BgFileCacheActive   0
+#define nPgm2MaskFileCacheActive 0
+#define nPgm2ColFileCacheActive  0
+#define nPgm2SndFileCacheActive  0
+#endif
+
+bool pgm2TryLoadSprCaches(
+	INT32 bgIdx0,   INT32 bgIdx1,   INT32 bgLen,
+	INT32 maskIdx0, INT32 maskIdx1, INT32 maskLen,
+	INT32 colIdx0,  INT32 colIdx1,  INT32 colLen,
+	bool maskSwapEndian32Only = false);
+bool pgm2TryLoadSndCache(INT32 sndIdx, INT32 sndLen);

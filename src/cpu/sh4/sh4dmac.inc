@@ -43,13 +43,13 @@ static void sh4_dmac_callback(INT32 param)
 	case 0:
 		m_SH4_DMATCR0 = 0;
 		m_SH4_CHCR0 |= CHCR_TE;
-		if (m_SH4_CHCR0 & CHCR_IE)
+		if (m_cpu_type == CPU_TYPE_SH4 && (m_SH4_CHCR0 & CHCR_IE))
 			sh4_exception_request(SH4_INTC_DMTE0);
 		break;
 	case 1:
 		m_SH4_DMATCR1 = 0;
 		m_SH4_CHCR1 |= CHCR_TE;
-		if (m_SH4_CHCR1 & CHCR_IE)
+		if (m_cpu_type == CPU_TYPE_SH4 && (m_SH4_CHCR1 & CHCR_IE))
 			sh4_exception_request(SH4_INTC_DMTE1);
 		break;
 	case 2:
@@ -133,9 +133,12 @@ static int sh4_dma_transfer(int channel, int timermode, UINT32 chcr, UINT32 *sar
 			x_or = 1;
 #endif
 			UINT8 *pw = MemMapW[ dst >> SH3_SHIFT ];
-			pw[(dst^x_or) & SH3_PAGEM] = serflash_io_read();
-
-			//WB(dst, serflash_io_read());
+			sh3_battle_code_write(dst,1);
+			if (pw) {
+				pw[(dst^x_or) & SH3_PAGEM] = serflash_io_read();
+			} else {
+				WB(dst, serflash_io_read());
+			}
 
 			if(incs == 1)
 				src ++;
@@ -242,6 +245,13 @@ static int sh4_dma_transfer(int channel, int timermode, UINT32 chcr, UINT32 *sar
 	*sar    = (*sar & !AM) | src;
 	*dar    = (*dar & !AM) | dst;
 	*dmatcr = count;
+	if (count == 0) {
+		if (m_dma_timer_active[channel]) {
+			m_dma_timer[channel].stop();
+			m_dma_timer_active[channel] = 0;
+		}
+		sh4_dmac_callback(channel);
+	}
 	return 1;
 }
 
@@ -337,8 +347,15 @@ static void sh4_dmac_check(int channel)
 			return;
 		if (!m_dma_timer_active[channel] && !(chcr & CHCR_TE) && !(m_SH4_DMAOR & (DMAOR_AE | DMAOR_NMIF)))
 		{
-			if (((chcr & CHCR_RS) >> 8) > 3)
+			if (((chcr & CHCR_RS) >> 8) > 3) {
 				sh4_dma_transfer(channel, 1, chcr, &sar, &dar, &dmatcr);
+				switch (channel) {
+				case 0: m_SH4_SAR0 = sar; m_SH4_DAR0 = dar; m_SH4_DMATCR0 = dmatcr; break;
+				case 1: m_SH4_SAR1 = sar; m_SH4_DAR1 = dar; m_SH4_DMATCR1 = dmatcr; break;
+				case 2: m_SH4_SAR2 = sar; m_SH4_DAR2 = dar; m_SH4_DMATCR2 = dmatcr; break;
+				case 3: m_SH4_SAR3 = sar; m_SH4_DAR3 = dar; m_SH4_DMATCR3 = dmatcr; break;
+				}
+			}
 			else if ((m_SH4_DMAOR & DMAOR_DDT) == 0)
 				sh4_dma_transfer_device(channel, chcr, &sar, &dar, &dmatcr); // tell device we are ready to transfer
 		}

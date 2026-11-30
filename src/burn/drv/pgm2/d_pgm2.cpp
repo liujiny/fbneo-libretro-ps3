@@ -180,6 +180,7 @@ STDDIPINFOEXT(	pgm2dkc,	pgm2,	pgm2dkc	)
 static bool pgm2LoadRom(UINT8 **pBuf, INT32 *pLen, INT32 nLen, INT32 nRomIdx)
 {
 	*pLen = nLen;
+	if (pBuf == &Pgm2ArmROM) PGM2_MEM_LABEL("PGM2ArmROM");
 	*pBuf = (UINT8*)BurnMalloc(nLen);
 	if (!*pBuf) return false;
 	return BurnLoadRom(*pBuf, nRomIdx, 1) == 0;
@@ -273,15 +274,22 @@ static void kov3LoadRoms()
 	if (!pgm2LoadRom(&Pgm2TileROM, &Pgm2TileROMLen, 0x0200000, 2)) return;
 
 	Pgm2SndROMLen = 0x4000000;
-	Pgm2SndROM = (UINT8*)BurnMalloc(Pgm2SndROMLen);
-	if (!Pgm2SndROM) return;
-	if (BurnLoadRomExt(Pgm2SndROM, 9, 1, LD_BYTESWAP)) return;
+	if (!pgm2TryLoadSndCache(9, Pgm2SndROMLen)) {
+		PGM2_MEM_LABEL("PGM2SndROM");
+		Pgm2SndROM = (UINT8*)BurnMalloc(Pgm2SndROMLen);
+		if (!Pgm2SndROM) return;
+		if (BurnLoadRomExt(Pgm2SndROM, 9, 1, LD_BYTESWAP)) return;
+	}
 
 	Pgm2BgROMLen = 0x2000000;
 	Pgm2MaskROMOffset  = 0x2000000;
 	Pgm2MaskROMLen     = 0x4000000;
 	Pgm2ColourROMOffset = 0x6000000;
 	Pgm2SprROMLen = 0x2000000 + 0x4000000 + 0x8000000;
+	if (pgm2TryLoadSprCaches(3, 4, 0x2000000, 5, 6, 0x4000000, 7, 8, 0x8000000)) {
+		return;
+	}
+	PGM2_MEM_LABEL("PGM2SprROM");
 	Pgm2SprROM = (UINT8*)BurnMalloc(Pgm2SprROMLen);
 	if (!Pgm2SprROM) return;
 	BurnLoadRomExt(Pgm2SprROM + 0x0000000, 3, 4, LD_GROUP(2));

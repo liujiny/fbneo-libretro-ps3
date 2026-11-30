@@ -41,6 +41,8 @@ static double get_time_sec(void) {
     return ts.tv_sec + ts.tv_nsec * 1e-9;
 }
 
+uint8_t g_trace_blocks[0x0D000000 >> 1];
+
 int main(int argc, char *argv[]) {
     printf("===================================================\n");
     printf(" Cave CV1000 Static Recompiler Benchmark Host\n");
@@ -87,6 +89,20 @@ int main(int argc, char *argv[]) {
         printf(" R%-2d: 0x%08x%s", i, g_vm.r[i], (i % 4 == 3) ? "\n" : "  ");
     }
     printf("===================================================\n");
+
+    extern uint8_t g_trace_blocks[0x0D000000 >> 1];
+    FILE *f_trace = fopen("executed_blocks.txt", "w");
+    if (f_trace) {
+        size_t count = 0;
+        for (uint32_t i = 0; i < (0x0D000000 >> 1); ++i) {
+            if (g_trace_blocks[i]) {
+                fprintf(f_trace, "0x%08x\n", i << 1);
+                count++;
+            }
+        }
+        fclose(f_trace);
+        printf("Dumped %zu unique executed basic blocks to executed_blocks.txt\n", count);
+    }
 
     cv1k_runtime_shutdown();
     return 0;

@@ -33,6 +33,14 @@ static inline bool epic12_gpu_additive(const Epic12GpuCommand &c)
 
 static inline bool epic12_gpu_feedback(const Epic12GpuCommand &c)
 {
+#if EPIC12_RSX_EXACT
+#if EPIC12_RSX_ADD_FAST
+    /* Integer source contribution + unit destination is exact after native
+     * 5-bit projection. Alpha is replaced separately, never added. */
+    if(epic12_gpu_additive(c))return false;
+#endif
+    return c.blend!=0;
+#endif
 	return c.blend && (epic12_gpu_dest_mode(c) == 2 || epic12_gpu_dest_mode(c) == 4 || (epic12_gpu_dest_mode(c) == 1 && c.sa != 0));
 }
 

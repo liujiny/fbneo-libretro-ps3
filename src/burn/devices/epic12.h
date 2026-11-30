@@ -17,7 +17,21 @@ void epic12_set_blitter_clipping_margin(INT32 c_margin_on); // for testing
 void epic12_set_blitter_sleep_on_busy(INT32 busysleep_on); // for testing
 
 void epic12_wait_blitterthread();
+#if defined(__PS3__) && defined(EPIC12_PPU_WORKER) && EPIC12_PPU_WORKER
+void epic12_drain_worker(); // Host barrier only; do not change emulated timers.
+#endif
 void epic12_draw_screen(UINT8 &recalc_palette);
 UINT32 epic12_blitter_read(UINT32 offset); // 0x18000000 - 0x18000057
 void epic12_blitter_write(UINT32 offset, UINT32 data);
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+int cv1k_get_frame_nonzero_pixels(void);
+unsigned epic12_get_blitter_commands(void);
+double cv1k_get_frame_nonzero_ratio(void);
+void cv1k_dump_frame_ppm(const char *path);
+#ifdef __cplusplus
+}
+#endif
 

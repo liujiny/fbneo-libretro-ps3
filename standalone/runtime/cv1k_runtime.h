@@ -1,7 +1,7 @@
 #ifndef CV1K_RUNTIME_H
 #define CV1K_RUNTIME_H
 
-#include "../gen/sh3_types.h"
+#include "sh3_types.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -11,6 +11,7 @@ extern "C" {
 extern Sh3VM   g_vm;
 extern uint8_t g_dips[4];
 extern uint32_t g_inputs[4];
+extern uint32_t g_main_ram_mask;
 
 /* CV1000 Hardware Lifecycle */
 int  cv1k_runtime_init(const char *rom_path, const char *ram_path, const char *sound_path);

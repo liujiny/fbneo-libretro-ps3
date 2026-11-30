@@ -193,6 +193,9 @@
 
 #endif // END NOT REALLY SIMPLE
 
+#if defined(EPIC12_DRAW_PROFILE) && EPIC12_DRAW_PROFILE
+            ++profile_written;
+#endif
 #if TRANSPARENT == 1
 			}
 #endif

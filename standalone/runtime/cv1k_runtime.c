@@ -13,6 +13,7 @@ int   g_sh3_static_rec_enabled = 0;
 
 /* Memory blocks */
 uint8_t *g_main_ram = NULL;   /* 16 MB */
+uint32_t g_main_ram_mask = 0x007fffff;
 uint8_t *g_main_rom = NULL;   /* 4 MB */
 uint8_t *g_cache_ram = NULL;  /* 16 KB */
 uint8_t *g_sound_rom = NULL;  /* 8 MB */
@@ -86,13 +87,47 @@ extern void     serflash_enab_write(uint8_t data);
 #define TO_BE32(v)   (v)
 #endif
 
+/* Cell SDK GCC can inline weak definitions before the linker resolves the
+ * real SH-3 handlers. Keep the host test stubs out of the PS3 translation unit. */
+#ifdef __PS3__
+uint8_t  sh3_lower_read_b(uint32_t a);
+uint16_t sh3_lower_read_w(uint32_t a);
+uint32_t sh3_lower_read_l(uint32_t a);
+void     sh3_lower_write_b(uint32_t a, uint8_t d);
+void     sh3_lower_write_w(uint32_t a, uint16_t d);
+void     sh3_lower_write_l(uint32_t a, uint32_t d);
+uint8_t  sh3_upper_read_b(uint32_t a);
+uint16_t sh3_upper_read_w(uint32_t a);
+uint32_t sh3_upper_read_l(uint32_t a);
+void     sh3_upper_write_b(uint32_t a, uint8_t d);
+void     sh3_upper_write_w(uint32_t a, uint16_t d);
+void     sh3_upper_write_l(uint32_t a, uint32_t d);
+#else
+__attribute__((weak)) uint8_t  sh3_lower_read_b(uint32_t a) { (void)a; return 0; }
+__attribute__((weak)) uint16_t sh3_lower_read_w(uint32_t a) { (void)a; return 0; }
+__attribute__((weak)) uint32_t sh3_lower_read_l(uint32_t a) {
+    if ((a & 0x7f) == 0x2c) return 2; /* Default CHCR0: Transfer End set */
+    return 0;
+}
+__attribute__((weak)) void     sh3_lower_write_b(uint32_t a, uint8_t d) { (void)a; (void)d; }
+__attribute__((weak)) void     sh3_lower_write_w(uint32_t a, uint16_t d) { (void)a; (void)d; }
+__attribute__((weak)) void     sh3_lower_write_l(uint32_t a, uint32_t d) { (void)a; (void)d; }
+
+__attribute__((weak)) uint8_t  sh3_upper_read_b(uint32_t a) { (void)a; return 0; }
+__attribute__((weak)) uint16_t sh3_upper_read_w(uint32_t a) { (void)a; return 0; }
+__attribute__((weak)) uint32_t sh3_upper_read_l(uint32_t a) { (void)a; return 0; }
+__attribute__((weak)) void     sh3_upper_write_b(uint32_t a, uint8_t d) { (void)a; (void)d; }
+__attribute__((weak)) void     sh3_upper_write_w(uint32_t a, uint16_t d) { (void)a; (void)d; }
+__attribute__((weak)) void     sh3_upper_write_l(uint32_t a, uint32_t d) { (void)a; (void)d; }
+#endif
+
 /*
  * Memory Read Functions
  */
 uint8_t cv1k_read_b(Sh3VM *vm, uint32_t addr) {
-    uint32_t norm = addr & 0x0fffffff;
-    if (__builtin_expect(norm >= 0x0c000000 && norm < 0x0d000000, 1)) {
-        return g_main_ram[norm - 0x0c000000];
+    uint32_t norm = addr & 0x1fffffff;
+    if (__builtin_expect((norm & 0x1f000000u) == 0x0c000000u, 1)) {
+        return g_main_ram[(norm - 0x0c000000) & g_main_ram_mask];
     }
     if (norm < 0x00400000) {
         return g_main_rom[norm];
@@ -103,28 +138,42 @@ uint8_t cv1k_read_b(Sh3VM *vm, uint32_t addr) {
     if ((norm & 0xffffff80) == 0x18000000) {
         return (uint8_t)epic12_blitter_read(norm & 0x7f);
     }
+    if (__builtin_expect((norm & 0xfc000000) == 0x04000000, 0)) {
+        switch (norm) {
+            case 0x04000124: return (uint8_t)g_inputs[0];
+            case 0x04000125: return 0;
+            case 0x04000126: return (uint8_t)g_inputs[1];
+            case 0x04000127: return 0;
+            case 0x04000128: return 0xdf | 0x20; /* flash ready */
+            case 0x04000129: return 0;
+            case 0x0400012a: return (uint8_t)g_inputs[2];
+            case 0x0400012b: return 0;
+            case 0x04000130: return 0xff; /* Port J */
+            case 0x04000131: return 0;
+            case 0x04000132: return 0xff; /* Port K */
+            case 0x04000133: return 0;
+            case 0x04000134: return (uint8_t)g_inputs[3];
+            case 0x04000135: return 0;
+            default: return sh3_lower_read_b(norm);
+        }
+    }
+    if (__builtin_expect(addr >= 0xffffd000, 0)) {
+        return sh3_upper_read_b(addr);
+    }
     switch (norm) {
         case 0x10000000: return serflash_io_read();
         case 0x10000001: case 0x10000002: case 0x10000003:
         case 0x10000004: case 0x10000005: case 0x10000006:
         case 0x10000007: return 0xff;
         case 0x10c00001: return (rtc9701_read_bit() & 1) | 0xfe;
-        case 0x04000124: return (uint8_t)g_inputs[0];
-        case 0x04000125: return (uint8_t)g_inputs[1];
-        case 0x04000128: return 0xdf | 0x20; /* flash ready */
-        case 0x04000129: return (uint8_t)g_inputs[2];
-        case 0x04000130: return 0xff; /* Port J */
-        case 0x04000131: return 0xff; /* Port K */
-        case 0x04000134: return (uint8_t)g_inputs[3];
-        case 0x04000135: return 0xff;
     }
     return 0;
 }
 
 uint16_t cv1k_read_w(Sh3VM *vm, uint32_t addr) {
-    uint32_t norm = addr & 0x0fffffff;
-    if (__builtin_expect(norm >= 0x0c000000 && norm < 0x0d000000, 1)) {
-        return FROM_BE16(*(uint16_t *)(g_main_ram + (norm - 0x0c000000)));
+    uint32_t norm = addr & 0x1fffffff;
+    if (__builtin_expect((norm & 0x1f000000u) == 0x0c000000u, 1)) {
+        return FROM_BE16(*(uint16_t *)(g_main_ram + ((norm - 0x0c000000) & g_main_ram_mask)));
     }
     if (norm < 0x00400000) {
         return FROM_BE16(*(uint16_t *)(g_main_rom + norm));
@@ -135,23 +184,34 @@ uint16_t cv1k_read_w(Sh3VM *vm, uint32_t addr) {
     if ((norm & 0xffffff80) == 0x18000000) {
         return (uint16_t)epic12_blitter_read(norm & 0x7f);
     }
-    switch (norm) {
-        case 0x04000124: return ((uint16_t)(uint8_t)g_inputs[0] << 8) | (uint8_t)g_inputs[1];
-        case 0x04000128: return ((uint16_t)(0xdf | 0x20) << 8) | (uint8_t)g_inputs[2];
-        case 0x04000130: return 0xffff;
-        case 0x04000134: return ((uint16_t)(uint8_t)g_inputs[3] << 8) | 0xff;
+    if (__builtin_expect((norm & 0xfc000000) == 0x04000000, 0)) {
+        switch (norm) {
+            case 0x04000124: return ((uint16_t)(uint8_t)g_inputs[0] << 8);
+            case 0x04000126: return ((uint16_t)(uint8_t)g_inputs[1] << 8);
+            case 0x04000128: return ((uint16_t)(0xdf | 0x20) << 8);
+            case 0x0400012a: return ((uint16_t)(uint8_t)g_inputs[2] << 8);
+            case 0x04000130: return 0xff00;
+            case 0x04000132: return 0xff00;
+            case 0x04000134: return ((uint16_t)(uint8_t)g_inputs[3] << 8);
+            default: return sh3_lower_read_w(norm);
+        }
+    }
+    if (__builtin_expect(addr >= 0xffffd000, 0)) {
+        return sh3_upper_read_w(addr);
     }
     return 0;
 }
 
 uint32_t cv1k_read_l(Sh3VM *vm, uint32_t addr) {
-    uint32_t norm = addr & 0x0fffffff;
-    if (__builtin_expect(norm >= 0x0c000000 && norm < 0x0d000000, 1)) {
+    uint32_t norm = addr & 0x1fffffff;
+    if (__builtin_expect((norm & 0x1f000000u) == 0x0c000000u, 1)) {
+#if !defined(CV1K_GAME_IBARA)
         /* Speedhack hook: If game polls idle RAM, immediately yield slice cycles */
         if (__builtin_expect(norm == 0x0c1d1346 || norm == 0x0c1de160, 0)) {
             if (vm->cycles > 0) vm->cycles = 0;
         }
-        return FROM_BE32(*(uint32_t *)(g_main_ram + (norm - 0x0c000000)));
+#endif
+        return FROM_BE32(*(uint32_t *)(g_main_ram + ((norm - 0x0c000000) & g_main_ram_mask)));
     }
     if (norm < 0x00400000) {
         return FROM_BE32(*(uint32_t *)(g_main_rom + norm));
@@ -167,20 +227,33 @@ uint32_t cv1k_read_l(Sh3VM *vm, uint32_t addr) {
         }
         return v;
     }
-    switch (norm) {
-        case 0x04000124: return ((uint32_t)(uint8_t)g_inputs[0] << 24) | ((uint32_t)(uint8_t)g_inputs[1] << 8);
-        case 0x04000128: return ((uint32_t)(0xdf | 0x20) << 24) | ((uint32_t)(uint8_t)g_inputs[2] << 8);
-        case 0x04000130: return 0xffffffff;
-        case 0x04000134: return ((uint32_t)(uint8_t)g_inputs[3] << 24) | 0x0000ff00;
+    if (__builtin_expect((norm & 0xfc000000) == 0x04000000, 0)) {
+        switch (norm) {
+            case 0x04000124: return ((uint32_t)(uint8_t)g_inputs[0] << 24) | ((uint32_t)(uint8_t)g_inputs[1] << 8);
+            case 0x04000128: return ((uint32_t)(0xdf | 0x20) << 24) | ((uint32_t)(uint8_t)g_inputs[2] << 8);
+            case 0x04000130: return 0xff00ff00;
+            case 0x04000134: return ((uint32_t)(uint8_t)g_inputs[3] << 24);
+            case 0x0400002c:
+            case 0x0400003c: {
+                uint32_t v = sh3_lower_read_l(norm);
+                return v | 2; /* CV1000 serial flash DMA is synchronous: guarantee TE=1 */
+            }
+            default: {
+                return sh3_lower_read_l(norm);
+            }
+        }
+    }
+    if (__builtin_expect(addr >= 0xffffd000, 0)) {
+        return sh3_upper_read_l(addr);
     }
     return 0;
 }
 
 /* PC-relative reads (fast path) */
 uint16_t cv1k_read_w_pc(Sh3VM *vm, uint32_t addr) {
-    uint32_t norm = addr & 0x0fffffff;
-    if (norm >= 0x0c000000 && norm < 0x0d000000) {
-        return FROM_BE16(*(uint16_t *)(g_main_ram + (norm - 0x0c000000)));
+    uint32_t norm = addr & 0x1fffffff;
+    if ((norm & 0x1f000000u) == 0x0c000000u) {
+        return FROM_BE16(*(uint16_t *)(g_main_ram + ((norm - 0x0c000000) & g_main_ram_mask)));
     }
     if (norm < 0x00400000) {
         return FROM_BE16(*(uint16_t *)(g_main_rom + norm));
@@ -189,9 +262,9 @@ uint16_t cv1k_read_w_pc(Sh3VM *vm, uint32_t addr) {
 }
 
 uint32_t cv1k_read_l_pc(Sh3VM *vm, uint32_t addr) {
-    uint32_t norm = addr & 0x0fffffff;
-    if (norm >= 0x0c000000 && norm < 0x0d000000) {
-        return FROM_BE32(*(uint32_t *)(g_main_ram + (norm - 0x0c000000)));
+    uint32_t norm = addr & 0x1fffffff;
+    if ((norm & 0x1f000000u) == 0x0c000000u) {
+        return FROM_BE32(*(uint32_t *)(g_main_ram + ((norm - 0x0c000000) & g_main_ram_mask)));
     }
     if (norm < 0x00400000) {
         return FROM_BE32(*(uint32_t *)(g_main_rom + norm));
@@ -203,9 +276,9 @@ uint32_t cv1k_read_l_pc(Sh3VM *vm, uint32_t addr) {
  * Memory Write Functions
  */
 void cv1k_write_b(Sh3VM *vm, uint32_t addr, uint8_t v) {
-    uint32_t norm = addr & 0x0fffffff;
-    if (__builtin_expect(norm >= 0x0c000000 && norm < 0x0d000000, 1)) {
-        g_main_ram[norm - 0x0c000000] = v;
+    uint32_t norm = addr & 0x1fffffff;
+    if (__builtin_expect((norm & 0x1f000000u) == 0x0c000000u, 1)) {
+        g_main_ram[(norm - 0x0c000000) & g_main_ram_mask] = v;
         return;
     }
     if ((addr & 0xffffc000) == 0xf0000000) {
@@ -214,6 +287,14 @@ void cv1k_write_b(Sh3VM *vm, uint32_t addr, uint8_t v) {
     }
     if ((norm & 0xffffff80) == 0x18000000) {
         epic12_blitter_write(norm & 0x7f, v);
+        return;
+    }
+    if (__builtin_expect((norm & 0xfc000000) == 0x04000000, 0)) {
+        sh3_lower_write_b(norm, v);
+        return;
+    }
+    if (__builtin_expect(addr >= 0xffffd000, 0)) {
+        sh3_upper_write_b(addr, v);
         return;
     }
     switch (norm) {
@@ -234,9 +315,9 @@ void cv1k_write_b(Sh3VM *vm, uint32_t addr, uint8_t v) {
 }
 
 void cv1k_write_w(Sh3VM *vm, uint32_t addr, uint16_t v) {
-    uint32_t norm = addr & 0x0fffffff;
-    if (__builtin_expect(norm >= 0x0c000000 && norm < 0x0d000000, 1)) {
-        *(uint16_t *)(g_main_ram + (norm - 0x0c000000)) = TO_BE16(v);
+    uint32_t norm = addr & 0x1fffffff;
+    if (__builtin_expect((norm & 0x1f000000u) == 0x0c000000u, 1)) {
+        *(uint16_t *)(g_main_ram + ((norm - 0x0c000000) & g_main_ram_mask)) = TO_BE16(v);
         return;
     }
     if ((addr & 0xffffc000) == 0xf0000000) {
@@ -247,12 +328,20 @@ void cv1k_write_w(Sh3VM *vm, uint32_t addr, uint16_t v) {
         epic12_blitter_write(norm & 0x7f, v);
         return;
     }
+    if (__builtin_expect((norm & 0xfc000000) == 0x04000000, 0)) {
+        sh3_lower_write_w(norm, v);
+        return;
+    }
+    if (__builtin_expect(addr >= 0xffffd000, 0)) {
+        sh3_upper_write_w(addr, v);
+        return;
+    }
 }
 
 void cv1k_write_l(Sh3VM *vm, uint32_t addr, uint32_t v) {
-    uint32_t norm = addr & 0x0fffffff;
-    if (__builtin_expect(norm >= 0x0c000000 && norm < 0x0d000000, 1)) {
-        *(uint32_t *)(g_main_ram + (norm - 0x0c000000)) = TO_BE32(v);
+    uint32_t norm = addr & 0x1fffffff;
+    if (__builtin_expect((norm & 0x1f000000u) == 0x0c000000u, 1)) {
+        *(uint32_t *)(g_main_ram + ((norm - 0x0c000000) & g_main_ram_mask)) = TO_BE32(v);
         return;
     }
     if ((addr & 0xffffc000) == 0xf0000000) {
@@ -261,6 +350,17 @@ void cv1k_write_l(Sh3VM *vm, uint32_t addr, uint32_t v) {
     }
     if ((norm & 0xffffff80) == 0x18000000) {
         epic12_blitter_write(norm & 0x7f, v);
+        return;
+    }
+    if (__builtin_expect((norm & 0xfc000000) == 0x04000000, 0)) {
+        if (norm == 0x0400002c && (v & 1)) {
+            sh3_lower_write_w(0x04000060, 0x0001);
+        }
+        sh3_lower_write_l(norm, v);
+        return;
+    }
+    if (__builtin_expect(addr >= 0xffffd000, 0)) {
+        sh3_upper_write_l(addr, v);
         return;
     }
 }
@@ -361,10 +461,12 @@ void cv1k_runtime_run_frame(void) {
                 exit(1);
             }
 
+#if !defined(CV1K_GAME_IBARA)
             if (__builtin_expect(g_vm.pc == 0x00000094, 0)) {
                 /* Pre-decompressed RAM already loaded: skip 10-second redundant decompressor */
                 g_vm.pc = 0x0000009e;
             }
+#endif
 
             Sh3BlockFn block = sh3_find_block(g_vm.pc);
             if (__builtin_expect(block != NULL, 1)) {

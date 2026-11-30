@@ -6,7 +6,12 @@
 #include "epic12_staging_columns.h"
 
 #ifdef __PS3__
+#if EPIC12_RSX_EXACT
+static void epic12_gpu_replay(const Epic12GpuCommand &c);
+#include "epic12_gpu_ps3_exact.h"
+#else
 #include "epic12_gpu_ps3.h"
+#endif
 #endif
 
 #define EPIC12_GPU_BINS 1
@@ -18,7 +23,11 @@ static unsigned epic12_gpu_pixels[EPIC12_GPU_BINS];
 static bool epic12_gpu_source_pages[EPIC12_GPU_BINS][EPIC12_VRAM_PAGES];
 static rectangle epic12_gpu_bounds[EPIC12_GPU_BINS];
 static rectangle epic12_gpu_source_bounds[EPIC12_GPU_BINS];
+#if EPIC12_RSX_EXACT
+static bool epic12_gpu_enabled = true;
+#else
 static bool epic12_gpu_enabled = false;
+#endif
 
 enum Epic12GpuFlushReason {
 	EPIC12_GPU_FLUSH_END_LIST = 0,
@@ -70,6 +79,7 @@ static void epic12_gpu_replay(const Epic12GpuCommand &c)
 
 #define GPU_CPU_CASE(f,t) \
 	if (!c.blend) draw_sprite_f##f##_ti1_tr##t##_plain(GPU_CPU_ARGS); \
+	else if (c.dmode == 0) draw_sprite_f##f##_ti1_tr##t##_s0_d0(GPU_CPU_ARGS); \
 	else if (c.dmode == 1) draw_sprite_f##f##_ti1_tr##t##_s0_d1(GPU_CPU_ARGS); \
 	else if (c.dmode == 7) draw_sprite_f##f##_ti1_tr##t##_s0_d7(GPU_CPU_ARGS); \
 	else if (c.dmode == 3) draw_sprite_f##f##_ti1_tr##t##_s0_d3(GPU_CPU_ARGS); \
@@ -133,7 +143,10 @@ static inline void epic12_gpu_reset()
 
 static inline void epic12_gpu_exit()
 {
-	epic12_gpu_reset();
+    epic12_gpu_reset();
+#if EPIC12_RSX_EXACT
+    epic12_ps3_gpu_exit();
+#endif
 }
 
 static inline void epic12_gpu_diag_reset()

@@ -11,6 +11,8 @@ extern "C" {
 #endif
 
 extern int __real_main(int argc, char *argv[]);
+extern void __real_retroarch_fail(int error_code, const char *error);
+extern void __real_exit(int status);
 
 static void boot_log(const char *fmt, ...)
 {
@@ -25,6 +27,18 @@ static void boot_log(const char *fmt, ...)
         write(fd, buf, (size_t)n);
         close(fd);
     }
+}
+
+void __wrap_retroarch_fail(int error_code, const char *error)
+{
+    boot_log("[BOOT] FATAL: retroarch_fail called! error_code=%d, error=%s\n", error_code, error ? error : "(null)");
+    __real_retroarch_fail(error_code, error);
+}
+
+void __wrap_exit(int status)
+{
+    boot_log("[BOOT] exit called! status=%d\n", status);
+    __real_exit(status);
 }
 
 int __wrap_main(int argc, char *argv[])
@@ -44,6 +58,10 @@ int __wrap_main(int argc, char *argv[])
     /* Default game path based on build target */
 #if defined(CV1K_GAME_MMPORK)
     strcpy(target_game, "/dev_hdd0/ROMS/mmpork.zip");
+#elif defined(CV1K_GAME_IBARA)
+    strcpy(target_game, "/dev_hdd0/ROMS/ibara.zip");
+#elif defined(PGM2_GAME_KOV3)
+    strcpy(target_game, "/dev_hdd0/ROMS/kov3.zip");
 #else
     strcpy(target_game, "/dev_hdd0/ROMS/ddpdfk.zip");
 #endif
@@ -74,11 +92,15 @@ int __wrap_main(int argc, char *argv[])
         fake_argv[1] = target_game;
         fake_argv[2] = NULL;
         boot_log("[BOOT] Invoking __real_main(2, [\"%s\", \"%s\"])\n", fake_argv[0], fake_argv[1]);
-        return __real_main(2, fake_argv);
+        int ret = __real_main(2, fake_argv);
+        boot_log("[BOOT] __real_main returned %d\n", ret);
+        return ret;
     }
 
     boot_log("[BOOT] Invoking __real_main with original argv\n");
-    return __real_main(argc, argv);
+    int ret = __real_main(argc, argv);
+    boot_log("[BOOT] __real_main returned %d\n", ret);
+    return ret;
 }
 
 #ifdef __cplusplus

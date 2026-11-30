@@ -14,6 +14,8 @@
 #include "burnint.h"
 #include "mpeg_audio.h"
 
+UINT8 (*g_mpeg_audio_read_byte_cb)(UINT32 offset) = NULL;
+
 mpeg_audio::mpeg_audio(const void *_base, unsigned int _accepted, bool lsb_first, int _position_align)
 {
 	base = (const UINT8 *)_base;
@@ -557,11 +559,24 @@ const double mpeg_audio::synthesis_filter[512] = {
 int mpeg_audio::do_gb_msb(const unsigned char *data, int &pos, int count)
 {
 	int v = 0;
-	for(int i=0; i != count; i++) {
-		v <<= 1;
-		if(data[pos >> 3] & (0x80 >> (pos & 7)))
-			v |= 1;
-		pos++;
+	if (data) {
+		for(int i=0; i != count; i++) {
+			v <<= 1;
+			if(data[pos >> 3] & (0x80 >> (pos & 7)))
+				v |= 1;
+			pos++;
+		}
+	} else {
+		UINT32 cur_idx = 0xffffffffu;
+		UINT8 cur_byte = 0;
+		for(int i=0; i != count; i++) {
+			UINT32 idx = (UINT32)(pos >> 3);
+			if (idx != cur_idx) { cur_idx = idx; cur_byte = g_mpeg_audio_read_byte_cb(idx); }
+			v <<= 1;
+			if(cur_byte & (0x80 >> (pos & 7)))
+				v |= 1;
+			pos++;
+		}
 	}
 	return v;
 }
@@ -569,11 +584,24 @@ int mpeg_audio::do_gb_msb(const unsigned char *data, int &pos, int count)
 int mpeg_audio::do_gb_lsb(const unsigned char *data, int &pos, int count)
 {
 	int v = 0;
-	for(int i=0; i != count; i++) {
-		v <<= 1;
-		if(data[pos >> 3] & (0x01 << (pos & 7)))
-			v |= 1;
-		pos++;
+	if (data) {
+		for(int i=0; i != count; i++) {
+			v <<= 1;
+			if(data[pos >> 3] & (0x01 << (pos & 7)))
+				v |= 1;
+			pos++;
+		}
+	} else {
+		UINT32 cur_idx = 0xffffffffu;
+		UINT8 cur_byte = 0;
+		for(int i=0; i != count; i++) {
+			UINT32 idx = (UINT32)(pos >> 3);
+			if (idx != cur_idx) { cur_idx = idx; cur_byte = g_mpeg_audio_read_byte_cb(idx); }
+			v <<= 1;
+			if(cur_byte & (0x01 << (pos & 7)))
+				v |= 1;
+			pos++;
+		}
 	}
 	return v;
 }

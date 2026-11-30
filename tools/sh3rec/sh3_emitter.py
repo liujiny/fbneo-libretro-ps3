@@ -148,6 +148,8 @@ typedef struct Sh3VM {
     uint32_t spc;
     uint32_t ssr;
     int32_t  cycles;
+    uint32_t exit_code;
+    uint32_t r_bank[8];
 } Sh3VM;
 
 typedef void (*Sh3BlockFn)(Sh3VM *vm);
@@ -217,6 +219,7 @@ void sh3_init_dispatch_table(void);
                 for pc in file_pcs:
                     insns = self.blocks[pc]
                     f.write(f"void block_{pc:08x}(Sh3VM *vm) {{\n")
+                    f.write("    Sh3VM *ctx = vm; (void)ctx;\n")
                     f.write("    uint32_t r0 = vm->r[0], r1 = vm->r[1], r2 = vm->r[2], r3 = vm->r[3];\n")
                     f.write("    uint32_t r4 = vm->r[4], r5 = vm->r[5], r6 = vm->r[6], r7 = vm->r[7];\n")
                     f.write("    uint32_t r8 = vm->r[8], r9 = vm->r[9], r10 = vm->r[10], r11 = vm->r[11];\n")
@@ -231,7 +234,11 @@ void sh3_init_dispatch_table(void);
                         if insn.is_branch:
                             delay_insn = insns[idx+1] if (insn.is_delay_slot and idx + 1 < len(insns)) else None
 
-                            if insn.mnemonic.startswith("bt/s"):
+                            if insn.mnemonic.startswith("trapa "):
+                                f.write(f"    {insn.c_code}\n")
+                                f.write(f"    vm->pc = 0x{insn.pc + 2:08x};\n")
+
+                            elif insn.mnemonic.startswith("bt/s"):
                                 f.write(f"    if (t) {{\n")
                                 if delay_insn:
                                     f.write(f"        /* Delay slot: {delay_insn.mnemonic} */\n")

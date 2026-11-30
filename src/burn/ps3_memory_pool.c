@@ -321,7 +321,7 @@ void ps3_mem_diag_dump_video_frame(const void *data, unsigned width,
 		unsigned height, size_t pitch, unsigned frame_number)
 {
 	static unsigned counter;
-	static unsigned dump_at[8];
+	static unsigned dump_at[32];
 	static int      n_dump = -1;
 	static unsigned next_dump;
 
@@ -332,13 +332,13 @@ void ps3_mem_diag_dump_video_frame(const void *data, unsigned width,
 		cfg_fd = open("/dev_hdd0/tmp/fbneo_dump_frames.txt", O_RDONLY);
 		if (cfg_fd >= 0)
 		{
-			char buf[256];
+			char buf[1024];
 			ssize_t n = read(cfg_fd, buf, sizeof(buf) - 1);
 			if (n > 0)
 			{
 				char *p = buf;
 				buf[n] = '\0';
-				while (*p && n_dump < 8)
+				while (*p && n_dump < 32)
 				{
 					while (*p && (*p < '0' || *p > '9')) p++;
 					if (!*p) break;
@@ -576,7 +576,14 @@ static int is_native_label(const char *label)
 		!strcmp(label, "ICSSNDROM") ||
 		!strcmp(label, "PGMMainMem") ||
 		!strcmp(label, "PGMMaskPageCache") ||
-		!strcmp(label, "PGMColorPageCache");
+		!strcmp(label, "PGMColorPageCache") ||
+		!strcmp(label, "PGM2ArmROM") ||
+		!strcmp(label, "PGM2SndROM") ||
+		!strcmp(label, "PGM2SprROM") ||
+		!strcmp(label, "PGM2BgPageCache") ||
+		!strcmp(label, "PGM2MaskPageCache") ||
+		!strcmp(label, "PGM2ColPageCache") ||
+		!strcmp(label, "PGM2SndPageCache");
 #else
 	(void)label;
 	return 0;
@@ -783,7 +790,7 @@ void *pool_malloc_tagged(size_t size, size_t requested_size)
 	}
 	#if defined(PS3_MEMORY_DIAGNOSTIC) && PS3_MEMORY_DIAGNOSTIC
 	pool_free_space(&total_free, &largest_free);
-	if (requested_size >= 256u * 1024u) {
+	if (POOL_SIZE > 0 && requested_size >= 256u * 1024u) {
 		DIAG_PRINT("[PS3 MEM] POOL MISS label=%s requested_size=%lu allocator_size=%lu pool_used=%lu total_free=%lu largest_free_block=%lu\n", label, (unsigned long)requested_size, (unsigned long)size, (unsigned long)g_pool_used, (unsigned long)total_free, (unsigned long)largest_free);
 		DIAG_PRINT("[PS3 MEM] fallback -> SYSTEM\n");
 	}

@@ -28,6 +28,12 @@ Redistributions may not be sold, nor may they be used in a commercial product or
  *****************************************************************************/
 
 #include "burnint.h"
+#if SH3_BATTLE_CODE_TRACK || SH3_BATTLE_PAGE_CACHE
+#include "sh3_battle_code_cache.h"
+#else
+#define sh3_battle_code_write(a,s) ((void)0)
+#define sh3_battle_code_invalidate_all() ((void)0)
+#endif
 #if defined(_XBOX)
 #include "salvia_cv1k_probe.h"
 #endif
@@ -53,7 +59,15 @@ static void sh3_trace_pc(UINT32 pc, UINT32 op);
 #include "sh3comn.h"
 #include "sh4dmac.h"
 #include "sh4tmu.h"
+
+#if defined(__PS3__) && defined(CV1K_GAME_MMPORK)
+static unsigned mmpork_tmu0_underflows, mmpork_tmu0_irq_entries;
+#endif
 #include "math.h"
+
+#ifdef SH3_STATIC_REC
+extern "C" void sh3_dump_misses(void);
+#endif
 
 #define COMBINE_DATA(varptr)		(*(varptr) = (*(varptr) & ~mem_mask) | (data & mem_mask))
 
@@ -458,6 +472,16 @@ static void sh4_run_timers(INT32 cycles) {
 	cave_blitter_delay.run(cycles);
 }
 
+#if SH3_BATTLE_CACHED_DEADLINE
+static inline void sh4_flush_cached_timers(int &pending)
+{
+    if (pending) {
+        sh4_run_timers(pending);
+        pending = 0;
+    }
+}
+#endif
+
 static void (*pCaveBlitterDelayFunc)(int);
 
 void sh4_set_cave_blitter_delay_func(void (*pfunc)(int))
@@ -633,7 +657,10 @@ INT32 Sh3Scan(INT32 nAction)
 
 	cave_blitter_delay.scan();
 
-	if (nAction & ACB_WRITE) sh3_drc_reset();
+	if (nAction & ACB_WRITE) {
+        sh3_drc_reset();
+        sh3_battle_code_invalidate_all();
+    }
 
 	return 0;
 }
@@ -1017,6 +1044,9 @@ void Sh3Init(INT32 num, INT32 hz, char md0, char md1, char md2, char md3, char m
 
 void Sh3Exit()
 {
+#ifdef SH3_STATIC_REC
+	sh3_dump_misses();
+#endif
 	sh3_drc_exit();
 }
 
@@ -1107,6 +1137,7 @@ static inline UINT32 RL(UINT32 A)
 
 static inline void WB(UINT32 A, UINT8 V)
 {
+    sh3_battle_code_write(A,1);
 #if SALVIA_CV1K_STAMP_PROBE
 	sh3_drc_stamp_mark(A);
 #endif
@@ -1128,6 +1159,7 @@ static inline void WB(UINT32 A, UINT8 V)
 
 static inline void WW(UINT32 A, UINT16 V)
 {
+    sh3_battle_code_write(A,2);
 #if SALVIA_CV1K_STAMP_PROBE
 	sh3_drc_stamp_mark(A);
 #endif
@@ -1149,6 +1181,7 @@ static inline void WW(UINT32 A, UINT16 V)
 
 static inline void WL(UINT32 A, UINT32 V)
 {
+    sh3_battle_code_write(A,4);
 #if SALVIA_CV1K_STAMP_PROBE
 	sh3_drc_stamp_mark(A);
 #endif
@@ -1169,6 +1202,9 @@ static inline void WL(UINT32 A, UINT32 V)
 }
 
 #include "sh4comn.inc"
+#if defined(__PS3__) && defined(CV1K_GAME_MMPORK) && defined(SH3_STATIC_REC)
+static void sh3_drc_log(const char *fmt, ...);
+#endif
 #include "sh3comn.inc"
 #include "sh4tmu.inc"
 #include "sh4dmac.inc"
@@ -1844,9 +1880,49 @@ static inline void JMP(const UINT16 opcode)
 	m_pc = m_ea = m_r[Rn];
 }
 
+#if defined(__PS3__) && defined(MMPORK_JSR_DIAGNOSTIC)
+static struct { UINT32 pc, op, r5, r8, r10, r11, pr, sp; } mmpork_jsr_trace[512];
+static unsigned mmpork_jsr_cursor;
+static void mmpork_jsr_note(UINT32 pc, UINT16 op)
+{
+    if (pc < 0x0c087a00u || pc >= 0x0c087c20u) return;
+    unsigned i = mmpork_jsr_cursor++ % 512;
+    mmpork_jsr_trace[i].pc = pc;
+    mmpork_jsr_trace[i].op = op;
+    mmpork_jsr_trace[i].r5 = m_r[5];
+    mmpork_jsr_trace[i].sp = m_r[15];
+    mmpork_jsr_trace[i].r8 = m_r[8];
+    mmpork_jsr_trace[i].r10 = m_r[10];
+    mmpork_jsr_trace[i].r11 = m_r[11];
+    mmpork_jsr_trace[i].pr = m_pr;
+}
+#endif
+
 /*  JSR     @Rm */
 static inline void JSR(const UINT16 opcode)
 {
+#if defined(__PS3__) && defined(MMPORK_JSR_DIAGNOSTIC)
+    const UINT32 source = (m_pc - 2) & AM;
+    const UINT32 target = m_r[Rn] & AM;
+    if (source == 0x0c087b94u &&
+        ((target & 1u) || (target >= 0x00400000u &&
+          (target < 0x0c000000u || target >= 0x0c800000u)))) {
+        static unsigned samples;
+        if (samples++ == 0) {
+            sh3_drc_log("mmpork_interp_jsr from=%08x to=%08x r8=%08x r9=%08x r10=%08x r11=%08x sr=%08x",
+                source, m_r[Rn], m_r[8], m_r[9], m_r[10], m_r[11], m_sr);
+            unsigned start = mmpork_jsr_cursor > 512 ? mmpork_jsr_cursor - 512 : 0;
+            for (unsigned n = start; n < mmpork_jsr_cursor; ++n) {
+                unsigned i = n % 512;
+                sh3_drc_log("mmpork_jsr_trace pc=%08x op=%04x r5=%08x r8=%08x r10=%08x r11=%08x pr=%08x sp=%08x",
+                    mmpork_jsr_trace[i].pc, mmpork_jsr_trace[i].op, mmpork_jsr_trace[i].r5, mmpork_jsr_trace[i].r8,
+                    mmpork_jsr_trace[i].r10, mmpork_jsr_trace[i].r11, mmpork_jsr_trace[i].pr, mmpork_jsr_trace[i].sp);
+            }
+        }
+
+    }
+#endif
+
 	m_delay = m_pc;
 	m_pr = m_pc + 2;
 	m_pc = m_ea = m_r[Rn];
@@ -4014,6 +4090,7 @@ static void sh34_device_reset()
 
 void Sh3Reset()
 {
+    sh3_battle_code_invalidate_all();
 	sh3_drc_reset();
 	sh34_device_reset();
 
@@ -4880,20 +4957,7 @@ template<bool Count> static int Sh3Run_timerhack_impl(int cycles)
 		if (!sh3_drc_enabled) ++sh3_dbg_skip_disabled;
 		else if (m_delay) ++sh3_dbg_skip_delay;
 		else if (m_test_irq) ++sh3_dbg_skip_irq;
-#if defined(__PS3__)
-		{
-			bool ok = false;
-			if (sh3_drc_enabled && !m_delay && !m_test_irq) {
-				const unsigned long long d0 = sh3_tb_now();
-				ok = sh3_drc_dispatch_impl<true,Count>();
-				sh3_dbg_dispcall_ticks += sh3_tb_now() - d0;
-				if (ok) { sh3_dbg_dispcall_ok++; continue; }
-			}
-			sh3_dbg_dispcall_no++;
-		}
-#else
 		if (sh3_drc_enabled && !m_delay && !m_test_irq && sh3_drc_dispatch_impl<true,Count>()) continue;
-#endif
 #endif
 #endif
 #ifdef SH3_PPC_DRC
@@ -5015,9 +5079,88 @@ static void sh3_trace_flush(void)
  if (fd >= 0) { if (write(fd, sh3_trace_buf, sh3_trace_used) < 0) { } close(fd); }
  sh3_trace_used = 0;
 }
+/* Binary instruction-state trace for interpreter/static divergence hunting.
+ * /dev_hdd0/tmp/fbneo-trace.cfg holds "stride start count"; records go to
+ * /dev_hdd0/tmp/fbneo-trace.bin in execution order, so two builds that behave
+ * identically produce identical streams and the first differing record is the
+ * first divergence. Fields: pc, r0..r15, sr, pr, mach, macl, gbr, vbr, t,
+ * test_irq, delay, total_cycles, icount. */
+#define SH3_BT_WORDS 28
+static int sh3_bt_fd = -2;
+static unsigned sh3_bt_stride = 1, sh3_bt_start, sh3_bt_limit = 1u << 24;
+static unsigned long long sh3_bt_seen, sh3_bt_written;
+#define SH3_BT_BUFFER_BYTES 65536
+/* This target has only ~36 KiB spare after CV1000 startup. Do not reserve
+ * a 64 KiB BSS trace buffer in every image when tracing is disabled. */
+static char *sh3_bt_buf;
+static unsigned sh3_bt_used;
+
+static void sh3_bt_init(void)
+{
+    char cfg[64];
+    int fd;
+    ssize_t n;
+    unsigned stride = 1, start = 0, count = 1u << 24;
+    sh3_bt_fd = -1;
+    fd = open("/dev_hdd0/tmp/fbneo-trace.cfg", O_RDONLY);
+    if (fd < 0) return;
+    n = read(fd, cfg, sizeof(cfg) - 1);
+    close(fd);
+    if (n <= 0) return;
+    cfg[n] = 0;
+    if (sscanf(cfg, "%u %u %u", &stride, &start, &count) < 1) return;
+    sh3_bt_stride = stride ? stride : 1;
+    sh3_bt_start = start;
+    sh3_bt_limit = count ? count : (1u << 24);
+    sh3_bt_buf = (char *)malloc(SH3_BT_BUFFER_BYTES);
+    if (!sh3_bt_buf) return;
+    unlink("/dev_hdd0/tmp/fbneo-trace.bin");
+    sh3_bt_fd = open("/dev_hdd0/tmp/fbneo-trace.bin", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (sh3_bt_fd < 0) { free(sh3_bt_buf); sh3_bt_buf = NULL; }
+}
+
+static void sh3_bt_flush(void)
+{
+    if (sh3_bt_fd < 0 || !sh3_bt_used) return;
+    if (write(sh3_bt_fd, sh3_bt_buf, sh3_bt_used) < 0) { }
+    sh3_bt_used = 0;
+}
+
+static void sh3_bt_insn(UINT32 pc)
+{
+    UINT32 rec[SH3_BT_WORDS];
+    int i;
+    unsigned long long idx;
+    if (sh3_bt_fd == -2) sh3_bt_init();
+    if (sh3_bt_fd < 0) return;
+    idx = sh3_bt_seen++;
+    if (idx < sh3_bt_start) return;
+    if (sh3_bt_written >= sh3_bt_limit) return;
+    if ((idx - sh3_bt_start) % sh3_bt_stride) return;
+    rec[0] = pc;
+    for (i = 0; i < 16; ++i) rec[1 + i] = m_r[i];
+    rec[17] = m_sr;
+    rec[18] = m_pr;
+    rec[19] = m_mach;
+    rec[20] = m_macl;
+    rec[21] = m_gbr;
+    rec[22] = m_vbr;
+    rec[23] = (m_sr & 1);
+    rec[24] = (UINT32)m_test_irq;
+    rec[25] = (UINT32)m_delay;
+    rec[26] = (UINT32)sh3_total_cycles;
+    rec[27] = (UINT32)m_sh4_icount;
+    if (sh3_bt_used + sizeof(rec) > SH3_BT_BUFFER_BYTES) sh3_bt_flush();
+    memcpy(sh3_bt_buf + sh3_bt_used, rec, sizeof(rec));
+    sh3_bt_used += sizeof(rec);
+    ++sh3_bt_written;
+    if (sh3_bt_written == sh3_bt_limit) sh3_bt_flush();
+}
+
 static void sh3_trace_pc(UINT32 pc, UINT32 op)
 {
  int n;
+ sh3_bt_insn(pc);
  if (!sh3_trace_on()) return;
  if (sh3_trace_count >= 200000) return;
  ++sh3_trace_count;
@@ -5028,8 +5171,32 @@ static void sh3_trace_pc(UINT32 pc, UINT32 op)
 }
 #endif
 
-static int Sh3Run_normal(int cycles)
+#if defined(SH3_STATIC_REC) && defined(SH3_STATIC_PROFILE) && SH3_STATIC_PROFILE
+#include "sh3_static_profile.h"
+#endif
+#if defined(SH3_BATTLE_PROFILE) && SH3_BATTLE_PROFILE
+#include "sh3_battle_profile.h"
+#endif
+
+#if defined(SH3_STATIC_REC) && !defined(SH3_STATIC_NATIVE_SPAN)
+#define SH3_STATIC_NATIVE_SPAN 1
+#endif
+#if defined(SH3_STATIC_NATIVE_SPAN) && SH3_STATIC_NATIVE_SPAN
+static bool sh3_static_resume_at(UINT32 pc);
+#endif
+#if defined(SH3_STATIC_NATIVE_TRACES) && SH3_STATIC_NATIVE_TRACES
+#include "sh3_native_traces_generated.h"
+#endif
+
+static int Sh3Run_normal(int cycles
+#if defined(SH3_STATIC_NATIVE_SPAN) && SH3_STATIC_NATIVE_SPAN
+    , bool stop_on_static = false
+#endif
+)
 {
+#if defined(SH3_BATTLE_PROFILE) && SH3_BATTLE_PROFILE
+    sh3_battle_scope battle_native(1);
+#endif
 	m_sh4_icount = cycles;
 	sh3_end_run = 0;
 
@@ -5040,29 +5207,74 @@ static int Sh3Run_normal(int cycles)
 		return cycles;
 	}
 
+#if defined(__PS3__) && defined(MMPORK_NATIVE_TRACE_GATE)
+	// Both opt-in trace settings are cached for the lifetime of the core.
+	// Resolve them once per interpreter span instead of calling the trace
+	// machinery on every opcode when neither trace is active.
+	int trace_opcodes = -1;
+#endif
 	do
 	{
+#if defined(SH3_STATIC_NATIVE_TRACES) && SH3_STATIC_NATIVE_TRACES
+        if (!m_delay && sh3_native_trace_region(m_pc) &&
+            sh3_run_native_trace(stop_on_static)) {
+            if (m_sh4_icount <= 0 || (stop_on_static &&
+                (m_cpu_off || (!m_delay && sh3_static_resume_at(m_pc))))) break;
+            continue;
+        }
+#endif
 		INT32 tot_cyc_start = sh3_total_cycles;
+#if defined(SH3_BATTLE_PROFILE) && SH3_BATTLE_PROFILE
+        const UINT32 battle_pc = m_delay ? m_delay : m_pc;
+        const uint64_t battle_render = sh3_battle_ticks[3];
+        const uint64_t battle_start = sh3_battle_active ? sh3_battle_clock() : 0;
+#endif
+#if defined(SH3_STATIC_REC) && defined(SH3_STATIC_PROFILE) && SH3_STATIC_PROFILE
+        const UINT32 profile_pc = m_delay ? m_delay : m_pc;
+#endif
 		if (m_delay)
 		{
-			const UINT16 opcode = sh3_cpu_readop16((UINT32)(m_delay & AM));
+			const UINT32 fetch_pc = m_delay & AM;
+			const UINT16 opcode = sh3_cpu_readop16(fetch_pc);
+#if defined(__PS3__) && defined(MMPORK_JSR_DIAGNOSTIC)
+            mmpork_jsr_note(fetch_pc, opcode);
+#endif
 
 			m_delay = 0;
 			m_ppc = m_pc;
 
+#if defined(SH3_STATIC_NATIVE_HOT) && SH3_STATIC_NATIVE_HOT
+			sh3_execute_hot_fallback(opcode);
+#else
 			execute_one(opcode);
+#endif
 		}
 		else
 		{
-			const UINT16 opcode = sh3_cpu_readop16((UINT32)(m_pc & AM));
+			const UINT32 fetch_pc = m_pc & AM;
+			const UINT16 opcode = sh3_cpu_readop16(fetch_pc);
+#if defined(__PS3__) && defined(MMPORK_JSR_DIAGNOSTIC)
+            mmpork_jsr_note(fetch_pc, opcode);
+#endif
 
 #ifdef __PS3__
+#ifdef MMPORK_NATIVE_TRACE_GATE
+			if (trace_opcodes < 0) {
+				if (sh3_bt_fd == -2) sh3_bt_init();
+				trace_opcodes = sh3_bt_fd >= 0 || sh3_trace_on();
+			}
+			if (trace_opcodes)
+#endif
 			sh3_trace_pc((UINT32)(m_pc & AM), opcode);
 #endif
 			m_pc += 2;
 			m_ppc = m_pc;
 
+#if defined(SH3_STATIC_NATIVE_HOT) && SH3_STATIC_NATIVE_HOT
+			sh3_execute_hot_fallback(opcode);
+#else
 			execute_one(opcode);
+#endif
 		}
 		if (m_test_irq && !m_delay)
 		{
@@ -5071,6 +5283,19 @@ static int Sh3Run_normal(int cycles)
 
 		EAT(1);
 		sh4_run_timers((sh3_total_cycles - tot_cyc_start));
+#if defined(SH3_BATTLE_PROFILE) && SH3_BATTLE_PROFILE
+        if (sh3_battle_active)
+            sh3_battle_miss(battle_pc, sh3_battle_clock()-battle_start-
+                (sh3_battle_ticks[3]-battle_render));
+#endif
+#if defined(SH3_STATIC_REC) && defined(SH3_STATIC_PROFILE) && SH3_STATIC_PROFILE
+        if (!(++sh3_static_profile_sample_tick & 255))
+            sh3_static_profile_record(profile_pc, 2);
+#endif
+#if defined(SH3_STATIC_NATIVE_SPAN) && SH3_STATIC_NATIVE_SPAN
+        if (stop_on_static && (m_cpu_off ||
+            (!m_delay && sh3_static_resume_at(m_pc)))) break;
+#endif
 	} while( m_sh4_icount > 0);// && !sh3_end_run );
 
 	cycles = cycles - m_sh4_icount;
@@ -5086,19 +5311,263 @@ bool Sh3DrcPreallocate(void) { return Sh3Ppc::Sh3DrcPreallocate(); }
 #ifdef SH3_STATIC_REC
 #include "sh3_types.h"
 
+#ifndef SH3_STATIC_FALLBACK_BATCH
+#define SH3_STATIC_FALLBACK_BATCH 1
+#endif
+#ifndef SH3_STATIC_MISS_CACHE
+#define SH3_STATIC_MISS_CACHE 1
+#endif
+
+#ifdef SH3_STATIC_REC
+#if !defined(CV1K_GAME_MMPORK) && !defined(CV1K_GAME_IBARA)
+#include "sh3_context.h"
+#if defined(SH3_BATTLE_EXIT_PROFILE) && SH3_BATTLE_EXIT_PROFILE
+#include "sh3_battle_exit_profile.h"
+#endif
+#endif
 extern "C" {
     extern int g_sh3_static_rec_enabled;
     extern Sh3VM g_vm;
-    extern Sh3BlockFn g_rom_blocks[2097152];
-    extern Sh3BlockFn g_ram_blocks[2097152];
+#if !defined(CV1K_GAME_MMPORK) && !defined(CV1K_GAME_IBARA)
+    Sh3BlockFn sh3_find_block(uint32_t pc);
+#endif
+#if defined(SH3_BATTLE_CHAINS) && SH3_BATTLE_CHAINS
+    Sh3BlockFn sh3_find_battle(uint32_t pc);
+#endif
     void sh3_interpret_block(Sh3VM *vm);
 }
 
-static int Sh3Run_static(int cycles)
-{
-    if (m_test_irq && !m_delay)
-        sh4_check_pending_irq();
+#define MAX_RECORDED_MISSES 4096
+static uint32_t s_miss_ring[MAX_RECORDED_MISSES];
+static uint32_t s_miss_count = 0;
+#ifdef __PS3__
+extern unsigned sh3_static_block_hits;
+#endif
 
+extern "C" void sh3_record_miss(uint32_t pc)
+{
+    if (sh3_find_block(pc) != NULL) return;
+#if defined(SH3_BATTLE_CHAINS) && SH3_BATTLE_CHAINS
+    if (sh3_find_battle(pc) != NULL) return;
+#endif
+    if (s_miss_count == MAX_RECORDED_MISSES)
+        return;
+
+    // Zero means empty. Other values are one-based indices into the ordered PC list.
+    static uint16_t entries[2 * MAX_RECORDED_MISSES];
+    const unsigned mask = 2 * MAX_RECORDED_MISSES - 1;
+    unsigned slot = ((pc >> 1 ^ pc << 16) * 2654435761u) >> 19;
+    while (entries[slot]) {
+        if (s_miss_ring[entries[slot] - 1] == pc)
+            return;
+        slot = (slot + 1) & mask;
+    }
+    s_miss_ring[s_miss_count++] = pc;
+    entries[slot] = static_cast<uint16_t>(s_miss_count);
+}
+
+#ifdef MMPORK_BOSS_CPU_PROFILE
+#include "ps3_benchmark.h"
+#ifndef MMPORK_CPU_PROFILE_FIRST_FRAME
+#define MMPORK_CPU_PROFILE_FIRST_FRAME 840u
+#endif
+#ifndef MMPORK_CPU_PROFILE_END_FRAME
+#define MMPORK_CPU_PROFILE_END_FRAME 1200u
+#endif
+struct MmporkCpuSample { UINT32 pc, count; unsigned long long ticks; };
+static MmporkCpuSample mmpork_cpu_samples[2][4096];
+static unsigned mmpork_cpu_calls[2], mmpork_cpu_dropped[2];
+static unsigned long long mmpork_cpu_clock()
+{
+    unsigned long long ticks;
+    __asm__ volatile("mftb %0" : "=r"(ticks));
+    return ticks;
+}
+static unsigned long long mmpork_cpu_begin(unsigned kind)
+{
+    const unsigned frame = g_ps3_bench.current_frame;
+    if (!g_ps3_bench.active || frame < MMPORK_CPU_PROFILE_FIRST_FRAME
+        || frame >= MMPORK_CPU_PROFILE_END_FRAME)
+        return 0;
+    return (++mmpork_cpu_calls[kind] & 127) ? 0 : mmpork_cpu_clock();
+}
+static void mmpork_cpu_end(unsigned kind, UINT32 pc, unsigned long long begin)
+{
+    if (!begin) return;
+    const unsigned long long elapsed = mmpork_cpu_clock() - begin;
+    pc &= AM;
+    unsigned i = ((pc >> 1) * 2654435761u) >> 20;
+    for (unsigned n = 0; n < 16; ++n, i = (i + 1) & 4095) {
+        MmporkCpuSample &row = mmpork_cpu_samples[kind][i];
+        if (row.count && row.pc != pc) continue;
+        row.pc = pc;
+        ++row.count;
+        row.ticks += elapsed;
+        return;
+    }
+    ++mmpork_cpu_dropped[kind];
+}
+static void mmpork_cpu_dump()
+{
+    FILE *file = fopen("/dev_hdd0/tmp/mmpork_boss_cpu.csv", "w");
+    if (!file) return;
+    fprintf(file,"# sampled 1/128 frames=%u..%u drops=%u,%u\n",
+        (unsigned)MMPORK_CPU_PROFILE_FIRST_FRAME, (unsigned)MMPORK_CPU_PROFILE_END_FRAME - 1,
+        mmpork_cpu_dropped[0],mmpork_cpu_dropped[1]);
+    fprintf(file,"kind,pc,samples,ticks\n");
+    for (unsigned kind = 0; kind < 2; ++kind)
+        for (unsigned i = 0; i < 4096; ++i) {
+            const MmporkCpuSample &row = mmpork_cpu_samples[kind][i];
+            if (row.count) fprintf(file,"%u,%08x,%u,%llu\n",kind,row.pc,row.count,row.ticks);
+        }
+    fclose(file);
+}
+#endif
+
+extern "C" void sh3_dump_misses(void)
+{
+#ifdef MMPORK_BOSS_CPU_PROFILE
+    mmpork_cpu_dump();
+#endif
+#ifdef __PS3__
+    ps3_mem_diag_print("[SH3REC] exit pc=%08x pr=%08x sr=%08x sp=%08x hits=%u\n",
+                       g_vm.pc, g_vm.pr, g_vm.sr, g_vm.r[15], sh3_static_block_hits);
+#endif
+#if defined(SH3_STATIC_PROFILE) && SH3_STATIC_PROFILE
+    FILE *profile = fopen("/dev_hdd0/tmp/sh3_static_profile.txt", "w");
+    if (profile) { sh3_static_profile_dump(profile); fclose(profile); }
+#endif
+    const char mode[] = {'w', 0};
+    FILE *f = fopen("/dev_hdd0/tmp/sh3_miss_pcs.txt", mode);
+    if (f) {
+        fprintf(f, "# exit pc=%08x pr=%08x sr=%08x sp=%08x hits=%u\n",
+                g_vm.pc, g_vm.pr, g_vm.sr, g_vm.r[15], sh3_static_block_hits);
+        for (uint32_t i = 0; i < s_miss_count; ++i) {
+            fprintf(f, "0x%08x\n", s_miss_ring[i]);
+        }
+        fclose(f);
+        bprintf(0, _T("[SH3REC] Dumped %u missed PC addresses to /dev_hdd0/tmp/sh3_miss_pcs.txt\n"), s_miss_count);
+    }
+}
+#endif
+
+extern "C" void Sh3SetFastbootState(uint32_t pc, uint32_t r15, uint32_t sr, uint32_t vbr, uint32_t gbr)
+{
+    sh3_battle_code_invalidate_all();
+    for (int i = 0; i < 15; ++i) {
+        m_r[i] = 0;
+#ifdef SH3_STATIC_REC
+        g_vm.r[i] = 0;
+#endif
+    }
+    m_pc = pc;
+    m_r[15] = r15;
+    m_sr = sr;
+    m_vbr = vbr;
+    m_gbr = gbr;
+    m_delay = 0;
+#ifdef SH3_STATIC_REC
+    g_vm.pc = pc & AM;
+    g_vm.r[15] = r15;
+    g_vm.sr = sr;
+    g_vm.t = sr & 1;
+    g_vm.vbr = vbr;
+    g_vm.gbr = gbr;
+#endif
+    bprintf(0, _T("[SH3] Fastboot state set: PC=%08x R15=%08x SR=%08x VBR=%08x GBR=%08x\n"), pc, r15, sr, vbr, gbr);
+}
+
+extern "C" void Sh3SetFastbootPR(uint32_t pr)
+{
+    m_pr = pr;
+#ifdef SH3_STATIC_REC
+    g_vm.pr = pr;
+#endif
+    bprintf(0, _T("[SH3] Fastboot PR set: %08x\n"), pr);
+}
+
+extern "C" void Sh3SetFastbootFullState(
+    uint32_t pc, uint32_t pr, uint32_t sr, uint32_t vbr, uint32_t gbr,
+    uint32_t mach, uint32_t macl,
+    const uint32_t *r, const uint32_t *r_bank)
+{
+    sh3_battle_code_invalidate_all();
+    m_pc = pc;
+    m_pr = pr;
+    m_sr = sr;
+    m_vbr = vbr;
+    m_gbr = gbr;
+    m_mach = mach;
+    m_macl = macl;
+    m_delay = 0;
+    for (int i = 0; i < 16; ++i) {
+        m_r[i] = r[i];
+    }
+    if (sr & sRB) {
+        for (int i = 0; i < 8; ++i) {
+            m_rbnk[1][i] = r[i];
+            m_rbnk[0][i] = r_bank ? r_bank[i] : 0;
+        }
+    } else {
+        for (int i = 0; i < 8; ++i) {
+            m_rbnk[0][i] = r[i];
+            m_rbnk[1][i] = r_bank ? r_bank[i] : 0;
+        }
+    }
+#ifdef SH3_STATIC_REC
+    g_vm.pc = pc & AM;
+    g_vm.pr = pr;
+    g_vm.sr = sr;
+    g_vm.t = sr & 1;
+    g_vm.vbr = vbr;
+    g_vm.gbr = gbr;
+    g_vm.mach = mach;
+    g_vm.macl = macl;
+    for (int i = 0; i < 16; ++i) {
+        g_vm.r[i] = r[i];
+    }
+    if (r_bank) {
+        for (int i = 0; i < 8; ++i) {
+            g_vm.r_bank[i] = r_bank[i];
+        }
+    }
+#endif
+    bprintf(0, _T("[SH3] Fastboot full state set: PC=%08x PR=%08x R2=%08x R4=%08x R15=%08x\n"),
+            pc, pr, r[2], r[4], r[15]);
+}
+
+extern "C" UINT32 sh3_internal_read_bridge(UINT32 phys, UINT32 mem_mask)
+{
+    UINT32 offset = (phys - 0x04000000) >> 2;
+    return sh3_internal_r(offset, mem_mask);
+}
+
+extern "C" void sh3_internal_write_bridge(UINT32 phys, UINT32 data, UINT32 mem_mask)
+{
+    UINT32 offset = (phys - 0x04000000) >> 2;
+    sh3_internal_w(offset, data, mem_mask);
+}
+
+extern "C" {
+UINT8  sh3_lower_read_b(UINT32 a) { return Sh3LowerReadByte(a); }
+UINT16 sh3_lower_read_w(UINT32 a) { return Sh3LowerReadWord(a); }
+UINT32 sh3_lower_read_l(UINT32 a) { return Sh3LowerReadLong(a); }
+void   sh3_lower_write_b(UINT32 a, UINT8 d) { Sh3LowerWriteByte(a, d); }
+void   sh3_lower_write_w(UINT32 a, UINT16 d) { Sh3LowerWriteWord(a, d); }
+void   sh3_lower_write_l(UINT32 a, UINT32 d) { Sh3LowerWriteLong(a, d); }
+
+UINT8  sh3_upper_read_b(UINT32 a) { return Sh3UpperReadByte(a); }
+UINT16 sh3_upper_read_w(UINT32 a) { return Sh3UpperReadWord(a); }
+UINT32 sh3_upper_read_l(UINT32 a) { return Sh3UpperReadLong(a); }
+void   sh3_upper_write_b(UINT32 a, UINT8 d) { Sh3UpperWriteByte(a, d); }
+void   sh3_upper_write_w(UINT32 a, UINT16 d) { Sh3UpperWriteWord(a, d); }
+void   sh3_upper_write_l(UINT32 a, UINT32 d) { Sh3UpperWriteLong(a, d); }
+}
+
+
+
+static void sh3_static_import_state()
+{
     g_vm.pc = (m_delay) ? (m_delay & AM) : (m_pc & AM);
     g_vm.pr = m_pr;
     g_vm.sr = m_sr;
@@ -5110,25 +5579,12 @@ static int Sh3Run_static(int cycles)
     g_vm.spc = m_spc;
     g_vm.ssr = m_ssr;
     for (int i = 0; i < 16; ++i) g_vm.r[i] = m_r[i];
+    for (int i = 0; i < 8; ++i) g_vm.r_bank[i] = m_rbnk[(m_sr & sRB) ? 0 : 1][i];
     m_delay = 0;
+}
 
-    g_vm.cycles += cycles;
-    while (g_vm.cycles > 0) {
-        uint32_t masked = g_vm.pc & 0x0fffffff;
-        Sh3BlockFn block = (masked >= 0x0c000000) ?
-            g_ram_blocks[(masked - 0x0c000000) >> 1] :
-            g_rom_blocks[masked >> 1];
-        if (__builtin_expect(block != NULL, 1)) {
-            block(&g_vm);
-        } else {
-            sh3_interpret_block(&g_vm);
-        }
-    }
-
-    int done = cycles - g_vm.cycles;
-    g_vm.cycles = 0;
-    sh3_total_cycles += done;
-
+static void sh3_static_export_state()
+{
     m_pc = g_vm.pc;
     m_pr = g_vm.pr;
     m_sr = (g_vm.sr & ~1) | (g_vm.t & 1);
@@ -5138,9 +5594,671 @@ static int Sh3Run_static(int cycles)
     m_macl = g_vm.macl;
     m_spc = g_vm.spc;
     m_ssr = g_vm.ssr;
-    for (int i = 0; i < 16; ++i) m_r[i] = g_vm.r[i];
+    for (int i = 8; i < 16; ++i) m_r[i] = g_vm.r[i];
+    if (m_sr & sRB) {
+        for (int i = 0; i < 8; ++i) {
+            m_r[i] = g_vm.r[i];
+            m_rbnk[0][i] = g_vm.r_bank[i];
+            m_rbnk[1][i] = g_vm.r[i];
+        }
+    } else {
+        for (int i = 0; i < 8; ++i) {
+            m_r[i] = g_vm.r[i];
+            m_rbnk[0][i] = g_vm.r[i];
+            m_rbnk[1][i] = g_vm.r_bank[i];
+        }
+    }
 
-    return done;
+}
+
+#if defined(__PS3__)
+/* Runtime experiment switch: /dev_hdd0/tmp/fbneo-static-disable holds two hex
+ * physical addresses "lo hi". Blocks whose entry lies in [lo,hi) are skipped
+ * and their instructions run on the interpreter instead. This isolates a bad
+ * block from a bad scheduler without rebuilding: disabling everything must
+ * reproduce the interpreter exactly, so a hang that survives that is not a
+ * block's fault. Empty range = every block enabled. */
+unsigned sh3_static_disabled_hits;
+unsigned sh3_static_block_hits;
+#if defined(SH3_STATIC_CHAINS) && SH3_STATIC_CHAINS
+extern "C" { int sh3_static_chain_enabled = 1; }
+#endif
+static uint32_t sh3_static_disable_lo, sh3_static_disable_hi;
+static int sh3_static_disable_loaded;
+static void sh3_static_disable_init(void)
+{
+    char buf[64];
+    int fd;
+    if (sh3_static_disable_loaded) return;
+    sh3_static_disable_loaded = 1;
+    fd = open("/dev_hdd0/tmp/fbneo-static-disable", O_RDONLY);
+    if (fd < 0) return;
+    {
+        ssize_t n = read(fd, buf, sizeof(buf) - 1);
+        close(fd);
+        if (n <= 0) return;
+        buf[n] = 0;
+    }
+    {
+        unsigned lo = 0, hi = 0;
+        if (sscanf(buf, "%x %x", &lo, &hi) == 2) {
+            sh3_static_disable_lo = lo & AM;
+            sh3_static_disable_hi = hi & AM;
+#if defined(SH3_STATIC_CHAINS) && SH3_STATIC_CHAINS
+            if (sh3_static_disable_hi) sh3_static_chain_enabled = 0;
+#endif
+            sh3_drc_log("static_disable lo=%08x hi=%08x", lo, hi);
+        }
+    }
+}
+static int sh3_static_block_disabled(uint32_t pc)
+{
+    uint32_t p = pc & AM;
+#if defined(CV1K_GAME_MMPORK)
+    // Keep the NAND loader on the interpreter until its static path matches
+    // the page index and copy length observed in the reference core.
+    if (p >= 0x0c0dd200u && p < 0x0c0de100u) return 1;
+    // The object callback at dc7a0 returns with SP advanced by one word
+    // in the expanded AOT build. Keep its body and the adjacent shared
+    // callback on the interpreter while investigating the AOT mismatch.
+    if (p >= 0x0c0dc3b0u && p < 0x0c0dc830u) return 1;
+#ifdef MMPORK_NATIVE_IDLE_POLL
+    // Run the wait routine through its mapped read handler. AOT RAM
+    // reads bypass the driver speedhack at 0x0c002310.
+    if (p >= 0x0c051762u && p < 0x0c051776u) return 1;
+#endif
+#endif
+    if (!sh3_static_disable_hi) return 0;
+    return p >= sh3_static_disable_lo && p < sh3_static_disable_hi;
+}
+#endif
+
+#if defined(SH3_STATIC_FALLBACK_BATCH) && SH3_STATIC_FALLBACK_BATCH
+#if defined(SH3_BATTLE_CHAINS) && SH3_BATTLE_CHAINS
+static bool sh3_battle_enabled;
+#if defined(__PS3__) && SH3_BATTLE_PACKED_DISPATCH
+static Sh3BlockFn sh3_cached_dispatch(uint32_t pc, Sh3BlockFn &battle)
+{
+    struct Entry { uint32_t key, tagged; };
+    static Entry entries[2048];
+    if (pc == 0xffffffffu) {
+        battle = sh3_find_battle(pc);
+        return battle ? battle : sh3_find_block(pc);
+    }
+    Entry &entry = entries[((pc >> 1) ^ (pc >> 12)) & 2047];
+    const uint32_t key = pc + 1;
+    if (entry.key != key) {
+        const Sh3BlockFn region = sh3_find_battle(pc);
+        const Sh3BlockFn block = region ? region : sh3_find_block(pc);
+        // Cell function descriptors are aligned and linked below 4 GiB.
+        entry.tagged = (uint32_t)reinterpret_cast<uintptr_t>(block) | (region != NULL);
+        entry.key = key;
+    }
+    const Sh3BlockFn block = reinterpret_cast<Sh3BlockFn>(uintptr_t(entry.tagged & ~1u));
+    battle = entry.tagged & 1u ? block : NULL;
+    return block;
+}
+#endif
+#endif
+static bool sh3_static_resume_at(UINT32 pc)
+{
+    /* Keep this short ddpdfk status-poll loop on the native executor after
+     * a device read. Each opcode, read, timer and IRQ still executes normally;
+     * this only avoids native -> AOT -> native handoffs for its four PCs.
+     * Declining an immutable AOT entry is also safe if RAM code was rewritten. */
+#if defined(SH3_BATTLE_CHAINS) && SH3_BATTLE_CHAINS && !defined(CV1K_GAME_MMPORK) && !defined(CV1K_GAME_IBARA)
+    if (sh3_battle_enabled && ((pc & AM) - 0x0c1d171eu) <= 6u)
+        return false;
+#endif
+#if defined(SH3_BATTLE_PROFILE) && SH3_BATTLE_PROFILE
+    sh3_battle_scope battle_lookup(2);
+#endif
+#ifdef __PS3__
+    if (sh3_static_block_disabled(pc)) return false;
+#endif
+#if defined(__PS3__) && SH3_BATTLE_PACKED_DISPATCH && SH3_BATTLE_CHAINS
+    if (sh3_battle_enabled) {
+        Sh3BlockFn battle;
+        if ((pc & 0xff800001u) == 0x0c000000u) {
+            struct MissingLine { uint32_t key, absent; };
+            static MissingLine lines[512];
+            const uint32_t key = pc >> 6;
+            MissingLine &line = lines[(key ^ (key >> 8)) & 511];
+            const uint32_t bit = 1u << ((pc >> 1) & 31u);
+            if (line.key == key && (line.absent & bit)) return false;
+            if (sh3_cached_dispatch(pc, battle)) return true;
+            if (line.key != key) { line.key = key; line.absent = 0; }
+            line.absent |= bit;
+            return false;
+        }
+        return sh3_cached_dispatch(pc, battle) != NULL;
+    }
+#endif
+#if defined(SH3_STATIC_MISS_CACHE) && SH3_STATIC_MISS_CACHE
+    /* Only cache absence from the immutable AOT entry table, never guest
+     * opcode bytes or a device read. Aliased PCs share physical membership.
+     * A zero tag is invalid; even physical PC zero has the nonzero key 1. */
+    static uint32_t missing[256];
+    const uint32_t physical = pc & AM;
+    const uint32_t key = physical + 1;
+    const unsigned slot = (physical >> 1) & 255;
+    if (missing[slot] == key) return false;
+#if defined(SH3_BATTLE_CHAINS) && SH3_BATTLE_CHAINS
+    if (sh3_battle_enabled && sh3_find_battle(pc) != NULL) return true;
+#endif
+    if (sh3_find_block(pc) != NULL) return true;
+    missing[slot] = key;
+    return false;
+#else
+    return sh3_find_block(pc) != NULL;
+#endif
+}
+#endif
+
+#include "sh3_static_deadline.h"
+
+#if defined(SH3_STATIC_PRECISE_COPY) && SH3_STATIC_PRECISE_COPY
+#if !SH3_STATIC_TIMER_SYNC || !SH3_STATIC_BUDGET_YIELD
+#error Precise copy requires timer synchronization and native budget yield
+#endif
+#if !defined(CV1K_GAME_MMPORK) && !defined(CV1K_GAME_IBARA)
+static int sh3_static_copy_allowance(int limit)
+{
+    if (m_test_irq || m_cpu_off) return 0;
+    // Only ordinary work RAM is safe to batch: device reads/writes may burn
+    // cycles or reprogram the very timer that bounds this execution span.
+    const UINT32 src = g_vm.r[5] & AM, dst = g_vm.r[4] & AM;
+    if (src < 0x0c000000 || src >= 0x0d000000 ||
+        dst < 0x0c000000 || dst >= 0x0d000000) return 0;
+    UINT32 bytes = 0x0d000000 - src;
+    if (bytes > 0x0d000000 - dst) bytes = 0x0d000000 - dst;
+    // Do not batch a copy that can rewrite the instructions being executed.
+    if (dst >= 0x0c1d7958 && dst < 0x0c1d7962) return 0;
+    if (dst < 0x0c1d7958 && bytes > 0x0c1d7958 - dst)
+        bytes = 0x0c1d7958 - dst;
+    if ((UINT32)limit > bytes * 5) limit = bytes * 5;
+    const UINT16 opcodes[5] = { 0x6054, 0x2400, 0x4610, 0x8ffb, 0x7401 };
+    for (int i = 0; i < 5; ++i)
+        if (sh3_cpu_readop16(0x0c1d7958 + i * 2) != opcodes[i]) return 0;
+    for (int i = 0; i < 3 && limit; ++i)
+        limit = sh3_static_timer_allowance(limit, m_timer[i].running,
+            m_timer[i].time_current, m_timer[i].time_trig,
+            m_timer[i].prescale_counter, m_timer[i].timer_prescaler, m_ratio);
+    for (int i = 0; i < 4 && limit; ++i)
+        limit = sh3_static_direct_timer_allowance(limit, m_dma_timer[i].running,
+            m_dma_timer[i].time_current, m_dma_timer[i].time_trig);
+    return sh3_static_direct_timer_allowance(limit, cave_blitter_delay.running,
+        cave_blitter_delay.time_current, cave_blitter_delay.time_trig);
+}
+#endif
+#endif
+
+#if defined(SH3_BATTLE_CHAINS) && SH3_BATTLE_CHAINS
+#if !SH3_STATIC_PRECISE_COPY || !SH3_STATIC_TIMER_SYNC
+#error Battle chains require bounded scheduler synchronization
+#endif
+#ifndef SH3_BATTLE_CYCLE_CAP
+#define SH3_BATTLE_CYCLE_CAP 256
+#endif
+#if SH3_BATTLE_CYCLE_CAP < 1
+#error Battle cycle cap must be positive
+#endif
+static int sh3_battle_event_allowance(int limit)
+{
+    if (m_test_irq || m_cpu_off) return 0;
+    for (int i=0; i<3 && limit; ++i)
+        limit=sh3_static_timer_allowance(limit,m_timer[i].running,
+            m_timer[i].time_current,m_timer[i].time_trig,
+            m_timer[i].prescale_counter,m_timer[i].timer_prescaler,m_ratio);
+    for (int i=0; i<4 && limit; ++i)
+        limit=sh3_static_direct_timer_allowance(limit,m_dma_timer[i].running,
+            m_dma_timer[i].time_current,m_dma_timer[i].time_trig);
+    return sh3_static_direct_timer_allowance(limit,cave_blitter_delay.running,
+        cave_blitter_delay.time_current,cave_blitter_delay.time_trig);
+}
+#endif
+
+INT32 Sh3EventBoundedBlitterBurn(INT32 max_cycles)
+{
+    if (!cave_blitter_delay.running) return 0;
+    if (cave_blitter_delay.time_current >= cave_blitter_delay.time_trig) return 0;
+
+    int blit_rem = (int)(cave_blitter_delay.time_trig - cave_blitter_delay.time_current);
+    if (blit_rem <= 0) return 0;
+
+    int limit = blit_rem;
+    if (max_cycles > 0 && limit > max_cycles) limit = max_cycles;
+
+    for (int i = 0; i < 3 && limit > 0; ++i) {
+        if (m_timer[i].running) {
+            limit = sh3_static_timer_allowance(limit, m_timer[i].running,
+                m_timer[i].time_current, m_timer[i].time_trig,
+                m_timer[i].prescale_counter, m_timer[i].timer_prescaler, m_ratio);
+        }
+    }
+
+    for (int i = 0; i < 4 && limit > 0; ++i) {
+        if (m_dma_timer[i].running) {
+            limit = sh3_static_direct_timer_allowance(limit, m_dma_timer[i].running,
+                m_dma_timer[i].time_current, m_dma_timer[i].time_trig);
+        }
+    }
+
+    const bool is_static = g_sh3_static_rec_enabled && g_vm.cycles > 0;
+    int budget = is_static ? g_vm.cycles : m_sh4_icount;
+    if (budget > 0 && limit > budget) limit = budget;
+
+    if (limit <= 0) limit = 1;
+
+    m_sh4_icount -= limit;
+    if (is_static) {
+        g_vm.cycles -= limit;
+        if (g_vm.cycles < 0) g_vm.cycles = 0;
+    } else {
+        sh3_total_cycles += limit;
+    }
+
+    return limit;
+}
+
+#if defined(CV1K_GAME_MMPORK)
+static inline uint32_t mmpork_sanitize_address(uint32_t addr) {
+    if (__builtin_expect((addr & 0xffff0000u) == 0xffff0000u, 0)) {
+        if ((addr & 0xffffu) == 0xee3au) return 0x0c0aee3au;
+        if ((addr & 0xffffu) == 0xe09eu) return 0x0c0de09eu;
+        return 0x0c000000u | (addr & 0x000fffffu);
+    }
+    return addr;
+}
+#endif
+
+static int Sh3Run_static(int cycles)
+{
+#if defined(SH3_BATTLE_CHAINS) && SH3_BATTLE_CHAINS
+    const char *const driver = BurnDrvGetTextA(DRV_NAME);
+#if defined(CV1K_GAME_MMPORK)
+    sh3_battle_enabled = driver && !strcmp(driver, "mmpork");
+#elif defined(CV1K_GAME_IBARA)
+    sh3_battle_enabled = 0;
+#else
+    sh3_battle_enabled = driver && !strcmp(driver, "ddpdfk");
+#endif
+#endif
+#ifdef SH3_STATIC_REFERENCE
+    /* Diagnostic control: keep identical fastboot/device state while using
+     * the established CPU executor to separate snapshot and AOT faults. */
+    return Sh3Run_normal(cycles);
+#endif
+    /* A slice boundary can fall between a branch and its delay slot: the
+     * interpreter then keeps m_delay pointing at the slot while m_pc already
+     * holds the branch target. The static context has a single pc and no
+     * delay-slot state, so importing here would drop the branch and continue
+     * linearly from the slot. Run the pending slot (and any slot chained
+     * behind it) on the interpreter first, then import the settled state. */
+    int native_pre = 0;
+    while (m_delay) {
+        int step = Sh3Run_normal(1);
+        if (step <= 0) break;
+        native_pre += step;
+    }
+
+    /* Static LDC/RTE update SR directly, bypassing the interpreter's
+     * interrupt recomputation. Re-evaluate requests against the exported SR. */
+    sh4_exception_recompute();
+    if (m_test_irq && !m_delay)
+        sh4_check_pending_irq();
+
+    sh3_static_import_state();
+
+    int native_done = 0;
+#if defined(SH3_STATIC_TIMER_SYNC) && SH3_STATIC_TIMER_SYNC
+    int static_done = 0;
+#endif
+    int budget = cycles - native_pre;
+    if (budget < 0) budget = 0;
+#ifdef __PS3__
+    sh3_static_disable_init();
+#endif
+    g_vm.cycles += budget;
+#if defined(SH3_BATTLE_QUIET_HANDOFF) && SH3_BATTLE_QUIET_HANDOFF
+#if !SH3_BATTLE_CHAINS || !SH3_STATIC_PRECISE_COPY || !SH3_STATIC_TIMER_SYNC
+#error Quiet handoff requires deadline-bounded battle regions and timer synchronization
+#endif
+    bool battle_state_dirty=false;
+#endif
+#if SH3_BATTLE_CACHED_DEADLINE
+#if !SH3_BATTLE_QUIET_HANDOFF
+#error Cached deadlines require RAM-only quiet handoff
+#endif
+    const int horizon = sh3_static_timer_horizon(m_ratio);
+    int deadline_left = 0;
+    int pending_timer_cycles = 0;
+    bool event_limited = false;
+#endif
+#if defined(CV1K_GAME_MMPORK)
+    g_vm.pc = mmpork_sanitize_address(g_vm.pc);
+    g_vm.pr = mmpork_sanitize_address(g_vm.pr);
+#endif
+    while (g_vm.cycles > 0) {
+#if defined(CV1K_GAME_MMPORK)
+        g_vm.pc = mmpork_sanitize_address(g_vm.pc);
+        g_vm.pr = mmpork_sanitize_address(g_vm.pr);
+#endif
+        const uint32_t static_entry_pc = g_vm.pc;
+        Sh3BlockFn block;
+#if defined(SH3_BATTLE_CHAINS) && SH3_BATTLE_CHAINS
+        Sh3BlockFn battle;
+#endif
+        {
+#if defined(SH3_BATTLE_PROFILE) && SH3_BATTLE_PROFILE
+            sh3_battle_scope battle_lookup(2);
+#endif
+#if defined(__PS3__) && SH3_BATTLE_PACKED_DISPATCH && SH3_BATTLE_CHAINS
+            battle = NULL;
+            block = sh3_battle_enabled ? sh3_cached_dispatch(g_vm.pc, battle) : sh3_find_block(g_vm.pc);
+#else
+            block = sh3_find_block(g_vm.pc);
+#if defined(SH3_BATTLE_CHAINS) && SH3_BATTLE_CHAINS
+            battle = sh3_battle_enabled ? sh3_find_battle(g_vm.pc) : NULL;
+            if (battle) block=battle;
+#endif
+#endif
+        }
+#if defined(__PS3__) && (defined(CV1K_GAME_MMPORK) || defined(CV1K_GAME_IBARA))
+        if (__builtin_expect(block == NULL && (uintptr_t)MemMapF[(static_entry_pc & AM) >> SH3_SHIFT] < SH3_MAXHANDLER, 0)) {
+            g_vm.cycles = 0;
+            break;
+        }
+#endif
+#if defined(SH3_BATTLE_QUIET_HANDOFF) && SH3_BATTLE_QUIET_HANDOFF
+        /* Canonical blocks may call device bridges. Publish the preceding
+         * RAM-only region before entering any such block. */
+#if SH3_BATTLE_CACHED_DEADLINE
+        if (!battle) {
+            sh4_flush_cached_timers(pending_timer_cycles);
+            deadline_left = 0;
+        }
+#endif
+        if (block && !battle && battle_state_dirty) {
+            sh3_static_export_state();
+            battle_state_dirty=false;
+        }
+#endif
+#if defined(SH3_STATIC_PRECISE_COPY) && SH3_STATIC_PRECISE_COPY
+        int deferred_budget = 0;
+#if defined(SH3_BATTLE_CHAINS) && SH3_BATTLE_CHAINS
+        if (battle) {
+            const int cap = g_vm.cycles < SH3_BATTLE_CYCLE_CAP ? g_vm.cycles : SH3_BATTLE_CYCLE_CAP;
+#if SH3_BATTLE_CACHED_DEADLINE
+            const bool reuse = horizon && !m_test_irq && !m_cpu_off;
+            if (!reuse || deadline_left <= 0 || (!event_limited && deadline_left < cap)) {
+                sh4_flush_cached_timers(pending_timer_cycles);
+                deadline_left = reuse ? sh3_battle_event_allowance(horizon) : 0;
+                event_limited = deadline_left < horizon;
+            }
+            const int allowance = reuse ? (deadline_left < cap ? deadline_left : cap) :
+                sh3_battle_event_allowance(cap);
+#else
+            const int allowance = sh3_battle_event_allowance(cap);
+#endif
+#if SH3_BATTLE_EXIT_PROFILE
+            sh3_battle_budget_kind=allowance<(g_vm.cycles<SH3_BATTLE_CYCLE_CAP?g_vm.cycles:SH3_BATTLE_CYCLE_CAP)?2:
+                (g_vm.cycles>SH3_BATTLE_CYCLE_CAP?1:0);
+#endif
+            if (!allowance) block=NULL;
+            else { deferred_budget=g_vm.cycles-allowance; g_vm.cycles=allowance; }
+        }
+#if !defined(CV1K_GAME_MMPORK) && !defined(CV1K_GAME_IBARA)
+        else
+#endif
+#endif
+#if !defined(CV1K_GAME_MMPORK) && !defined(CV1K_GAME_IBARA)
+        if (block && static_entry_pc == 0x0c1d7958) {
+            const int allowance = sh3_static_copy_allowance(g_vm.cycles);
+            if (allowance < 6) block = NULL;
+            else {
+                deferred_budget = g_vm.cycles - allowance;
+                g_vm.cycles = allowance;
+            }
+        }
+#endif
+#endif
+#ifdef __PS3__
+        if (__builtin_expect(sh3_static_disable_hi != 0, 0) && block != NULL && sh3_static_block_disabled(static_entry_pc)) {
+            block = NULL;
+            ++sh3_static_disabled_hits;
+        }
+#endif
+        if (__builtin_expect(block != NULL, 1)) {
+#if defined(SH3_STATIC_TIMER_SYNC) && SH3_STATIC_TIMER_SYNC
+            const int block_budget = g_vm.cycles;
+#endif
+#if defined(SH3_STATIC_PROFILE) && SH3_STATIC_PROFILE
+            sh3_static_profile_record(static_entry_pc, 0);
+#endif
+            g_vm.exit_code = 0;
+#if defined(SH3_BATTLE_EXIT_PROFILE) && SH3_BATTLE_EXIT_PROFILE
+            if(sh3_battle_exit_active) ++sh3_battle_entry_counts[battle!=NULL];
+#endif
+            {
+#if defined(SH3_BATTLE_PROFILE) && SH3_BATTLE_PROFILE
+                sh3_battle_scope battle_static(0);
+                if (sh3_battle_active) ++sh3_battle_blocks;
+#endif
+#ifdef MMPORK_BOSS_CPU_PROFILE
+                const unsigned long long sample = mmpork_cpu_begin(0);
+#endif
+                block(&g_vm);
+#ifdef MMPORK_BOSS_CPU_PROFILE
+                mmpork_cpu_end(0, static_entry_pc, sample);
+#endif
+            }
+#if SH3_BATTLE_EXIT_PROFILE && SH3_STATIC_TIMER_SYNC
+            if(!battle)sh3_battle_canonical_record(static_entry_pc,block_budget-g_vm.cycles);
+#endif
+            if ((g_vm.exit_code & 0xffffff00u) == 0x100u) {
+                /* TRAPA ends a generated block. Reuse the architectural
+                 * exception entry (TRA/EXPEVT/SSR/SPC/SGR and bank switch),
+                 * with the post-instruction PC already exported. The block
+                 * charged all eight cycles; avoid charging TRAPA's internal
+                 * seven-cycle adjustment again through the native counters. */
+                const UINT16 trap_opcode = 0xc300u | (g_vm.exit_code & 0xffu);
+                const INT32 saved_icount = m_sh4_icount;
+                const INT32 saved_total = sh3_total_cycles;
+                sh3_static_export_state();
+                TRAPA(trap_opcode);
+                m_sh4_icount = saved_icount;
+                sh3_total_cycles = saved_total;
+                sh3_static_import_state();
+                g_vm.exit_code = 0;
+            }
+#if defined(SH3_STATIC_TIMER_SYNC) && SH3_STATIC_TIMER_SYNC
+            /* Experimental block-boundary scheduling. Publish elapsed static
+             * cycles before native code can read a peripheral; never charge
+             * these cycles again at slice exit. This does not yet make a
+             * multi-instruction block interruptible inside the block. */
+            const int block_cycles = block_budget - g_vm.cycles;
+            if (block_cycles > 0) {
+#if defined(SH3_BATTLE_QUIET_HANDOFF) && SH3_BATTLE_QUIET_HANDOFF
+                /* The region budget ends BEFORE every timer/DMA/blitter
+                 * event, and its memory guards exclude MMIO. With unchanged
+                 * interrupt/bank bits, only timer counters need advancing.
+                 * Keep architectural registers in g_vm across region exits.
+                 * A changed SR mask or unexpected overrun uses the old path. */
+                const bool quiet=battle && block_cycles<=block_budget &&
+                    !m_test_irq && ((m_sr^g_vm.sr)&~0x301u)==0;
+                if (quiet) {
+                    sh3_total_cycles+=block_cycles;
+                    static_done+=block_cycles;
+#if SH3_BATTLE_CACHED_DEADLINE
+                    if (deadline_left >= block_cycles) {
+                        pending_timer_cycles += block_cycles;
+                        deadline_left -= block_cycles;
+                    } else {
+                        sh4_flush_cached_timers(pending_timer_cycles);
+                        sh4_run_timers(block_cycles);
+                        deadline_left = 0;
+                    }
+#else
+                    sh4_run_timers(block_cycles);
+#endif
+                    battle_state_dirty=true;
+                } else {
+#if SH3_BATTLE_CACHED_DEADLINE
+                    sh4_flush_cached_timers(pending_timer_cycles);
+                    deadline_left = 0;
+#endif
+                    battle_state_dirty=false;
+#endif
+                sh3_static_export_state();
+                sh4_exception_recompute();
+                if (m_test_irq && !m_delay)
+                    sh4_check_pending_irq();
+                sh3_total_cycles += block_cycles;
+                static_done += block_cycles;
+                sh4_run_timers(block_cycles);
+                sh3_static_import_state();
+#if defined(SH3_BATTLE_QUIET_HANDOFF) && SH3_BATTLE_QUIET_HANDOFF
+                }
+#endif
+            }
+#endif
+        }
+#if defined(SH3_STATIC_PRECISE_COPY) && SH3_STATIC_PRECISE_COPY
+        g_vm.cycles += deferred_budget;
+#endif
+        if (block == NULL
+#if defined(SH3_STATIC_BUDGET_YIELD) && SH3_STATIC_BUDGET_YIELD
+            || g_vm.exit_code == 1
+#endif
+        ) {
+#if SH3_BATTLE_CACHED_DEADLINE
+            sh4_flush_cached_timers(pending_timer_cycles);
+            deadline_left = 0;
+#endif
+            if (block == NULL) {
+#if defined(CV1K_GAME_MMPORK)
+                if (__builtin_expect((g_vm.pc & 0xffff0000u) == 0xffff0000u, 0)) {
+                    uint32_t fixed_pc = mmpork_sanitize_address(g_vm.pc);
+                    sh3_drc_log("sanitizing pre-fallback pc 0x%08x -> 0x%08x", g_vm.pc, fixed_pc);
+                    g_vm.pc = fixed_pc;
+                    g_vm.pr = mmpork_sanitize_address(g_vm.pr);
+                    block = sh3_find_block(g_vm.pc);
+                    if (block) {
+                        continue;
+                    }
+                }
+#endif
+                sh3_record_miss(g_vm.pc);
+            }
+#if defined(SH3_STATIC_PROFILE) && SH3_STATIC_PROFILE
+            sh3_static_profile_record(static_entry_pc, 1);
+#endif
+            sh3_static_export_state();
+#if defined(SH3_BATTLE_QUIET_HANDOFF) && SH3_BATTLE_QUIET_HANDOFF
+            battle_state_dirty=false;
+#endif
+#ifdef MMPORK_BOSS_CPU_PROFILE
+            const unsigned long long sample = mmpork_cpu_begin(1);
+#endif
+            int step;
+            do {
+#if defined(SH3_STATIC_NATIVE_SPAN) && SH3_STATIC_NATIVE_SPAN
+                // Preserve the established native idle/read handlers' ability
+                // to burn the remaining slice. Return at the next AOT entry.
+                step = Sh3Run_normal(g_vm.cycles > 0 ? g_vm.cycles : 1, true);
+#else
+                step = Sh3Run_normal(1);
+#endif
+                native_done += step;
+                g_vm.cycles -= step;
+                /* Keep native ownership across consecutive missing entries.
+                 * The span path preserves full-slice idle-handler budgets;
+                 * the diagnostic non-span path retains single-step budgets. */
+            } while (m_delay
+#if defined(SH3_STATIC_FALLBACK_BATCH) && SH3_STATIC_FALLBACK_BATCH
+                || (g_vm.cycles > 0 && !sh3_static_resume_at(m_pc))
+#endif
+            );
+#ifdef MMPORK_BOSS_CPU_PROFILE
+            mmpork_cpu_end(1, static_entry_pc, sample);
+#endif
+            sh3_static_import_state();
+        }
+#ifdef __PS3__
+#if defined(CV1K_GAME_MMPORK)
+        if (__builtin_expect((g_vm.pc & 0xffff0000u) == 0xffff0000u, 0)) {
+            uint32_t fixed_pc = mmpork_sanitize_address(g_vm.pc);
+            sh3_drc_log("sanitizing post-slice pc 0x%08x -> 0x%08x", g_vm.pc, fixed_pc);
+            g_vm.pc = fixed_pc;
+            g_vm.pr = mmpork_sanitize_address(g_vm.pr);
+        }
+
+#endif
+        static unsigned bad_static_pc_count;
+        if (__builtin_expect(bad_static_pc_count < 8, 0)) {
+            const uint32_t next_phys = g_vm.pc & AM;
+            if (next_phys >= 0x00400000 &&
+                !(next_phys >= 0x0c000000 && next_phys < 0x0d000000)) {
+                ++bad_static_pc_count;
+                sh3_drc_log("static_badpc from=%08x to=%08x r0=%08x r1=%08x pr=%08x sr=%08x spc=%08x ssr=%08x",
+                    static_entry_pc, g_vm.pc, g_vm.r[0], g_vm.r[1],
+                    g_vm.pr, g_vm.sr, g_vm.spc, g_vm.ssr);
+            }
+        }
+#endif
+    }
+
+#if SH3_BATTLE_CACHED_DEADLINE
+    sh4_flush_cached_timers(pending_timer_cycles);
+#endif
+    int done = budget - g_vm.cycles;
+    g_vm.cycles = 0;
+#if defined(SH3_STATIC_TIMER_SYNC) && SH3_STATIC_TIMER_SYNC
+    sh3_total_cycles += done - native_done - static_done;
+#else
+    sh3_total_cycles += done - native_done;
+#endif
+
+    sh3_static_export_state();
+#if !defined(SH3_STATIC_TIMER_SYNC) || !SH3_STATIC_TIMER_SYNC
+    sh4_run_timers(done - native_done);
+#endif
+#ifdef __PS3__
+    static unsigned static_diag_slices;
+    if (++static_diag_slices <= 8 || (!PS3_QUIET_FRAME_LOGS && static_diag_slices % 3600 == 0)) {
+        sh3_drc_log("static_slice n=%u pc=%08x sr=%08x sp=%08x irq=%u blocks=%u dis=%u tmu=%d,%d,%d dmaor=%08x chcr0=%08x",
+            static_diag_slices, m_pc, m_sr, m_r[15], m_test_irq,
+            sh3_static_block_hits, sh3_static_disabled_hits,
+            m_timer[0].isrunning(), m_timer[1].isrunning(), m_timer[2].isrunning(),
+            m_SH4_DMAOR, m_SH4_CHCR0);
+        ps3_mem_diag_print("[CV1K SLICE %u] pc=%08x sp=%08x hits=%u\n",
+            static_diag_slices, m_pc, m_r[15], sh3_static_block_hits);
+    }
+#if defined(CV1K_GAME_MMPORK) && !PS3_QUIET_FRAME_LOGS
+    const UINT32 clear_offset = (m_pc & AM) - 0x0c056638u;
+    if ((clear_offset < 8 || (clear_offset - 0x230u) < 8) &&
+        static_diag_slices % 3600 == 0) {
+        sh3_drc_log("calloc_slice n=%u pc=%08x sr=%08x r0=%08x r2=%08x r3=%08x macl=%08x",
+            static_diag_slices, m_pc, m_sr, m_r[0], m_r[2], m_r[3], m_macl);
+    }
+    if (static_diag_slices % 7200 == 0) {
+        sh3_drc_log("mmpork_tmu0 n=%u tstr=%x tcr=%x tcor=%x left=%x pri=%x pending=%u underflows=%u irq_entries=%u",
+            static_diag_slices, m_SH4_TSTR, m_SH4_TCR0, m_SH4_TCOR0,
+            m_timer[0].timeleft(), (m_exception_priority[SH4_INTC_TUNI0] >> 8) & 255,
+            (unsigned)m_exception_requesting[SH4_INTC_TUNI0],
+            mmpork_tmu0_underflows, mmpork_tmu0_irq_entries);
+    }
+#endif
+#endif
+    return native_pre + done;
+}
+#else
+INT32 Sh3EventBoundedBlitterBurn(INT32 max_cycles)
+{
+    INT32 burn = max_cycles > 0 ? max_cycles : 1024;
+    Sh3BurnCycles(burn);
+    return burn;
 }
 #endif
 

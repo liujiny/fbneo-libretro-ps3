@@ -16,15 +16,33 @@ template<bool Count> static bool sh3_drc_service_movll(unsigned opcode)
  }
  const unsigned hi = opcode & 0xf000u;
  const unsigned lo = opcode & 15u;
- const bool is_read  = (hi == 0x6000u) && ((lo <= 2u) || (lo >= 4u && lo <= 6u));
- const bool is_write = (hi == 0x2000u) && ((lo <= 2u) || (lo >= 4u && lo <= 6u));
+ const bool is_read  = ((hi == 0x6000u) && ((lo <= 2u) || (lo >= 4u && lo <= 6u))) ||
+                       (hi == 0x5000u) ||
+                       ((hi == 0x0000u) && (lo >= 12u && lo <= 14u));
+ const bool is_write = ((hi == 0x2000u) && ((lo <= 2u) || (lo >= 4u && lo <= 6u))) ||
+                       (hi == 0x1000u) ||
+                       ((hi == 0x0000u) && (lo >= 4u && lo <= 6u));
  if(!is_read && !is_write) {
   if(Count) ++sh3_drc_work.movll_service_rejects;
   return false;
  }
- const unsigned size = 1u << (lo & 3u);
+ const unsigned size = (hi == 0x1000u || hi == 0x5000u) ? 4u : (1u << (lo & 3u));
  unsigned address = 0;
- if(is_read) {
+ if(hi == 0x1000u) {
+  const unsigned rn = (opcode >> 8u) & 15u;
+  address = m_r[rn] + (lo * 4u);
+ } else if(hi == 0x5000u) {
+  const unsigned rm = (opcode >> 4u) & 15u;
+  address = m_r[rm] + (lo * 4u);
+ } else if(hi == 0x0000u) {
+  if(is_write) {
+   const unsigned rn = (opcode >> 8u) & 15u;
+   address = m_r[0] + m_r[rn];
+  } else {
+   const unsigned rm = (opcode >> 4u) & 15u;
+   address = m_r[0] + m_r[rm];
+  }
+ } else if(is_read) {
   address = m_r[(opcode >> 4u) & 15u];
  } else {
   const unsigned rn = (opcode >> 8u) & 15u;
@@ -57,7 +75,9 @@ template<bool Count> static bool sh3_drc_service_movll(unsigned opcode)
    }
   }
  }
- if(!eligible && address >= SH3_UPPER_REGBASE && address <= SH3_UPPER_REGEND) {
+ if(!eligible && ((physical >= SH3_LOWER_REGBASE && physical <= SH3_LOWER_REGEND) ||
+                  (address >= SH3_UPPER_REGBASE && address <= SH3_UPPER_REGEND) ||
+                  (physical >= 0x10000000u && physical <= 0x180000ffu))) {
   eligible = true;
  }
  if(!eligible) {
@@ -81,19 +101,42 @@ template<bool Count> static bool sh3_drc_service_movll(unsigned opcode)
  // the branch target and PR are already committed by the compiled branch.
  if(m_delay) m_delay = 0; else m_pc += 2;
  m_ppc = m_pc;
- switch(opcode & 0xf00fu) {
-  case 0x6000u: MOVBL((UINT16)opcode); break;
-  case 0x6001u: MOVWL((UINT16)opcode); break;
-  case 0x6002u: MOVLL((UINT16)opcode); break;
-  case 0x6004u: MOVBP((UINT16)opcode); break;
-  case 0x6005u: MOVWP((UINT16)opcode); break;
-  case 0x6006u: MOVLP((UINT16)opcode); break;
-  case 0x2000u: MOVBS((UINT16)opcode); break;
-  case 0x2001u: MOVWS((UINT16)opcode); break;
-  case 0x2002u: MOVLS((UINT16)opcode); break;
-  case 0x2004u: MOVBM((UINT16)opcode); break;
-  case 0x2005u: MOVWM((UINT16)opcode); break;
-  case 0x2006u: MOVLM((UINT16)opcode); break;
+ switch(hi) {
+  case 0x1000u: MOVLS4((UINT16)opcode); break;
+  case 0x5000u: MOVLL4((UINT16)opcode); break;
+  case 0x0000u:
+   switch(lo) {
+    case 0x04: MOVBS0((UINT16)opcode); break;
+    case 0x05: MOVWS0((UINT16)opcode); break;
+    case 0x06: MOVLS0((UINT16)opcode); break;
+    case 0x0c: MOVBL0((UINT16)opcode); break;
+    case 0x0d: MOVWL0((UINT16)opcode); break;
+    case 0x0e: MOVLL0((UINT16)opcode); break;
+    default: return false;
+   }
+   break;
+  case 0x6000u:
+   switch(lo) {
+    case 0x00: MOVBL((UINT16)opcode); break;
+    case 0x01: MOVWL((UINT16)opcode); break;
+    case 0x02: MOVLL((UINT16)opcode); break;
+    case 0x04: MOVBP((UINT16)opcode); break;
+    case 0x05: MOVWP((UINT16)opcode); break;
+    case 0x06: MOVLP((UINT16)opcode); break;
+    default: return false;
+   }
+   break;
+  case 0x2000u:
+   switch(lo) {
+    case 0x00: MOVBS((UINT16)opcode); break;
+    case 0x01: MOVWS((UINT16)opcode); break;
+    case 0x02: MOVLS((UINT16)opcode); break;
+    case 0x04: MOVBM((UINT16)opcode); break;
+    case 0x05: MOVWM((UINT16)opcode); break;
+    case 0x06: MOVLM((UINT16)opcode); break;
+    default: return false;
+   }
+   break;
   default: return false;
  }
  if(m_test_irq && !m_delay) sh4_check_pending_irq();

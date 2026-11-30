@@ -230,7 +230,12 @@ static void (*tlcs900_write_callback)(UINT32 a, UINT8 d) = NULL;
 #define MEM_PAGE_SIZE	(1 << MEM_PAGE_SHIFT)
 #define MEM_PAGE_MASK	(MEM_PAGE_SIZE - 1)
 
+#ifdef __PS3__
+// On PS3: allocate dynamically on demand to save 512 KB of BSS memory for CV1000 and other non-TLCS900 drivers
+static UINT8 **mem[2] = {NULL, NULL};
+#else
 static UINT8 *mem[2][MEM_SIZE >> MEM_PAGE_SHIFT];
+#endif
 
 static UINT8 read_byte(UINT32 a)
 {
@@ -427,6 +432,14 @@ cpu_core_config tlcs900Config =
 
 void tlcs900Init(INT32)
 {
+#ifdef __PS3__
+	if (!mem[0]) {
+		mem[0] = (UINT8**)BurnMalloc((MEM_SIZE >> MEM_PAGE_SHIFT) * sizeof(UINT8*));
+		mem[1] = (UINT8**)BurnMalloc((MEM_SIZE >> MEM_PAGE_SHIFT) * sizeof(UINT8*));
+	}
+	if (mem[0]) memset(mem[0], 0, (MEM_SIZE >> MEM_PAGE_SHIFT) * sizeof(UINT8*));
+	if (mem[1]) memset(mem[1], 0, (MEM_SIZE >> MEM_PAGE_SHIFT) * sizeof(UINT8*));
+#endif
 	tlcs900SetToxHandler(1,dummy_to1);
 	tlcs900SetToxHandler(3,dummy_to3);
 
@@ -529,6 +542,16 @@ void tlcs900Reset()
 
 void tlcs900Exit()
 {
+#ifdef __PS3__
+	if (mem[0]) {
+		BurnFree(mem[0]);
+		mem[0] = NULL;
+	}
+	if (mem[1]) {
+		BurnFree(mem[1]);
+		mem[1] = NULL;
+	}
+#endif
 }
 
 

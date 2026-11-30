@@ -10,6 +10,7 @@
 void serflash_init(UINT8 *rom, INT32 length);
 #ifdef __PS3__
 INT32 serflash_init_file(const char *path, INT32 length);
+void serflash_rsx_warmup();
 #endif
 void serflash_exit();
 void serflash_reset();

@@ -448,6 +448,9 @@ static void sh4_exception(/*const char *message,*/ int exception) // handle exce
 
 			m_sh3internal_lower[INTEVT2] = sh3_intevt2_exception_codes[exception];
 			m_sh3internal_upper[SH3_EXPEVT_ADDR] = exception_codes[exception];
+#if defined(__PS3__) && defined(CV1K_GAME_MMPORK)
+			if (exception == SH4_INTC_TUNI0) ++mmpork_tmu0_irq_entries;
+#endif
 
 
 			//LOG(("SH-3 '%s' interrupt exception #%d after [%s]\n", tag(), exception, message));
@@ -470,7 +473,6 @@ static void sh4_exception(/*const char *message,*/ int exception) // handle exce
 	m_sr |= BL;
 	sh4_exception_recompute();
 
-	/* fetch PC */
 	m_pc = m_vbr + vector;
 	//bprintf(0, _T("irq exception:  %x   vector:  %x\n"), exception, m_pc);
 	/* wake up if a sleep opcode is triggered */

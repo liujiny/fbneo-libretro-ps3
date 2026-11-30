@@ -4,8 +4,141 @@
 
 #include "burnint.h"
 #include "serflash.h"
+#if defined(__PS3__) && defined(CV1K_FLASH_NATIVE_READ) && CV1K_FLASH_NATIVE_READ
+#include <cell/fs/cell_fs_file_api.h>
+#include <cell/fs/cell_fs_errno.h>
+#endif
 #ifdef __PS3__
 #include "ps3_memory_pool.h"
+#if defined(PS3_FLASH_TRACE) && PS3_FLASH_TRACE
+#include "ps3_benchmark.h"
+/* Bounded diagnostic capture. No clocks or file writes in the read hot path. */
+struct ps3_flash_trace_row { unsigned frame, row, event; };
+static ps3_flash_trace_row ps3_flash_trace[16384];
+static unsigned ps3_flash_trace_count, ps3_flash_trace_dropped;
+static void ps3_flash_trace_note(unsigned row, unsigned event)
+{
+	if (!g_ps3_bench.active) return;
+	if (ps3_flash_trace_count == 16384) { ++ps3_flash_trace_dropped; return; }
+	ps3_flash_trace_row &r = ps3_flash_trace[ps3_flash_trace_count++];
+	r.frame = g_ps3_bench.current_frame;
+	r.row = row;
+	r.event = event; /* 0=read miss, 1=read hit, 2=write */
+}
+void ps3_flash_trace_dump()
+{
+	FILE *f = fopen("/dev_hdd0/tmp/fbneo_flash_trace.csv", "w");
+	if (!f) return;
+	fprintf(f, "frame,row,event\n");
+	for (unsigned i=0; i<ps3_flash_trace_count; ++i) {
+		const ps3_flash_trace_row &r=ps3_flash_trace[i];
+		fprintf(f, "%u,%u,%u\n", r.frame, r.row, r.event);
+	}
+	fprintf(f, "dropped,%u,0\n", ps3_flash_trace_dropped);
+	fclose(f);
+}
+#endif
+#if defined(PS3_BENCH_FRAME_CENSUS) && PS3_BENCH_FRAME_CENSUS
+#include "ps3_benchmark.h"
+#if defined(PS3_FLASH_IO_PROFILE) && PS3_FLASH_IO_PROFILE
+extern "C" unsigned long long ps3_bench_diagnostic_now_us();
+struct ps3_flash_io_row {
+	unsigned frame, page;
+	unsigned long long seek_us, read_us;
+};
+static ps3_flash_io_row ps3_flash_io_rows[32768];
+static unsigned ps3_flash_io_count, ps3_flash_io_dropped;
+
+#ifdef __PS3__
+static uint32_t s_mmpork_page_bitmap[2048]; // 65536 bits
+
+static void mmpork_flash_track_access(uint32_t row)
+{
+	if (row < 65536) {
+		s_mmpork_page_bitmap[row >> 5] |= (1u << (row & 31));
+	}
+}
+
+extern "C" void mmpork_flash_dump_ranges()
+{
+	FILE *f = fopen("/dev_hdd0/tmp/mmpork_flash_ranges.txt", "w");
+	if (!f) return;
+	unsigned total_pages = 0;
+	unsigned range_count = 0;
+	int range_start = -1;
+	for (unsigned i = 0; i < 65536; ++i) {
+		bool accessed = (s_mmpork_page_bitmap[i >> 5] & (1u << (i & 31))) != 0;
+		if (accessed) {
+			if (range_start < 0) range_start = (int)i;
+		} else {
+			if (range_start >= 0) {
+				unsigned len = i - (unsigned)range_start;
+				fprintf(f, "    {%u, %u},\n", (unsigned)range_start, len);
+				total_pages += len;
+				range_count++;
+				range_start = -1;
+			}
+		}
+	}
+	if (range_start >= 0) {
+		unsigned len = 65536 - (unsigned)range_start;
+		fprintf(f, "    {%u, %u},\n", (unsigned)range_start, len);
+		total_pages += len;
+		range_count++;
+	}
+	fprintf(f, "// total_ranges=%u total_pages=%u total_bytes=%u\n", range_count, total_pages, total_pages * 2112);
+	fclose(f);
+}
+#endif
+
+void ps3_flash_io_dump()
+{
+#ifdef __PS3__
+	mmpork_flash_dump_ranges();
+#endif
+	FILE *f=fopen("/dev_hdd0/tmp/fbneo_flash_io.csv","w");
+	if (!f) return;
+	fprintf(f,"frame,page,seek_us,read_us\n");
+	for (unsigned i=0;i<ps3_flash_io_count;++i) {
+		const ps3_flash_io_row &r=ps3_flash_io_rows[i];
+		fprintf(f,"%u,%u,%llu,%llu\n",r.frame,r.page,r.seek_us,r.read_us);
+	}
+	fprintf(f,"dropped,%u,0,0\n",ps3_flash_io_dropped);
+	fclose(f);
+}
+#endif
+/* Nested within SH-3 phase 0: time only real backing-file reads, not hits. */
+struct ps3_flash_io_scope {
+#if defined(PS3_FLASH_IO_PROFILE) && PS3_FLASH_IO_PROFILE
+	unsigned page;
+	unsigned long long start, positioned;
+#endif
+	ps3_flash_io_scope(unsigned row) {
+		ps3_bench_phase_begin(5);
+#if defined(PS3_FLASH_IO_PROFILE) && PS3_FLASH_IO_PROFILE
+		page=row; start=positioned=ps3_bench_diagnostic_now_us();
+#endif
+	}
+	void seek_done() {
+#if defined(PS3_FLASH_IO_PROFILE) && PS3_FLASH_IO_PROFILE
+		positioned=ps3_bench_diagnostic_now_us();
+#endif
+	}
+	~ps3_flash_io_scope() {
+#if defined(PS3_FLASH_IO_PROFILE) && PS3_FLASH_IO_PROFILE
+		const unsigned long long end=ps3_bench_diagnostic_now_us();
+		if (g_ps3_bench.active && g_ps3_bench.current_frame >= 2) {
+			if (ps3_flash_io_count < sizeof(ps3_flash_io_rows) / sizeof(ps3_flash_io_rows[0])) {
+				ps3_flash_io_row &r=ps3_flash_io_rows[ps3_flash_io_count++];
+				r.frame=g_ps3_bench.current_frame;r.page=page;
+				r.seek_us=positioned-start;r.read_us=end-positioned;
+			} else ++ps3_flash_io_dropped;
+		}
+#endif
+		ps3_bench_phase_end(5);
+	}
+};
+#endif
 #endif
 
 
@@ -17,10 +150,27 @@ static UINT8* m_region;
 static UINT16 m_flash_page_size;
 #ifdef __PS3__
 static FILE *m_region_file;
+#if defined(CV1K_FLASH_NATIVE_READ) && CV1K_FLASH_NATIVE_READ
+static int m_region_native_fd = -1;
+#if defined(CV1K_FLASH_ASYNC_AHEAD) && CV1K_FLASH_ASYNC_AHEAD
+#include "cv1k_flash_ahead.h"
+#endif
+#if defined(CV1K_FLASH_RSX_CACHE) && CV1K_FLASH_RSX_CACHE
+#include "cv1k_flash_rsx_cache.h"
+#endif
+#if defined(CV1K_FLASH_NATIVE_VERIFY) && CV1K_FLASH_NATIVE_VERIFY
+#include "cv1k_flash_native_verify.h"
+#endif
+#endif
 
 #define CV1K_CACHE_WAYS 2
-#define CV1K_CACHE_SETS 512
-#define CV1K_CACHE_TOTAL (CV1K_CACHE_SETS * CV1K_CACHE_WAYS) // 1024 pages = ~2.1 MiB
+#ifndef CV1K_CACHE_SETS
+#define CV1K_CACHE_SETS 256
+#endif
+#if CV1K_CACHE_SETS < 1 || (CV1K_CACHE_SETS & (CV1K_CACHE_SETS - 1))
+#error CV1K_CACHE_SETS must be a power of two
+#endif
+#define CV1K_CACHE_TOTAL (CV1K_CACHE_SETS * CV1K_CACHE_WAYS)
 
 static UINT8 *cv1k_cache_data = NULL;
 static UINT32 cv1k_cache_tags[CV1K_CACHE_TOTAL];
@@ -45,16 +195,226 @@ static void cv1k_cache_free()
 	}
 }
 
+#if defined(CV1K_FLASH_NATIVE_READ) && CV1K_FLASH_NATIVE_READ
+// ddpdfk cold boot: starts of measured slow NAND bursts before stage 1.
+// Load their initial windows from the open file before starting the worker.
+struct DdpfkFlashEntryRange {
+    unsigned first, pages;
+};
+static const DdpfkFlashEntryRange ddpdfk_flash_entry_ranges[] = {
+    {889, 128}, {2192, 128}, {3806, 560}, {7177, 485}, {8140, 128},
+    {9142, 64}, {9763, 64},
+    {12804, 64}, {18452, 64}, {18763, 64}, {22921, 64}, {26211, 64},
+    {33597, 128}, {33970, 128}, {35460, 64},
+    {39308, 128}, {39494, 256}, {41480, 144}, {42163, 128},
+    {42598, 64}, {43405, 64}, {44274, 64},
+    {47005, 64}, {53025, 64}
+};
+#ifdef MMPORK_FLASH_PREWARM
+static const DdpfkFlashEntryRange mmpork_flash_entry_ranges[] = {
+#ifdef MMPORK_FLASH_PREWARM_ROLE1
+    {722, 29},
+#endif
+    {1198, 32}, {1283, 32},
+#ifdef MMPORK_FLASH_PREWARM_BURSTS
+    {1616, 280}, {2574, 317},
+#else
+    {2574, 32},
+#endif
+#ifdef MMPORK_FLASH_PREWARM_ROLE1
+    {4158, 11}, {4856, 47},
+#endif
+    {5900, 16},
+#ifdef MMPORK_FLASH_PREWARM_ROLE3
+    {5997, 17}, {6062, 25},
+#endif
+    {6087, 16},
+#ifdef MMPORK_FLASH_PREWARM_ROLE1
+    {6301, 129},
+#endif
+    {6430, 8},
+#ifdef MMPORK_FLASH_PREWARM_ROLE1
+    {6576, 17},
+#else
+    {6577, 16},
+#endif
+    {6873, 2}, {7880, 16}, {8133, 16},
+#ifdef MMPORK_FLASH_PREWARM_ROLE3
+    {8163, 75}, {9030, 134},
+#endif
+    {9427, 8},
+#ifdef MMPORK_FLASH_PREWARM_ROLE3
+    {10014, 178},
+#endif
+#ifdef MMPORK_FLASH_PREWARM_ROLE1
+    {12686, 284},
+#endif
+#ifdef MMPORK_FLASH_PREWARM_ROLE3
+    {13024, 84},
+#endif
+#ifdef MMPORK_FLASH_PREWARM_BURSTS
+    {17585, 59}, {17795, 16}, {17813, 61},
+#else
+    {17795, 16}, {17813, 8},
+#endif
+#ifdef MMPORK_FLASH_PREWARM_ROLE1
+    {19470, 24}, {20362, 32}, {20955, 5}, {20965, 4}, {21098, 24},
+#endif
+    {22921, 2}, {22954, 2}, {22988, 2}, {23021, 2}, {23088, 2},
+    {23144, 2}, {23224, 16}, {23373, 2},
+    {23771, 2}, {23813, 2}, {23872, 16}, {23919, 6},
+#ifdef MMPORK_FLASH_PREWARM_ROLE1
+    {24004, 6},
+#endif
+#ifdef MMPORK_FLASH_PREWARM_BURSTS
+#ifdef MMPORK_FLASH_PREWARM_ROLE1
+    {29815, 200}, {30293, 74},
+#ifdef MMPORK_FLASH_PREWARM_ROLE3
+    {30367, 37}, {30564, 70},
+#endif
+    {31859, 59}
+#else
+    {29815, 16}, {29923, 92}, {31859, 59}
+#endif
+#else
+    {29815, 16}, {31859, 8}
+#endif
+};
+#endif
+#ifdef IBARA_FLASH_PREWARM
+static const DdpfkFlashEntryRange ibara_flash_entry_ranges[] = {
+    {0, 64}, {128, 63}, {252, 471}, {748, 126}
+};
+#endif
+static const DdpfkFlashEntryRange *flash_entry_ranges;
+static unsigned flash_entry_count;
+static UINT8 *ddpdfk_flash_entry_cache;
+static unsigned ddpdfk_flash_entry_hits;
+
+static void ddpdfk_flash_entry_free()
+{
+    if (ddpdfk_flash_entry_cache)
+        BurnFree(ddpdfk_flash_entry_cache);
+    ddpdfk_flash_entry_cache = NULL;
+}
+
+static void ddpdfk_flash_entry_init()
+{
+    const char *name = BurnDrvGetTextA(DRV_NAME);
+    if (!name || m_region_native_fd < 0 || m_length != 0x8400000 ||
+            m_flash_page_size != 2112)
+        return;
+
+    if (strcmp(name, "ddpdfk") == 0) {
+        flash_entry_ranges = ddpdfk_flash_entry_ranges;
+        flash_entry_count = sizeof(ddpdfk_flash_entry_ranges) / sizeof(ddpdfk_flash_entry_ranges[0]);
+#ifdef MMPORK_FLASH_PREWARM
+    } else if (strcmp(name, "mmpork") == 0) {
+        flash_entry_ranges = mmpork_flash_entry_ranges;
+        flash_entry_count = sizeof(mmpork_flash_entry_ranges) / sizeof(mmpork_flash_entry_ranges[0]);
+#endif
+#ifdef IBARA_FLASH_PREWARM
+    } else if (strcmp(name, "ibara") == 0 || strcmp(name, "ibarao") == 0) {
+        flash_entry_ranges = ibara_flash_entry_ranges;
+        flash_entry_count = sizeof(ibara_flash_entry_ranges) / sizeof(ibara_flash_entry_ranges[0]);
+#endif
+    } else {
+        return;
+    }
+
+    unsigned pages = 0;
+    for (unsigned i = 0; i < flash_entry_count; ++i)
+        pages += flash_entry_ranges[i].pages;
+    ddpdfk_flash_entry_cache = (UINT8 *)BurnMalloc(pages * m_flash_page_size);
+    if (!ddpdfk_flash_entry_cache)
+        return;
+
+    ddpdfk_flash_entry_hits = 0;
+    unsigned offset = 0;
+    for (unsigned i = 0; i < flash_entry_count; ++i) {
+        const DdpfkFlashEntryRange &range = flash_entry_ranges[i];
+        const unsigned bytes = range.pages * m_flash_page_size;
+        uint64_t got = 0;
+        if (cellFsReadWithOffset(m_region_native_fd, (uint64_t)range.first * m_flash_page_size,
+                ddpdfk_flash_entry_cache + offset, bytes, &got) != CELL_FS_SUCCEEDED ||
+                got != bytes) {
+            ddpdfk_flash_entry_free();
+            return;
+        }
+        offset += bytes;
+    }
+    ps3_mem_diag_print("[SERFLASH ENTRY] cached pages=%u bytes=%u\n", pages, offset);
+}
+
+static bool ddpdfk_flash_entry_read(UINT32 row, UINT8 *dst, INT32 len)
+{
+    if (!ddpdfk_flash_entry_cache || len <= 0 || (unsigned)len > m_flash_page_size)
+        return false;
+    unsigned position = 0;
+    for (unsigned i = 0; i < flash_entry_count; ++i) {
+        const DdpfkFlashEntryRange &range = flash_entry_ranges[i];
+        const unsigned offset = row - range.first;
+        if (offset < range.pages) {
+            memcpy(dst, ddpdfk_flash_entry_cache + (position + offset) * m_flash_page_size, len);
+            ++ddpdfk_flash_entry_hits;
+#if defined(CV1K_FLASH_ASYNC_AHEAD) && CV1K_FLASH_ASYNC_AHEAD
+            if (offset == 0 || offset + 32 >= range.pages) {
+                cv1k_flash_ahead.poll(false);
+                if (cv1k_flash_ahead.policy.pending < 0)
+                    cv1k_flash_ahead.on_demand_miss_serviced(range.first + range.pages - 1);
+            }
+#endif
+            return true;
+        }
+        position += range.pages;
+    }
+    return false;
+}
+#endif
+
+#if defined(CV1K_FLASH_ASYNC_AHEAD) && CV1K_FLASH_ASYNC_AHEAD
+static inline void ddpdfk_flash_check_hint(UINT32 page)
+{
+    switch (page) {
+        case 47129: cv1k_flash_ahead.hint(48432); break;
+        case 48556: cv1k_flash_ahead.hint(50046); break;
+        case 50170: cv1k_flash_ahead.hint(51908); break;
+        case 7827:  cv1k_flash_ahead.hint(7980);  break;
+        default: break;
+    }
+}
+#endif
+
 static INT32 flash_page_read(UINT32 row, UINT8 *dst, INT32 len)
 {
+#ifdef __PS3__
+	mmpork_flash_track_access(row);
+#endif
+#if defined(CV1K_FLASH_ASYNC_AHEAD) && CV1K_FLASH_ASYNC_AHEAD
+	ddpdfk_flash_check_hint(row);
+#endif
+#if defined(CV1K_FLASH_NATIVE_READ) && CV1K_FLASH_NATIVE_READ
+    if (ddpdfk_flash_entry_read(row, dst, len)) return 0;
+#endif
+#if defined(CV1K_FLASH_RSX_CACHE) && CV1K_FLASH_RSX_CACHE
+	flash_rsx_prepare(m_region_native_fd,(unsigned)m_length);
+#endif
 	if (m_region_file) {
+#if defined(PS3_FLASH_TRACE) && PS3_FLASH_TRACE
+		const unsigned ti = (row & (CV1K_CACHE_SETS - 1)) * 2;
+		ps3_flash_trace_note(row, cv1k_cache_data &&
+			(cv1k_cache_tags[ti] == row || cv1k_cache_tags[ti+1] == row));
+#endif
 		if (cv1k_cache_data) {
+#if !PS3_QUIET_FRAME_LOGS
+			// The diagnostic flushes to disk, including on the first cache access.
 			static UINT32 s_flash_reads = 0;
 			static UINT32 s_flash_misses = 0;
 			s_flash_reads++;
-			if (s_flash_reads <= 10 || (s_flash_reads % 500) == 0) {
+			if (s_flash_reads <= 10 || s_flash_reads % 500 == 0) {
 				ps3_mem_diag_print("[SERFLASH] reads=%u misses=%u last_row=%u\n", s_flash_reads, s_flash_misses, row);
 			}
+#endif
 			UINT32 set = row & (CV1K_CACHE_SETS - 1);
 			UINT32 idx0 = (set << 1);
 			UINT32 idx1 = idx0 + 1;
@@ -70,16 +430,50 @@ static INT32 flash_page_read(UINT32 row, UINT8 *dst, INT32 len)
 				return 0;
 			}
 
+#if !PS3_QUIET_FRAME_LOGS
 			s_flash_misses++;
+#endif
 			UINT32 victim_idx = cv1k_cache_lru[set] ? idx1 : idx0;
+#if defined(PS3_BENCH_FRAME_CENSUS) && PS3_BENCH_FRAME_CENSUS
+			ps3_flash_io_scope io(row);
+#endif
+#if defined(CV1K_FLASH_NATIVE_READ) && CV1K_FLASH_NATIVE_READ
+#if defined(CV1K_FLASH_ASYNC_AHEAD) && CV1K_FLASH_ASYNC_AHEAD
+			if (cv1k_flash_ahead.read(row,cv1k_cache_data+victim_idx*m_flash_page_size,m_flash_page_size)) {
+			} else
+#endif
+#if defined(CV1K_FLASH_RSX_CACHE) && CV1K_FLASH_RSX_CACHE
+			if (flash_rsx_read((uint64_t)row*m_flash_page_size,cv1k_cache_data+victim_idx*m_flash_page_size,m_flash_page_size)) {
+			} else
+#endif
+			if (m_region_native_fd >= 0) {
+				uint64_t got=0;
+				if (cellFsReadWithOffset(m_region_native_fd,
+					(uint64_t)row*m_flash_page_size,
+					cv1k_cache_data+victim_idx*m_flash_page_size,
+					m_flash_page_size,&got) != CELL_FS_SUCCEEDED || got != m_flash_page_size) {
+					ps3_mem_diag_print("[SERFLASH ERROR] positioned read failed row=%u\n",row);
+					return 1;
+				}
+#if defined(CV1K_FLASH_ASYNC_AHEAD) && CV1K_FLASH_ASYNC_AHEAD
+				cv1k_flash_ahead.on_demand_miss_serviced(row);
+#endif
+			} else {
+#endif
 			if (fseek(m_region_file, (long)(row * m_flash_page_size), SEEK_SET)) {
 				ps3_mem_diag_print("[SERFLASH ERROR] fseek failed row=%u\n", row);
 				return 1;
 			}
+#if defined(PS3_BENCH_FRAME_CENSUS) && PS3_BENCH_FRAME_CENSUS
+			io.seek_done();
+#endif
 			if (fread(cv1k_cache_data + (victim_idx * m_flash_page_size), 1, m_flash_page_size, m_region_file) != m_flash_page_size) {
 				ps3_mem_diag_print("[SERFLASH ERROR] fread failed row=%u\n", row);
 				return 1;
 			}
+#if defined(CV1K_FLASH_NATIVE_READ) && CV1K_FLASH_NATIVE_READ
+			}
+#endif
 
 			cv1k_cache_tags[victim_idx] = row;
 			cv1k_cache_lru[set] = (victim_idx == idx0) ? 1 : 0;
@@ -87,16 +481,63 @@ static INT32 flash_page_read(UINT32 row, UINT8 *dst, INT32 len)
 			return 0;
 		}
 
+#if defined(PS3_BENCH_FRAME_CENSUS) && PS3_BENCH_FRAME_CENSUS
+		ps3_flash_io_scope io(row);
+#endif
+#if defined(CV1K_FLASH_NATIVE_READ) && CV1K_FLASH_NATIVE_READ
+#if defined(CV1K_FLASH_ASYNC_AHEAD) && CV1K_FLASH_ASYNC_AHEAD
+		if (cv1k_flash_ahead.read(row,dst,len)) return 0;
+#endif
+#if defined(CV1K_FLASH_RSX_CACHE) && CV1K_FLASH_RSX_CACHE
+		if (flash_rsx_read((uint64_t)row*m_flash_page_size,dst,len)) return 0;
+#endif
+		if (m_region_native_fd >= 0) {
+			uint64_t got=0;
+			int rc = (cellFsReadWithOffset(m_region_native_fd,
+				(uint64_t)row*m_flash_page_size,dst,len,&got) == CELL_FS_SUCCEEDED
+				&& got == (uint64_t)len) ? 0 : 1;
+#if defined(CV1K_FLASH_ASYNC_AHEAD) && CV1K_FLASH_ASYNC_AHEAD
+			if (rc == 0) cv1k_flash_ahead.on_demand_miss_serviced(row);
+#endif
+			return rc;
+		}
+#endif
 		if (fseek(m_region_file, (long)(row * m_flash_page_size), SEEK_SET)) return 1;
+#if defined(PS3_BENCH_FRAME_CENSUS) && PS3_BENCH_FRAME_CENSUS
+		io.seek_done();
+#endif
 		return fread(dst, 1, len, m_region_file) == (size_t)len ? 0 : 1;
 	}
 	memcpy(dst, m_region + row * m_flash_page_size, len);
 	return 0;
 }
 
+#ifdef __PS3__
+void serflash_rsx_warmup()
+{
+#if defined(CV1K_FLASH_RSX_CACHE) && CV1K_FLASH_RSX_CACHE
+	flash_rsx_prepare(m_region_native_fd,(unsigned)m_length);
+#endif
+}
+#endif
+
 static void flash_page_write(UINT32 row, const UINT8 *src, INT32 len)
 {
+#if defined(CV1K_FLASH_NATIVE_READ) && CV1K_FLASH_NATIVE_READ
+    ddpdfk_flash_entry_free();
+#endif
+#if defined(CV1K_FLASH_NATIVE_READ) && CV1K_FLASH_NATIVE_READ && defined(CV1K_FLASH_ASYNC_AHEAD) && CV1K_FLASH_ASYNC_AHEAD
+	/* Join before any write: never expose prefetched pre-write bytes. Disable
+	 * speculation for the rest of this session; ordinary cache/write rules stay. */
+	cv1k_flash_ahead.stop();
+#endif
+#if defined(CV1K_FLASH_RSX_CACHE) && CV1K_FLASH_RSX_CACHE
+	flash_rsx_mark_dirty(row); /* Invalidate only the written page; keep read-only ROM mirror alive. */
+#endif
 	if (m_region_file) {
+#if defined(PS3_FLASH_TRACE) && PS3_FLASH_TRACE
+		ps3_flash_trace_note(row, 2);
+#endif
 		if (cv1k_cache_data) {
 			UINT32 set = row & (CV1K_CACHE_SETS - 1);
 			UINT32 idx0 = (set << 1);
@@ -198,6 +639,26 @@ void serflash_init(UINT8 *rom, INT32 length)
 #ifdef __PS3__
 INT32 serflash_init_file(const char *path, INT32 length)
 {
+#if defined(CV1K_FLASH_NATIVE_READ) && CV1K_FLASH_NATIVE_READ
+    ddpdfk_flash_entry_free();
+#endif
+#if defined(CV1K_FLASH_NATIVE_READ) && CV1K_FLASH_NATIVE_READ && defined(CV1K_FLASH_ASYNC_AHEAD) && CV1K_FLASH_ASYNC_AHEAD
+	cv1k_flash_ahead.stop();
+#endif
+#if defined(CV1K_FLASH_RSX_CACHE) && CV1K_FLASH_RSX_CACHE
+	flash_rsx_release();flash_rsx_attempted=false;flash_rsx_reads=0;
+#endif
+#if defined(CV1K_FLASH_NATIVE_READ) && CV1K_FLASH_NATIVE_READ && defined(CV1K_FLASH_NATIVE_VERIFY) && CV1K_FLASH_NATIVE_VERIFY
+	const bool native_verified=cv1k_flash_native_verify();
+	ps3_mem_diag_print("[SERFLASH VERIFY] VFS/CellFS coherence, cursor, short-read, cleanup: %s\n",native_verified?"PASS":"FAIL");
+	if(!native_verified)return 1;
+#endif
+#if defined(PS3_BENCH_FRAME_CENSUS) && PS3_BENCH_FRAME_CENSUS && defined(PS3_FLASH_IO_PROFILE) && PS3_FLASH_IO_PROFILE
+	ps3_flash_io_count=ps3_flash_io_dropped=0;
+#endif
+#if defined(PS3_FLASH_TRACE) && PS3_FLASH_TRACE
+	ps3_flash_trace_count = ps3_flash_trace_dropped = 0;
+#endif
 	const char mode[] = {'r','+','b',0};
 	m_region_file = fopen(path, mode);
 #if 0
@@ -205,18 +666,52 @@ INT32 serflash_init_file(const char *path, INT32 length)
 	if (!m_region_file) return 1;
 #endif
 	if (!m_region_file) return 1;
+#if defined(CV1K_FLASH_NATIVE_READ) && CV1K_FLASH_NATIVE_READ
+	/* Only the already-extracted local flash image bypasses RetroArch VFS.
+	 * VFS remains the owner of writes; flash_page_write flushes before any
+	 * later native read. A separate positioned-read fd has no buffered data
+	 * or shared seek position. If opening fails, retain the original path. */
+	m_region_native_fd=-1;
+	const int native_rc=cellFsOpen(path,CELL_FS_O_RDONLY,&m_region_native_fd,NULL,0);
+	if (native_rc != CELL_FS_SUCCEEDED) m_region_native_fd=-1;
+	ps3_mem_diag_print("[SERFLASH] native positioned reader fd=%d rc=%d\n",m_region_native_fd,native_rc);
+#endif
 	serflash_init(NULL, length);
 	cv1k_cache_init();
+#if defined(CV1K_FLASH_NATIVE_READ) && CV1K_FLASH_NATIVE_READ
+    ddpdfk_flash_entry_init();
+#endif
+#if defined(CV1K_FLASH_NATIVE_READ) && CV1K_FLASH_NATIVE_READ && defined(CV1K_FLASH_ASYNC_AHEAD) && CV1K_FLASH_ASYNC_AHEAD
+	if(m_region_native_fd>=0)cv1k_flash_ahead.start(path,(unsigned)length,m_flash_page_size);
+#endif
 	return 0;
 }
 #endif
 
 void serflash_exit()
 {
+#ifdef __PS3__
+	mmpork_flash_dump_ranges();
+#endif
+#if defined(__PS3__) && defined(CV1K_FLASH_NATIVE_READ) && CV1K_FLASH_NATIVE_READ && defined(CV1K_FLASH_ASYNC_AHEAD) && CV1K_FLASH_ASYNC_AHEAD
+	cv1k_flash_ahead.stop();
+#endif
 	BurnFree(m_flashwritemap);
 	BurnFree(m_flash_page_data);
 #ifdef __PS3__
 	cv1k_cache_free();
+#if defined(CV1K_FLASH_NATIVE_READ) && CV1K_FLASH_NATIVE_READ
+    if (ddpdfk_flash_entry_cache)
+        ps3_mem_diag_print("[SERFLASH ENTRY] cache_hits=%u\n", ddpdfk_flash_entry_hits);
+    ddpdfk_flash_entry_free();
+#endif
+#if defined(CV1K_FLASH_NATIVE_READ) && CV1K_FLASH_NATIVE_READ
+#if defined(CV1K_FLASH_RSX_CACHE) && CV1K_FLASH_RSX_CACHE
+	flash_rsx_release();
+#endif
+	if (m_region_native_fd >= 0) cellFsClose(m_region_native_fd);
+	m_region_native_fd=-1;
+#endif
 	if (m_region_file) fclose(m_region_file);
 	m_region_file = NULL;
 #endif

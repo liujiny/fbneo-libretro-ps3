@@ -13,6 +13,15 @@
 
 static void sh3_internal_high_w(UINT32 offset, UINT32 data, UINT32 mem_mask)
 {
+#if defined(__PS3__) && defined(CV1K_GAME_MMPORK) && defined(SH3_STATIC_REC) && !PS3_QUIET_FRAME_LOGS
+    if (offset >= SH3_TOCR_TSTR_ADDR && offset <= SH3_TCR1_ADDR) {
+        static unsigned timer_write_samples;
+        if (timer_write_samples++ < 32) {
+            sh3_drc_log("mmpork_timer_write pc=%08x addr=%08x data=%08x mask=%08x",
+                m_pc, SH3_UPPER_REGBASE + offset * 4, data, mem_mask);
+        }
+    }
+#endif
 	COMBINE_DATA(&m_sh3internal_upper[offset]);
 
 	switch (offset)

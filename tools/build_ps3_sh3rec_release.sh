@@ -16,7 +16,7 @@ mkdir -p "$OUT"
 export OUT
 
 export DEF="-D__PS3__ -D__LIBRETRO__ -DWORDS_BIGENDIAN -DSH3_STATIC_REC=1 -DSH3_PPC_DRC_TEST=1 \
--DSH3_PPC_CACHE_BYTES=(16*1024*1024) -DSALVIA_CV1K_STAMP_PROBE=1 \
+-DSH3_PPC_CACHE_BYTES=(1*1024*1024) -DSALVIA_CV1K_STAMP_PROBE=1 \
 -DFRONTEND_SUPPORTS_RGB565=1 -DFBNEO_DEFAULT_AUDIO_RATE=44100 \
 -DPS3_MEMORY_DIAGNOSTIC=1 -DPS3_MEMORY_POOL_SIZE_MB=8 -DPS3_NATIVE_MEMORY=1 \
 -DPS3_PGM_MASK_FILE_CACHE=1 -DPS3_PGM_COLOR_FILE_CACHE=1"
@@ -33,21 +33,16 @@ echo "=== Compiling modified FBNeo translation units in parallel ==="
   src/burner/libretro/ps3_wrap_main.c:ps3_wrap_main.o \
   standalone/runtime/cv1k_runtime.c:cv1k_runtime.o \
   standalone/runtime/sh3_interpret.c:sh3_interpret.o \
-  standalone/gen/sh3_dispatch_table.c:sh3_dispatch_table.o
+  standalone/gen_hot/sh3_dispatch_table.c:sh3_dispatch_table.o \
+  standalone/gen_hot/sh3_code_0.c:sh3_code_0.o
 
 echo "=== Copying base archive fbneo_libretro_cellsdk475.a ==="
 cp build-cellsdk-release/a.a "$OUT/a.a"
 
-echo "=== Copying precompiled static recompiler objects ==="
-cp build-sh3rec/sh3_code_*.o "$OUT/"
-
 echo "=== Updating archive a.a ==="
 docker run --rm -v "$SDK:/usr/local/cell:ro" -v "$ROOT/$OUT:/b" -w /b "$IMAGE" \
   sh -c "$PPU/ppu-lv2-ar.exe r a.a epic12.o sh4.o d_cv1k.o ymz770.o ps3_benchmark.o libretro.o ps3_memory_pool.o \
-  ps3_wrap_main.o cv1k_runtime.o sh3_interpret.o sh3_dispatch_table.o \
-  sh3_code_0.o sh3_code_1.o sh3_code_2.o sh3_code_3.o sh3_code_4.o sh3_code_5.o \
-  sh3_code_6.o sh3_code_7.o sh3_code_8.o sh3_code_9.o sh3_code_10.o sh3_code_11.o \
-  sh3_code_12.o sh3_code_13.o sh3_code_14.o sh3_code_15.o"
+  ps3_wrap_main.o cv1k_runtime.o sh3_interpret.o sh3_dispatch_table.o sh3_code_0.o"
 
 echo "=== Linking rel.elf ==="
 docker run --rm -v "$SDK:/usr/local/cell:ro" -v "$ROOT:/work" \

@@ -45,6 +45,19 @@ static inline unsigned long long sh3_tb_now(void)
 #define SALVIA_CV1K_PROBE 0
 #endif
 
+static inline bool sh3_drc_check_read_map(UINT32 phys, const UINT8 *page)
+{
+	const UINT8 *r = MemMapR[phys >> SH3_SHIFT];
+	if (r == page) return true;
+	if (sh3_ppc_state.read_mirror &&
+	    (uintptr_t)r == (uintptr_t)sh3_ppc_state.mirror_handler &&
+	    (phys & ~(unsigned)SH3_PAGEM) == sh3_ppc_state.mirror_page &&
+	    sh3_ppc_state.read_mirror == page) {
+		return true;
+	}
+	return false;
+}
+
 #if SALVIA_CV1K_STAMP_PROBE
 // Write-stamp helpers (docs/optimization/2026-10-09-cv1k-write-stamps.md).
 // A clean stamp pair is only meaningful while the registered window is the one
@@ -162,7 +175,11 @@ template<bool Chained, bool Count> static SH3_DISPATCH_INLINE bool sh3_drc_dispa
  // One chain starts here: nothing in it may be assumed valid yet.
  sh3_chain_dirty=0;
 #endif
- if(m_sh4_icount<=0 || failed || (!blocks && !allocate())) {
+ if(m_sh4_icount<=0) {
+  if(Count) { ++sh3_drc_work.exit_budget; sh3_drc_work.fallback.last_origin=SH3_FB_BUDGET; }
+  return false;
+ }
+ if(failed || (!blocks && !allocate())) {
   if(Count) { ++sh3_drc_work.exit_gate; sh3_drc_work.fallback.last_origin=SH3_FB_GATE; }
   return false;
  }
@@ -188,9 +205,6 @@ template<bool Chained, bool Count> static SH3_DISPATCH_INLINE bool sh3_drc_dispa
  bool lp_prev_valid=false;
 #endif
  do {
-#if defined(__PS3__)
-  const unsigned long long __tb_entry = sh3_tb_now();
-#endif
 #if SALVIA_CV1K_PROBE
   // Three spans per sampled entry: the pre-entry work (fetch, lookup,
   // validation, any recompile), the generated block call, and the post-entry
@@ -224,7 +238,7 @@ template<bool Chained, bool Count> static SH3_DISPATCH_INLINE bool sh3_drc_dispa
   if(shadow) {
    const Shadow &cand=shadow[index];
    if(cand.pc==pc && cand.source==source && sector_epoch[cand.sector]==cand.epoch &&
-      (!cand.check_read_map || MemMapR[phys>>SH3_SHIFT]==page) &&
+      (!cand.check_read_map || sh3_drc_check_read_map(phys, page)) &&
       sh3_drc_source_equal(cand.original,source,cand.words)) copy=&cand;
   }
   if(copy) {
@@ -318,7 +332,7 @@ template<bool Chained, bool Count> static SH3_DISPATCH_INLINE bool sh3_drc_dispa
    // Classify before compile() overwrites the record it is derived from.
    const bool tag_hit=(b.source==source && b.pc==pc);
    const bool same=tag_hit && sh3_drc_source_equal(b.original,source,b.words);
-   const bool map_ok=(!b.check_read_map || MemMapR[phys>>SH3_SHIFT]==page);
+   const bool map_ok=(!b.check_read_map || sh3_drc_check_read_map(phys, page));
    if(tag_hit) {
     ++sh3_drc_work.validation_spans;
     sh3_drc_work.validation_words+=b.words;
@@ -381,15 +395,15 @@ template<bool Chained, bool Count> static SH3_DISPATCH_INLINE bool sh3_drc_dispa
    const bool stamps_clean=tag_hit && sh3_stamp_clean(source,b.words);
    const bool same=tag_hit && (stamps_clean || sh3_drc_source_equal(b.original,source,b.words));
    if(same) sh3_stamp_clear(source,b.words);
-   rebuild=!same || (b.check_read_map && MemMapR[phys>>SH3_SHIFT]!=page);
+   rebuild=!same || (b.check_read_map && !sh3_drc_check_read_map(phys, page));
 #else
-   rebuild=(b.source!=source || b.pc!=pc || (b.check_read_map && MemMapR[phys>>SH3_SHIFT]!=page) ||
+   rebuild=(b.source!=source || b.pc!=pc || (b.check_read_map && !sh3_drc_check_read_map(phys, page)) ||
      !sh3_drc_source_equal(b.original,source,b.words));
 #if defined(__PS3__)
    /* Why does this entry have to be rebuilt? A block cache that never hits is
     * indistinguishable from a slow emulator, so classify the miss. */
    if (b.source != source || b.pc != pc) ++sh3_dbg_rb_tag;
-   else if (b.check_read_map && MemMapR[phys>>SH3_SHIFT] != page) ++sh3_dbg_rb_map;
+   else if (b.check_read_map && !sh3_drc_check_read_map(phys, page)) ++sh3_dbg_rb_map;
    else if (!sh3_drc_source_equal(b.original, source, b.words)) ++sh3_dbg_rb_src;
    else ++sh3_dbg_rb_ok;
 #endif
@@ -421,12 +435,6 @@ template<bool Chained, bool Count> static SH3_DISPATCH_INLINE bool sh3_drc_dispa
   }
   if(!entry) {
    if(Count) { ++sh3_drc_work.exit_no_entry; sh3_drc_work.fallback.last_origin=SH3_FB_NO_ENTRY; }
-   return false;
-  }
-  if(m_sh4_icount<cycles) {
-   ++sh3_dbg_fallbacks;
-   ++sh3_dbg_ex_budget;
-   if(Count) { ++sh3_drc_work.exit_budget; sh3_drc_work.fallback.last_origin=SH3_FB_BUDGET; }
    return false;
   }
   // A partial/guarded block requests one interpreter step at its updated PC,
@@ -474,18 +482,7 @@ template<bool Chained, bool Count> static SH3_DISPATCH_INLINE bool sh3_drc_dispa
   if(shadow) sh3_shadow_touch(shadow[index].next_pc);
 #endif
 #if defined(__PS3__)
-  ++sh3_dbg_native_calls;
-  ++sh3_dbg_dispatches;
-  {
-   const unsigned long long __tb1 = sh3_tb_now();
-   sh3_dbg_disp_ticks += __tb1 - __tb_entry;
-  }
-  int completed;
-  {
-   const unsigned long long __tb2 = sh3_tb_now();
-   completed = sh3_ppc_call(entry,&sh3_ppc_state);
-   sh3_dbg_blk_ticks += sh3_tb_now() - __tb2;
-  }
+  int completed = sh3_ppc_call(entry, &sh3_ppc_state);
 #else
   const int completed=entry(&sh3_ppc_state);
 #endif
@@ -508,16 +505,7 @@ template<bool Chained, bool Count> static SH3_DISPATCH_INLINE bool sh3_drc_dispa
   // A compiler-tagged idle/device MOV.L needs one real handler access, but
   // no opcode refetch or trip through the outer interpreter decoder.
   bool serviced=false;
-#if defined(__PS3__)
-  if((completed&3)==2) {
-   const unsigned long long __s0 = sh3_tb_now();
-   serviced=sh3_drc_service_movll<Count>((unsigned)completed>>2);
-   sh3_dbg_svc_ticks += sh3_tb_now() - __s0;
-   ++sh3_dbg_svc_calls;
-  }
-#else
   if((completed&3)==2) serviced=sh3_drc_service_movll<Count>((unsigned)completed>>2);
-#endif
 #if SALVIA_CV1K_PROBE
   if(probeNow) {
    const unsigned long long probeT3=salvia_cv1k_tick();

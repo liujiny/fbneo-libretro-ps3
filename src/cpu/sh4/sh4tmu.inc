@@ -60,6 +60,9 @@ static void sh4_timer_recompute(int which)
 static void sh4_timer_callback(int param)
 {
 	int which = param;
+#if defined(__PS3__) && defined(CV1K_GAME_MMPORK)
+	if (which == 0) ++mmpork_tmu0_underflows;
+#endif
 	m_cpu_off = 0; //dink
 	switch (which)
 	{
