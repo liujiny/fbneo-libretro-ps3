@@ -63,9 +63,11 @@ static void epic12_fixed_blit(BLIT_PARAMS)
     const UINT32 *dr=epic12_fixed_dest[2][d_alpha];
     const UINT32 *dg=epic12_fixed_dest[1][d_alpha];
     const UINT32 *db=epic12_fixed_dest[0][d_alpha];
-#if defined(EPIC12_FIXED_VMX_HOIST) && EPIC12_FIXED_VMX_HOIST
+#if defined(EPIC12_FIXED_VMX) && EPIC12_FIXED_VMX && defined(EPIC12_FIXED_VMX_HOIST) && EPIC12_FIXED_VMX_HOIST
     Epic12VTables vtables;
-    bool vtables_ready=false;
+    if (!FlipX && (x1-x0)>=8) {
+        vtables.init<FullSource,FullDest>(s_alpha,d_alpha,tint_clr);
+    }
 #endif
     for (int y=y0; y<y1; ++y) {
 #if defined(EPIC12_FIXED_ROW_PREFETCH) && EPIC12_FIXED_ROW_PREFETCH
@@ -86,29 +88,50 @@ static void epic12_fixed_blit(BLIT_PARAMS)
         UINT16 *out=epic12_get_write_row(dst_y_start+y);
         if (!out) continue;
         out+=dst_x_start+x0;
-        const UINT16 *in=epic12_get_read_row((src_y+yf*y)&4095)+src_x+(FlipX?-x0:x0);
-        /* Sequential reads/writes are intentional: overlapping VRAM blits
-         * must observe prior writes, unlike memcpy or a whole-row snapshot. */
-        for (int x=x0; x<x1; ++x) {
+        const int srow=(src_y+yf*y)&4095;
+        const UINT16 *in=epic12_get_read_row(srow)+src_x+(FlipX?-x0:x0);
 #if defined(EPIC12_FIXED_VMX) && EPIC12_FIXED_VMX
-            if (!FlipX && !((uintptr_t)out&15) && x1-x>=8 &&
-                ((src_y+yf*y)&4095)!=((dst_y_start+y)&4095)) {
-                const int n=(x1-x)&~7;
-#if defined(EPIC12_FIXED_VMX_HOIST) && EPIC12_FIXED_VMX_HOIST
-                if(!vtables_ready) {
-                    vtables.init<FullSource,FullDest>(s_alpha,d_alpha,tint_clr);
-                    vtables_ready=true;
+        if (!FlipX && (x1-x0)>=8 && srow!=((dst_y_start+y)&4095)) {
+            int x=x0;
+            while (x<x1 && ((uintptr_t)out&15)) {
+                const UINT16 p=*in;
+                if (!Transparent || (p&0x8000)) {
+                    const UINT32 s=FullSource?epic12_fixed_unpack(p):
+                        sr[(p>>10)&31] | sg[(p>>5)&31] | sb[p&31];
+                    const UINT16 q=*out;
+                    const UINT32 d=FullDest?epic12_fixed_unpack(q):
+                        dr[(q>>10)&31] | dg[(q>>5)&31] | db[q&31];
+                    *out=epic12_fixed_add(s,d,p);
                 }
-#endif
+                ++out; ++in; ++x;
+            }
+            if (x1-x>=8) {
+                const int n=(x1-x)&~7;
                 epic12_fixed_vrow<Transparent,FullSource,FullDest>(out,in,n,s_alpha,d_alpha,tint_clr
 #if defined(EPIC12_FIXED_VMX_HOIST) && EPIC12_FIXED_VMX_HOIST
                     ,vtables
 #endif
                 );
-                out+=n; in+=n; x+=n-1;
-                continue;
+                out+=n; in+=n; x+=n;
             }
+            while (x<x1) {
+                const UINT16 p=*in;
+                if (!Transparent || (p&0x8000)) {
+                    const UINT32 s=FullSource?epic12_fixed_unpack(p):
+                        sr[(p>>10)&31] | sg[(p>>5)&31] | sb[p&31];
+                    const UINT16 q=*out;
+                    const UINT32 d=FullDest?epic12_fixed_unpack(q):
+                        dr[(q>>10)&31] | dg[(q>>5)&31] | db[q&31];
+                    *out=epic12_fixed_add(s,d,p);
+                }
+                ++out; ++in; ++x;
+            }
+            continue;
+        }
 #endif
+        /* Sequential reads/writes are intentional: overlapping VRAM blits
+         * must observe prior writes, unlike memcpy or a whole-row snapshot. */
+        for (int x=x0; x<x1; ++x) {
             const UINT16 p=*in;
             if (!Transparent || (p&0x8000)) {
                 const UINT32 s=FullSource?epic12_fixed_unpack(p):

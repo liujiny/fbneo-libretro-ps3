@@ -13,10 +13,11 @@ static inline unsigned e12_job_bytes(const struct E12SpuJob *j){
 static inline int e12_intersects(unsigned a,unsigned n,unsigned b,unsigned m){return a<b+m && b<a+n;}
 /* 0 eligible; 1 scratch capacity; 2 source RAW; 3 destination RAW/WAW. */
 static inline unsigned e12_pipeline_reason(const struct E12SpuJob *a,const struct E12SpuJob *b){
- if(e12_job_bytes(a)>E12_SPU_SCRATCH/2 || e12_job_bytes(b)>E12_SPU_SCRATCH/2)return 1;
- unsigned ad=(a->dst_offset+2*a->width+15)&~15u;
- unsigned bs=(b->src_offset+2*b->width+15)&~15u;
- unsigned bd=(b->dst_offset+2*b->width+15)&~15u;
+ const unsigned as=(a->src_offset+2*a->width+15)&~15u;
+ const unsigned ad=(a->dst_offset+2*a->width+15)&~15u;
+ const unsigned bs=(b->src_offset+2*b->width+15)&~15u;
+ const unsigned bd=(b->dst_offset+2*b->width+15)&~15u;
+ if((as+ad)*a->height>E12_SPU_SCRATCH/2 || (bs+bd)*b->height>E12_SPU_SCRATCH/2)return 1;
  unsigned sy=b->reserved[0],first=b->height;
  if(first>4096-sy)first=4096-sy;
  if(e12_intersects(a->dst_ea,ad,b->src_ea,bs) &&
