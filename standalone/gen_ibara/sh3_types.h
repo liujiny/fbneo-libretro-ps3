@@ -63,11 +63,14 @@ extern uint8_t *g_cache_ram;
 
 #define IBARA_HASH_SIZE 131072u
 #define IBARA_HASH_MASK (IBARA_HASH_SIZE - 1u)
+#define IBARA_L1_SIZE 512u
+#define IBARA_L1_MASK (IBARA_L1_SIZE - 1u)
 typedef struct {
     uint32_t pc;
     Sh3BlockFn fn;
 } Sh3HashEntry;
 extern Sh3HashEntry g_block_hash[IBARA_HASH_SIZE];
+extern Sh3HashEntry g_ibara_l1[IBARA_L1_SIZE];
 
 static inline void sh3_hash_insert(uint32_t pc, Sh3BlockFn fn) {
     uint32_t masked = pc & 0x0fffffffu;
@@ -80,9 +83,8 @@ static inline void sh3_hash_insert(uint32_t pc, Sh3BlockFn fn) {
 }
 
 static inline Sh3BlockFn sh3_find_block(uint32_t pc) {
-    static Sh3HashEntry s_l1[256];
     uint32_t masked = pc & 0x0fffffffu;
-    Sh3HashEntry *c = &s_l1[(masked >> 1) & 255u];
+    Sh3HashEntry *c = &g_ibara_l1[(masked >> 1) & IBARA_L1_MASK];
     if (__builtin_expect(c->pc == masked && c->fn != 0, 1)) return c->fn;
     uint32_t idx = (((masked >> 1) * 0x9e3779b1u) >> 15) & IBARA_HASH_MASK;
     for (;;) {
@@ -117,10 +119,10 @@ uint32_t cv1k_read_l_pc(Sh3VM *vm, uint32_t addr);
 #endif
 
 ALWAYS_INLINE uint8_t cv1k_fast_read_b(Sh3VM *vm, uint32_t addr) {
-    uint32_t norm = addr & 0x1fffffffu;
-    if (__builtin_expect((norm & 0x1f000000u) == 0x0c000000u, 1)) {
-        return g_main_ram[(norm - 0x0c000000u) & 0x007fffffu];
+    if (__builtin_expect((addr & 0x1f000000u) == 0x0c000000u, 1)) {
+        return g_main_ram[addr & 0x007fffffu];
     }
+    uint32_t norm = addr & 0x1fffffffu;
     if (norm < 0x00400000u) {
         return g_main_rom[norm];
     }
@@ -128,10 +130,10 @@ ALWAYS_INLINE uint8_t cv1k_fast_read_b(Sh3VM *vm, uint32_t addr) {
 }
 
 ALWAYS_INLINE uint16_t cv1k_fast_read_w(Sh3VM *vm, uint32_t addr) {
-    uint32_t norm = addr & 0x1fffffffu;
-    if (__builtin_expect((norm & 0x1f000000u) == 0x0c000000u, 1)) {
-        return SH3_FROM_BE16(*(const uint16_t *)(g_main_ram + ((norm - 0x0c000000u) & 0x007fffffu)));
+    if (__builtin_expect((addr & 0x1f000000u) == 0x0c000000u, 1)) {
+        return SH3_FROM_BE16(*(const uint16_t *)(g_main_ram + (addr & 0x007fffffu)));
     }
+    uint32_t norm = addr & 0x1fffffffu;
     if (norm < 0x00400000u) {
         return SH3_FROM_BE16(*(const uint16_t *)(g_main_rom + norm));
     }
@@ -139,10 +141,10 @@ ALWAYS_INLINE uint16_t cv1k_fast_read_w(Sh3VM *vm, uint32_t addr) {
 }
 
 ALWAYS_INLINE uint32_t cv1k_fast_read_l(Sh3VM *vm, uint32_t addr) {
-    uint32_t norm = addr & 0x1fffffffu;
-    if (__builtin_expect((norm & 0x1f000000u) == 0x0c000000u, 1)) {
-        return SH3_FROM_BE32(*(const uint32_t *)(g_main_ram + ((norm - 0x0c000000u) & 0x007fffffu)));
+    if (__builtin_expect((addr & 0x1f000000u) == 0x0c000000u, 1)) {
+        return SH3_FROM_BE32(*(const uint32_t *)(g_main_ram + (addr & 0x007fffffu)));
     }
+    uint32_t norm = addr & 0x1fffffffu;
     if (norm < 0x00400000u) {
         return SH3_FROM_BE32(*(const uint32_t *)(g_main_rom + norm));
     }
@@ -150,37 +152,34 @@ ALWAYS_INLINE uint32_t cv1k_fast_read_l(Sh3VM *vm, uint32_t addr) {
 }
 
 ALWAYS_INLINE void cv1k_fast_write_b(Sh3VM *vm, uint32_t addr, uint8_t v) {
-    uint32_t norm = addr & 0x1fffffffu;
-    if (__builtin_expect((norm & 0x1f000000u) == 0x0c000000u, 1)) {
-        g_main_ram[(norm - 0x0c000000u) & 0x007fffffu] = v;
+    if (__builtin_expect((addr & 0x1f000000u) == 0x0c000000u, 1)) {
+        g_main_ram[addr & 0x007fffffu] = v;
         return;
     }
     cv1k_write_b(vm, addr, v);
 }
 
 ALWAYS_INLINE void cv1k_fast_write_w(Sh3VM *vm, uint32_t addr, uint16_t v) {
-    uint32_t norm = addr & 0x1fffffffu;
-    if (__builtin_expect((norm & 0x1f000000u) == 0x0c000000u, 1)) {
-        *(uint16_t *)(g_main_ram + ((norm - 0x0c000000u) & 0x007fffffu)) = SH3_TO_BE16(v);
+    if (__builtin_expect((addr & 0x1f000000u) == 0x0c000000u, 1)) {
+        *(uint16_t *)(g_main_ram + (addr & 0x007fffffu)) = SH3_TO_BE16(v);
         return;
     }
     cv1k_write_w(vm, addr, v);
 }
 
 ALWAYS_INLINE void cv1k_fast_write_l(Sh3VM *vm, uint32_t addr, uint32_t v) {
-    uint32_t norm = addr & 0x1fffffffu;
-    if (__builtin_expect((norm & 0x1f000000u) == 0x0c000000u, 1)) {
-        *(uint32_t *)(g_main_ram + ((norm - 0x0c000000u) & 0x007fffffu)) = SH3_TO_BE32(v);
+    if (__builtin_expect((addr & 0x1f000000u) == 0x0c000000u, 1)) {
+        *(uint32_t *)(g_main_ram + (addr & 0x007fffffu)) = SH3_TO_BE32(v);
         return;
     }
     cv1k_write_l(vm, addr, v);
 }
 
 ALWAYS_INLINE uint16_t cv1k_fast_read_w_pc(Sh3VM *vm, uint32_t addr) {
-    uint32_t norm = addr & 0x1fffffffu;
-    if (__builtin_expect((norm & 0x1f000000u) == 0x0c000000u, 1)) {
-        return SH3_FROM_BE16(*(const uint16_t *)(g_main_ram + ((norm - 0x0c000000u) & 0x007fffffu)));
+    if (__builtin_expect((addr & 0x1f000000u) == 0x0c000000u, 1)) {
+        return SH3_FROM_BE16(*(const uint16_t *)(g_main_ram + (addr & 0x007fffffu)));
     }
+    uint32_t norm = addr & 0x1fffffffu;
     if (norm < 0x00400000u) {
         return SH3_FROM_BE16(*(const uint16_t *)(g_main_rom + norm));
     }
@@ -188,10 +187,10 @@ ALWAYS_INLINE uint16_t cv1k_fast_read_w_pc(Sh3VM *vm, uint32_t addr) {
 }
 
 ALWAYS_INLINE uint32_t cv1k_fast_read_l_pc(Sh3VM *vm, uint32_t addr) {
-    uint32_t norm = addr & 0x1fffffffu;
-    if (__builtin_expect((norm & 0x1f000000u) == 0x0c000000u, 1)) {
-        return SH3_FROM_BE32(*(const uint32_t *)(g_main_ram + ((norm - 0x0c000000u) & 0x007fffffu)));
+    if (__builtin_expect((addr & 0x1f000000u) == 0x0c000000u, 1)) {
+        return SH3_FROM_BE32(*(const uint32_t *)(g_main_ram + (addr & 0x007fffffu)));
     }
+    uint32_t norm = addr & 0x1fffffffu;
     if (norm < 0x00400000u) {
         return SH3_FROM_BE32(*(const uint32_t *)(g_main_rom + norm));
     }
