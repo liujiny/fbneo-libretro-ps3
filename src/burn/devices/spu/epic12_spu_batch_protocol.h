@@ -32,13 +32,18 @@ static inline int e12_spu_prepare_geometry(struct E12SpuJob *j,int sx,int sy,int
  unsigned so=(unsigned)(sl*2)-sb,doo=(unsigned)(x0*2)-db;
  unsigned ss=(so+2*n+15)&~15u,ds=(doo+2*n+15)&~15u;
  if(single && (nr>(int)E12_SPU_ROWS || (ss+ds)*nr>E12_SPU_SCRATCH))return 0;
- for(int y=0;y<nr;++y){int ry=(yl+y)&4095;if(ry>=y0 && ry<=y1 && sl<=x1 && sl+n-1>=x0)return 0;}
+ if(sl<=x1 && sl+n-1>=x0){
+  const int sy0=yl&4095;
+  const int first=(sy0+nr>4096)?(4096-sy0):nr;
+  if((sy0<=y1 && sy0+first-1>=y0) || (first<nr && y0<=nr-first-1))return 0;
+ }
  j->magic=E12_SPU_MAGIC;j->sequence=0;j->src_ea=sb;j->dst_ea=db;
  j->src_pitch=j->dst_pitch=16384;j->src_offset=so;j->dst_offset=doo;
  j->width=n;j->height=nr;j->flags=flags;j->sa=sa;j->da=da;
  j->tr=tr;j->tg=tg;j->tb=tb;j->repeat=1;j->status=j->vector_pixels=j->scalar_pixels=0;
- for(unsigned i=0;i<12;++i)j->reserved[i]=0;
- j->reserved[0]=yl&4095;j->reserved[1]=y0;return 1;
+ j->reserved[0]=yl&4095;j->reserved[1]=y0;
+ for(unsigned i=2;i<12;++i)j->reserved[i]=0;
+ return 1;
 }
 static inline int e12_spu_prepare(struct E12SpuJob *j,int sx,int sy,int dx,int dy,
  int w,int h,int cx0,int cy0,int cx1,int cy1,unsigned flags,

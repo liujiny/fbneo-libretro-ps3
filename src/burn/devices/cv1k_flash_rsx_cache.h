@@ -13,12 +13,29 @@ static unsigned flash_rsx_size, flash_rsx_reads;
 static bool flash_rsx_attempted;
 static unsigned flash_rsx_transfers;
 static unsigned flash_rsx_dirty[2048];
+static bool flash_rsx_has_dirty;
+static uint64_t flash_rsx_dirty_min_off, flash_rsx_dirty_max_off;
 static inline void flash_rsx_mark_dirty(unsigned row)
 {
-    if (row < 65536u) flash_rsx_dirty[row >> 5] |= (1u << (row & 31u));
+    if (row < 65536u) {
+        flash_rsx_dirty[row >> 5] |= (1u << (row & 31u));
+        const uint64_t lo = (uint64_t)row * 2112u;
+        const uint64_t hi = lo + 2112u;
+        if (!flash_rsx_has_dirty) {
+            flash_rsx_dirty_min_off = lo;
+            flash_rsx_dirty_max_off = hi;
+            flash_rsx_has_dirty = true;
+        } else {
+            if (lo < flash_rsx_dirty_min_off) flash_rsx_dirty_min_off = lo;
+            if (hi > flash_rsx_dirty_max_off) flash_rsx_dirty_max_off = hi;
+        }
+    }
 }
 static inline bool flash_rsx_range_dirty(uint64_t offset, unsigned bytes)
 {
+    if (__builtin_expect(!flash_rsx_has_dirty, 1)) return false;
+    if (offset >= flash_rsx_dirty_max_off ||
+        offset + (bytes ? bytes : 1u) <= flash_rsx_dirty_min_off) return false;
     const unsigned r0 = (unsigned)(offset / 2112u);
     const unsigned r1 = (unsigned)((offset + (bytes ? bytes - 1u : 0u)) / 2112u);
     for (unsigned r = r0; r <= r1; ++r) {
@@ -55,8 +72,20 @@ static bool flash_rsx_transfer(unsigned offset, unsigned bytes)
         ::cellGcmFlush(gCellGcmCurrentContext);
         if (lbl) {
             for (unsigned spin = 0; spin < 2000000u; ++spin) {
-                if (*lbl == seq) { __asm__ volatile("lwsync" ::: "memory"); return true; }
+                if (*lbl == seq) {
+#if defined(__PPU__)
+                    __asm__ volatile("or 2,2,2" ::: "memory");
+#endif
+                    __asm__ volatile("lwsync" ::: "memory");
+                    return true;
+                }
+#if defined(__PPU__)
+                __asm__ volatile("or 1,1,1" ::: "memory");
+#endif
             }
+#if defined(__PPU__)
+            __asm__ volatile("or 2,2,2" ::: "memory");
+#endif
         }
     }
     PSGLcontext *original=psglGetCurrentContext();
@@ -122,7 +151,12 @@ static void flash_rsx_prepare(int fd,unsigned bytes)
     if (!original || !device) return; /* frontend is initialized after driver */
     flash_rsx_attempted=true;flash_rsx_transfers=0;
     const uint64_t begin=sys_time_get_system_time();
-    unsigned char *scratch=(unsigned char*)memalign(128,65536);
+    unsigned scratch_bytes=262144u;
+    unsigned char *scratch=(unsigned char*)memalign(128,scratch_bytes);
+    if (!scratch) {
+        scratch_bytes=65536u;
+        scratch=(unsigned char*)memalign(128,scratch_bytes);
+    }
     if (!scratch) return;
     flash_rsx_context=psglCreateContext();
     if (!flash_rsx_context) { free(scratch);return; }
@@ -140,7 +174,7 @@ static void flash_rsx_prepare(int fd,unsigned bytes)
     ok=mapped && glGetError()==GL_NO_ERROR && addr>=base && bytes<=config.localSize && addr-base<=config.localSize-bytes;
     unsigned loaded=0;
     while (ok && loaded<bytes) {
-        const unsigned count=bytes-loaded<65536 ? bytes-loaded:65536;
+        const unsigned count=bytes-loaded<scratch_bytes ? bytes-loaded:scratch_bytes;
         uint64_t got=0;
         ok=cellFsReadWithOffset(fd,loaded,scratch,count,&got)==CELL_FS_SUCCEEDED && got==count;
         if (!ok) break;
@@ -183,7 +217,7 @@ static void flash_rsx_prepare(int fd,unsigned bytes)
         if (count>CV1K_FLASH_RSX_WINDOW_BYTES) count=CV1K_FLASH_RSX_WINDOW_BYTES;
         ok=flash_rsx_transfer(pos,count);
         for (unsigned part=0;ok && part<count;) {
-            const unsigned n=count-part<65536 ? count-part:65536;
+            const unsigned n=count-part<scratch_bytes ? count-part:scratch_bytes;
             uint64_t got=0;
             ok=cellFsReadWithOffset(fd,pos+part,scratch,n,&got)==CELL_FS_SUCCEEDED && got==n;
             ok=ok && memcmp(flash_rsx_host+4096+part,scratch,n)==0;
@@ -219,11 +253,13 @@ static bool flash_rsx_read(uint64_t offset,void *dst,unsigned bytes)
     bool ok=true;
     if (!flash_rsx_window_size || offset<flash_rsx_window_offset ||
             offset+bytes>(uint64_t)flash_rsx_window_offset+flash_rsx_window_size) {
-        unsigned count=flash_rsx_size-(unsigned)offset;
+        unsigned win_off=(unsigned)offset;
+        if ((win_off & 127u) + bytes <= CV1K_FLASH_RSX_WINDOW_BYTES) win_off &= ~127u;
+        unsigned count=flash_rsx_size-win_off;
         if (count>CV1K_FLASH_RSX_WINDOW_BYTES) count=CV1K_FLASH_RSX_WINDOW_BYTES;
-        ok=bytes<=count && flash_rsx_transfer((unsigned)offset,count);
+        ok=((unsigned)offset-win_off)+bytes<=count && flash_rsx_transfer(win_off,count);
         if (ok) {
-            flash_rsx_window_offset=(unsigned)offset;flash_rsx_window_size=count;
+            flash_rsx_window_offset=win_off;flash_rsx_window_size=count;
             ++flash_rsx_transfers;
         }
     }
