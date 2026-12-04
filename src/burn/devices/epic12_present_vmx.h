@@ -12,10 +12,10 @@ static inline uint16_t epic12_present_scalar(uint16_t p)
 }
 static inline Epic12Present8 epic12_present_vector(Epic12Present8 p)
 {
-    return vec_or(vec_or(
-        vec_and(vec_sl(p,vec_splat_u16(1)),vec_splats((unsigned short)0xffc0)),
-        vec_and(vec_sr(p,vec_splat_u16(4)),vec_splats((unsigned short)0x20))),
-        vec_and(p,vec_splats((unsigned short)31)));
+    const Epic12Present8 hi = vec_sl(p, vec_splat_u16(1));
+    const Epic12Present8 g0 = vec_sr(p, vec_splat_u16(4));
+    const Epic12Present8 v1 = vec_sel(p, hi, vec_splats((unsigned short)0xffc0));
+    return vec_sel(v1, g0, vec_splats((unsigned short)0x0020));
 }
 /* Source spans stay inside one 16-byte-aligned 8192-pixel VRAM row.
  * Destination does not alias VRAM. No load/store crosses the row/allocation. */

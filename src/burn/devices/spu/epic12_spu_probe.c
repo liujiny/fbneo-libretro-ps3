@@ -136,20 +136,20 @@ static inline V8 channel8_special(V8 s,V8 d,struct Lut32 l,struct Lut32 tsl,unsi
  V8 sum=spu_add(term_s,term_d);
  return spu_sel(sum,limit,spu_cmpgt(sum,limit));
 }
-static inline V16 shade8_special(V16 a,V16 b,unsigned mode){
+static inline V16 shade8_special(V16 a,V16 b,unsigned mode,V8 trans_en){
  V8 s=(V8)a,d=(V8)b,mask=spu_splats((unsigned short)31),alpha=spu_splats((unsigned short)0x8000);
  V8 out=spu_or(spu_and(s,alpha),channel8_special(spu_and(s,mask),spu_and(d,mask),lb,tsb,mode));
  out=spu_or(out,spu_sl(channel8_special(spu_and(spu_rlmask(s,-5),mask),spu_and(spu_rlmask(d,-5),mask),lg,tsg,mode),5));
  out=spu_or(out,spu_sl(channel8_special(spu_and(spu_rlmask(s,-10),mask),spu_and(spu_rlmask(d,-10),mask),lr,tsr,mode),10));
- if(job.flags&E12_SPU_TRANSPARENT)out=spu_sel(out,d,spu_cmpeq(spu_and(s,alpha),spu_splats((unsigned short)0)));
+ out=spu_sel(out,d,spu_and(trans_en,spu_cmpeq(spu_and(s,alpha),spu_splats((unsigned short)0))));
  return (V16)out;
 }
-static inline V16 shade8(V16 a,V16 b){
+static inline V16 shade8(V16 a,V16 b,V8 trans_en){
  V8 s=(V8)a,d=(V8)b,mask=spu_splats((unsigned short)31),alpha=spu_splats((unsigned short)0x8000);
  V8 out=spu_or(spu_and(s,alpha),channel8(spu_and(s,mask),spu_and(d,mask),lb));
  out=spu_or(out,spu_sl(channel8(spu_and(spu_rlmask(s,-5),mask),spu_and(spu_rlmask(d,-5),mask),lg),5));
  out=spu_or(out,spu_sl(channel8(spu_and(spu_rlmask(s,-10),mask),spu_and(spu_rlmask(d,-10),mask),lr),10));
- if(job.flags&E12_SPU_TRANSPARENT)out=spu_sel(out,d,spu_cmpeq(spu_and(s,alpha),spu_splats((unsigned short)0)));
+ out=spu_sel(out,d,spu_and(trans_en,spu_cmpeq(spu_and(s,alpha),spu_splats((unsigned short)0))));
  return (V16)out;
 }
 #endif
@@ -184,37 +184,63 @@ static void pixels_plain(unsigned char *source,unsigned char *dest,unsigned ss,u
  const vector unsigned short zero16=spu_splats((unsigned short)0);
  const int src_delta=-(int)job.dst_offset+(int)job.src_offset;
  if(job.flags&E12_SPU_TRANSPARENT){
-  for(unsigned y=0;y<job.height;++y){
-   const unsigned char *in_base=source+y*ss+src_delta;
-   unsigned char *out_base=dest+y*ds;
-   V16 a=loadu_perm(in_base,masked_perm,masked_off),b=*(V16 *)out_base;
-   V16 res=spu_sel(a,b,(V16)spu_cmpeq(spu_and((vector unsigned short)a,alpha),zero16));
-   *(V16 *)out_base=spu_sel(res,b,(V16)bad0);
-   for(unsigned q=1;q+1<nq;++q){
-    V16 *out=(V16 *)(out_base+q*16);
-    a=loadu_perm(in_base+q*16,masked_perm,masked_off);b=*out;
-    *out=spu_sel(a,b,(V16)spu_cmpeq(spu_and((vector unsigned short)a,alpha),zero16));
+  if(!masked_off){
+   for(unsigned y=0;y<job.height;++y){
+    const V16 *q_in=(const V16 *)((unsigned)(source+y*ss+src_delta)&~15u);
+    V16 *out=(V16 *)(dest+y*ds);
+    V16 a=q_in[0],b=out[0];
+    V16 res=spu_sel(a,b,(V16)spu_cmpeq(spu_and((vector unsigned short)a,alpha),zero16));
+    out[0]=spu_sel(res,b,(V16)bad0);
+    for(unsigned q=1;q+1<nq;++q){
+     a=q_in[q];b=out[q];
+     out[q]=spu_sel(a,b,(V16)spu_cmpeq(spu_and((vector unsigned short)a,alpha),zero16));
+    }
+    if(nq>=2){
+     a=q_in[nq-1];b=out[nq-1];
+     res=spu_sel(a,b,(V16)spu_cmpeq(spu_and((vector unsigned short)a,alpha),zero16));
+     out[nq-1]=spu_sel(res,b,(V16)bad_last);
+    }
    }
-   if(nq>=2){
-    V16 *out=(V16 *)(out_base+(nq-1)*16);
-    a=loadu_perm(in_base+(nq-1)*16,masked_perm,masked_off);b=*out;
-    res=spu_sel(a,b,(V16)spu_cmpeq(spu_and((vector unsigned short)a,alpha),zero16));
-    *out=spu_sel(res,b,(V16)bad_last);
+  }else{
+   for(unsigned y=0;y<job.height;++y){
+    const V16 *q_in=(const V16 *)((unsigned)(source+y*ss+src_delta)&~15u);
+    V16 *out=(V16 *)(dest+y*ds);
+    V16 s0=q_in[0],s1=q_in[1];
+    V16 a=spu_shuffle(s0,s1,masked_perm),b=out[0];s0=s1;
+    V16 res=spu_sel(a,b,(V16)spu_cmpeq(spu_and((vector unsigned short)a,alpha),zero16));
+    out[0]=spu_sel(res,b,(V16)bad0);
+    for(unsigned q=1;q+1<nq;++q){
+     s1=q_in[q+1];a=spu_shuffle(s0,s1,masked_perm);s0=s1;b=out[q];
+     out[q]=spu_sel(a,b,(V16)spu_cmpeq(spu_and((vector unsigned short)a,alpha),zero16));
+    }
+    if(nq>=2){
+     s1=q_in[nq];a=spu_shuffle(s0,s1,masked_perm);b=out[nq-1];
+     res=spu_sel(a,b,(V16)spu_cmpeq(spu_and((vector unsigned short)a,alpha),zero16));
+     out[nq-1]=spu_sel(res,b,(V16)bad_last);
+    }
    }
   }
  }else{
-  for(unsigned y=0;y<job.height;++y){
-   const unsigned char *in_base=source+y*ss+src_delta;
-   unsigned char *out_base=dest+y*ds;
-   V16 a=loadu_perm(in_base,masked_perm,masked_off),b=*(V16 *)out_base;
-   *(V16 *)out_base=spu_sel(a,b,(V16)bad0);
-   for(unsigned q=1;q+1<nq;++q){
-    *(V16 *)(out_base+q*16)=loadu_perm(in_base+q*16,masked_perm,masked_off);
+  if(!masked_off){
+   for(unsigned y=0;y<job.height;++y){
+    const V16 *q_in=(const V16 *)((unsigned)(source+y*ss+src_delta)&~15u);
+    V16 *out=(V16 *)(dest+y*ds);
+    out[0]=spu_sel(q_in[0],out[0],(V16)bad0);
+    for(unsigned q=1;q+1<nq;++q){out[q]=q_in[q];}
+    if(nq>=2){out[nq-1]=spu_sel(q_in[nq-1],out[nq-1],(V16)bad_last);}
    }
-   if(nq>=2){
-    V16 *out=(V16 *)(out_base+(nq-1)*16);
-    a=loadu_perm(in_base+(nq-1)*16,masked_perm,masked_off);b=*out;
-    *out=spu_sel(a,b,(V16)bad_last);
+  }else{
+   for(unsigned y=0;y<job.height;++y){
+    const V16 *q_in=(const V16 *)((unsigned)(source+y*ss+src_delta)&~15u);
+    V16 *out=(V16 *)(dest+y*ds);
+    V16 s0=q_in[0],s1=q_in[1];
+    out[0]=spu_sel(spu_shuffle(s0,s1,masked_perm),out[0],(V16)bad0);s0=s1;
+    for(unsigned q=1;q+1<nq;++q){
+     s1=q_in[q+1];out[q]=spu_shuffle(s0,s1,masked_perm);s0=s1;
+    }
+    if(nq>=2){
+     s1=q_in[nq];out[nq-1]=spu_sel(spu_shuffle(s0,s1,masked_perm),out[nq-1],(V16)bad_last);
+    }
    }
   }
  }
@@ -250,63 +276,90 @@ static void pixels(unsigned char *source,unsigned char *dest,unsigned ss,unsigne
   const vector unsigned short bad_last=spu_cmpgt(lanes,spu_splats((unsigned short)last_end));
   const int src_delta=-(int)job.dst_offset+(int)job.src_offset;
 #if EPIC12_SPU_LUT
+  const V8 trans_en=(job.flags&E12_SPU_TRANSPARENT)?spu_splats((unsigned short)0xffff):spu_splats((unsigned short)0);
   if((job.flags&E12_SPU_BLEND) && job.reserved[2]){
    const unsigned mode=job.reserved[2];
-   for(y=0;y<job.height;++y){
-    const unsigned char *in_base=source+y*ss+src_delta;
-    unsigned char *out_base=dest+y*ds;
-    {V16 *out=(V16 *)out_base;V16 a=loadu_perm(in_base,masked_perm,masked_off),b=*out;
-     *out=spu_sel(shade8_special(a,b,mode),b,(V16)bad0);}
-    for(unsigned q=1;q+1<nq;++q){
-     V16 *out=(V16 *)(out_base+q*16);
-     *out=shade8_special(loadu_perm(in_base+q*16,masked_perm,masked_off),*out,mode);
+   if(!masked_off){
+    for(y=0;y<job.height;++y){
+     const V16 *q_in=(const V16 *)((unsigned)(source+y*ss+src_delta)&~15u);
+     V16 *out=(V16 *)(dest+y*ds);
+     V16 b=out[0];
+     out[0]=spu_sel(shade8_special(q_in[0],b,mode,trans_en),b,(V16)bad0);
+     for(unsigned q=1;q+1<nq;++q){out[q]=shade8_special(q_in[q],out[q],mode,trans_en);}
+     if(nq>=2){b=out[nq-1];out[nq-1]=spu_sel(shade8_special(q_in[nq-1],b,mode,trans_en),b,(V16)bad_last);}
     }
-    if(nq>=2){V16 *out=(V16 *)(out_base+(nq-1)*16);V16 a=loadu_perm(in_base+(nq-1)*16,masked_perm,masked_off),b=*out;
-     *out=spu_sel(shade8_special(a,b,mode),b,(V16)bad_last);}
+   }else{
+    for(y=0;y<job.height;++y){
+     const V16 *q_in=(const V16 *)((unsigned)(source+y*ss+src_delta)&~15u);
+     V16 *out=(V16 *)(dest+y*ds);
+     V16 s0=q_in[0],s1=q_in[1],b=out[0];
+     out[0]=spu_sel(shade8_special(spu_shuffle(s0,s1,masked_perm),b,mode,trans_en),b,(V16)bad0);s0=s1;
+     for(unsigned q=1;q+1<nq;++q){
+      s1=q_in[q+1];out[q]=shade8_special(spu_shuffle(s0,s1,masked_perm),out[q],mode,trans_en);s0=s1;
+     }
+     if(nq>=2){
+      s1=q_in[nq];b=out[nq-1];
+      out[nq-1]=spu_sel(shade8_special(spu_shuffle(s0,s1,masked_perm),b,mode,trans_en),b,(V16)bad_last);
+     }
+    }
    }
    job.vector_pixels+=job.width*job.height;return;
   }
-#endif
+  if(!masked_off){
+   for(y=0;y<job.height;++y){
+    const V16 *q_in=(const V16 *)((unsigned)(source+y*ss+src_delta)&~15u);
+    V16 *out=(V16 *)(dest+y*ds);
+    V16 b=out[0];
+    out[0]=spu_sel(shade8(q_in[0],b,trans_en),b,(V16)bad0);
+    for(unsigned q=1;q+1<nq;++q){out[q]=shade8(q_in[q],out[q],trans_en);}
+    if(nq>=2){b=out[nq-1];out[nq-1]=spu_sel(shade8(q_in[nq-1],b,trans_en),b,(V16)bad_last);}
+   }
+  }else{
+   for(y=0;y<job.height;++y){
+    const V16 *q_in=(const V16 *)((unsigned)(source+y*ss+src_delta)&~15u);
+    V16 *out=(V16 *)(dest+y*ds);
+    V16 s0=q_in[0],s1=q_in[1],b=out[0];
+    out[0]=spu_sel(shade8(spu_shuffle(s0,s1,masked_perm),b,trans_en),b,(V16)bad0);s0=s1;
+    for(unsigned q=1;q+1<nq;++q){
+     s1=q_in[q+1];out[q]=shade8(spu_shuffle(s0,s1,masked_perm),out[q],trans_en);s0=s1;
+    }
+    if(nq>=2){
+     s1=q_in[nq];b=out[nq-1];
+     out[nq-1]=spu_sel(shade8(spu_shuffle(s0,s1,masked_perm),b,trans_en),b,(V16)bad_last);
+    }
+   }
+  }
+  job.vector_pixels+=job.width*job.height;return;
+#else
   for(y=0;y<job.height;++y){
    const unsigned char *in_base=source+y*ss+src_delta;
    unsigned char *out_base=dest+y*ds;
    {
     V16 *out=(V16 *)out_base;
     V16 a=loadu_perm(in_base,masked_perm,masked_off),b=*out;
-#if EPIC12_SPU_LUT
-    V16 result=shade8(a,b);
-#else
     V4 first=shade4((V4)spu_shuffle(a,zero,hi),(V4)spu_shuffle(b,zero,hi));
     V4 second=shade4((V4)spu_shuffle(a,zero,lo),(V4)spu_shuffle(b,zero,lo));
     V16 result=spu_shuffle((V16)first,(V16)second,pack);
-#endif
     *out=spu_sel(result,b,(V16)bad0);
    }
    for(unsigned q=1;q+1<nq;++q){
     V16 *out=(V16 *)(out_base+q*16);
     V16 a=loadu_perm(in_base+q*16,masked_perm,masked_off),b=*out;
-#if EPIC12_SPU_LUT
-    *out=shade8(a,b);
-#else
     V4 first=shade4((V4)spu_shuffle(a,zero,hi),(V4)spu_shuffle(b,zero,hi));
     V4 second=shade4((V4)spu_shuffle(a,zero,lo),(V4)spu_shuffle(b,zero,lo));
     *out=spu_shuffle((V16)first,(V16)second,pack);
-#endif
    }
    if(nq>=2){
     V16 *out=(V16 *)(out_base+(nq-1)*16);
     V16 a=loadu_perm(in_base+(nq-1)*16,masked_perm,masked_off),b=*out;
-#if EPIC12_SPU_LUT
-    V16 result=shade8(a,b);
-#else
     V4 first=shade4((V4)spu_shuffle(a,zero,hi),(V4)spu_shuffle(b,zero,hi));
     V4 second=shade4((V4)spu_shuffle(a,zero,lo),(V4)spu_shuffle(b,zero,lo));
     V16 result=spu_shuffle((V16)first,(V16)second,pack);
-#endif
     *out=spu_sel(result,b,(V16)bad_last);
    }
   }
   job.vector_pixels+=job.width*job.height;return;
+#endif
  }
 #endif
  for(y=0;y<job.height;++y){
