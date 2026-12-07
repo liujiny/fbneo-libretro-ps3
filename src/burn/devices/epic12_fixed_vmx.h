@@ -111,11 +111,8 @@ static inline void epic12_fixed_vrow_impl(UINT16 *out, const UINT16 *in, int cou
 #endif
     const Epic12V8 mask=vec_splats((unsigned short)31);
     const Epic12V8 alpha=vec_splats((unsigned short)0x8000);
-    const Epic12V8 sva=vec_splats((unsigned short)sa),dva=vec_splats((unsigned short)da);
-    const Epic12V8 tr=vec_splats((unsigned short)tint->r);
-    const Epic12V8 tg=vec_splats((unsigned short)tint->g);
-    const Epic12V8 tb=vec_splats((unsigned short)tint->b);
 #if defined(EPIC12_FIXED_VMX_LUT) && EPIC12_FIXED_VMX_LUT
+    (void)sa; (void)da; (void)tint;
 #if defined(EPIC12_FIXED_VMX_HOIST) && EPIC12_FIXED_VMX_HOIST
     const Epic12VLookup &lr=tables.r,&lg=tables.g,&lb=tables.b,&ld=tables.d;
 #else
@@ -124,8 +121,14 @@ static inline void epic12_fixed_vrow_impl(UINT16 *out, const UINT16 *in, int cou
     const Epic12VLookup lb(epic12_vsource[tint->b][sa]);
     const Epic12VLookup ld(epic12_vdest[da]);
 #endif
+#else
+    const Epic12V8 sva=vec_splats((unsigned short)sa),dva=vec_splats((unsigned short)da);
+    const Epic12V8 tr=vec_splats((unsigned short)tint->r);
+    const Epic12V8 tg=vec_splats((unsigned short)tint->g);
+    const Epic12V8 tb=vec_splats((unsigned short)tint->b);
 #endif
-    const __vector unsigned char perm=vec_lvsl(0,in);
+    __vector unsigned char perm;
+    if (!AlignedSource) perm=vec_lvsl(0,in);
 #if defined(EPIC12_FIXED_VMX_ROLLING_LOAD) && EPIC12_FIXED_VMX_ROLLING_LOAD
     /* Source and destination rows are disjoint before this function is called.
      * With an unaligned source, this group's upper vector is the next group's
@@ -133,6 +136,7 @@ static inline void epic12_fixed_vrow_impl(UINT16 *out, const UINT16 *in, int cou
     Epic12V8 previous;
     if (!AlignedSource && count>0) previous=vec_ld(0,in);
 #endif
+    const __vector signed short zero_s16=vec_splat_s16(0);
     for(int i=0;i<count;i+=8) {
         /* out is aligned; both source loads remain inside the allocated row:
          * source-wrap rejection and the eight-pixel bound precede this call. */
@@ -145,7 +149,7 @@ static inline void epic12_fixed_vrow_impl(UINT16 *out, const UINT16 *in, int cou
             previous=next;
         }
 #else
-        Epic12V8 s=vec_perm(vec_ld(0,in+i),vec_ld(15,in+i),perm);
+        Epic12V8 s=AlignedSource ? vec_ld(0,in+i) : vec_perm(vec_ld(0,in+i),vec_ld(15,in+i),perm);
 #endif
 #if defined(EPIC12_VMX_ALPHA_PROFILE) && EPIC12_VMX_ALPHA_PROFILE
         if(epic12_vmx_alpha_active) {
@@ -171,7 +175,7 @@ static inline void epic12_fixed_vrow_impl(UINT16 *out, const UINT16 *in, int cou
 #endif
         Epic12V8 result=vec_or(vec_or(vec_sl(r,vec_splat_u16(10)),vec_sl(g,vec_splat_u16(5))),
             vec_or(b,vec_and(s,alpha)));
-        if(Transparent) result=vec_sel(d,result,vec_cmpeq(vec_and(s,alpha),alpha));
+        if(Transparent) result=vec_sel(d,result,vec_cmpgt(zero_s16,(__vector signed short)s));
         vec_st(result,0,out+i);
     }
 }

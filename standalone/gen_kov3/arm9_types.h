@@ -46,13 +46,49 @@ static inline uint16_t arm9_bswap16(uint16_t v) {
 #endif
 }
 
+static inline uint32_t arm9_load32_le(const uint8_t *base, uint32_t off) {
+#if defined(WORDS_BIGENDIAN) && (defined(__PPU__) || defined(__powerpc__) || defined(__PPC__))
+    uint32_t v;
+    __asm__("lwbrx %0,%1,%2" : "=r"(v) : "b"(base), "r"(off), "m"(*(const uint32_t *)(base + off)));
+    return v;
+#else
+    return arm9_bswap32(*(const uint32_t *)(base + off));
+#endif
+}
+
+static inline uint16_t arm9_load16_le(const uint8_t *base, uint32_t off) {
+#if defined(WORDS_BIGENDIAN) && (defined(__PPU__) || defined(__powerpc__) || defined(__PPC__))
+    uint32_t v;
+    __asm__("lhbrx %0,%1,%2" : "=r"(v) : "b"(base), "r"(off), "m"(*(const uint16_t *)(base + off)));
+    return (uint16_t)v;
+#else
+    return arm9_bswap16(*(const uint16_t *)(base + off));
+#endif
+}
+
+static inline void arm9_store32_le(uint8_t *base, uint32_t off, uint32_t val) {
+#if defined(WORDS_BIGENDIAN) && (defined(__PPU__) || defined(__powerpc__) || defined(__PPC__))
+    __asm__("stwbrx %1,%2,%3" : "=m"(*(uint32_t *)(base + off)) : "r"(val), "b"(base), "r"(off));
+#else
+    *(uint32_t *)(base + off) = arm9_bswap32(val);
+#endif
+}
+
+static inline void arm9_store16_le(uint8_t *base, uint32_t off, uint16_t val) {
+#if defined(WORDS_BIGENDIAN) && (defined(__PPU__) || defined(__powerpc__) || defined(__PPC__))
+    __asm__("sthbrx %1,%2,%3" : "=m"(*(uint16_t *)(base + off)) : "r"((uint32_t)val), "b"(base), "r"(off));
+#else
+    *(uint16_t *)(base + off) = arm9_bswap16(val);
+#endif
+}
+
 static inline uint32_t arm9_read32(Arm9VM *vm, uint32_t addr) {
     addr &= 0x7FFFFFFFu;
     uint32_t rot = (addr & 3u) * 8u;
     uint32_t a = addr & ~3u;
     uint32_t res;
     if (__builtin_expect((a & 0x7FF80000u) == 0x20000000u, 1)) {
-        res = arm9_bswap32(*(const uint32_t *)(vm->arm_ram + (a - 0x20000000u)));
+        res = arm9_load32_le(vm->arm_ram, a & 0x0007FFFFu);
         if (__builtin_expect(a == 0x200000B4u && res == 0u && vm->pc >= 0x10007298u && vm->pc <= 0x1000729eu, 0)) {
             if (*(const uint32_t *)(vm->arm_ram + 0x00B8u) == 0u) {
                 vm->cycles = 0;
@@ -60,11 +96,11 @@ static inline uint32_t arm9_read32(Arm9VM *vm, uint32_t addr) {
             }
         }
     } else if ((a & 0x7F000000u) == 0x10000000u && a >= 0x10000010u) {
-        res = arm9_bswap32(*(const uint32_t *)(vm->arm_rom + (a - 0x10000000u)));
+        res = arm9_load32_le(vm->arm_rom, a - 0x10000000u);
     } else if (a < 0x00004000u) {
-        res = arm9_bswap32(*(const uint32_t *)(vm->int_rom + a));
+        res = arm9_load32_le(vm->int_rom, a);
     } else if ((a & 0x7FFF0000u) == 0x02000000u) {
-        res = arm9_bswap32(*(const uint32_t *)(vm->ext_ram + (a - 0x02000000u)));
+        res = arm9_load32_le(vm->ext_ram, a & 0x0000FFFFu);
     } else {
         res = arm9_mmio_read32(a);
     }
@@ -77,13 +113,13 @@ static inline uint32_t arm9_read32(Arm9VM *vm, uint32_t addr) {
 static inline uint16_t arm9_read16(Arm9VM *vm, uint32_t addr) {
     addr &= 0x7FFFFFFEu;
     if (__builtin_expect((addr & 0x7FF80000u) == 0x20000000u, 1)) {
-        return arm9_bswap16(*(const uint16_t *)(vm->arm_ram + (addr - 0x20000000u)));
+        return arm9_load16_le(vm->arm_ram, addr & 0x0007FFFFu);
     } else if ((addr & 0x7F000000u) == 0x10000000u && addr >= 0x10000010u) {
-        return arm9_bswap16(*(const uint16_t *)(vm->arm_rom + (addr - 0x10000000u)));
+        return arm9_load16_le(vm->arm_rom, addr - 0x10000000u);
     } else if (addr < 0x00004000u) {
-        return arm9_bswap16(*(const uint16_t *)(vm->int_rom + addr));
+        return arm9_load16_le(vm->int_rom, addr);
     } else if ((addr & 0x7FFF0000u) == 0x02000000u) {
-        return arm9_bswap16(*(const uint16_t *)(vm->ext_ram + (addr - 0x02000000u)));
+        return arm9_load16_le(vm->ext_ram, addr & 0x0000FFFFu);
     }
     return arm9_mmio_read16(addr);
 }
@@ -91,13 +127,13 @@ static inline uint16_t arm9_read16(Arm9VM *vm, uint32_t addr) {
 static inline uint8_t arm9_read8(Arm9VM *vm, uint32_t addr) {
     addr &= 0x7FFFFFFFu;
     if (__builtin_expect((addr & 0x7FF80000u) == 0x20000000u, 1)) {
-        return vm->arm_ram[addr - 0x20000000u];
+        return vm->arm_ram[addr & 0x0007FFFFu];
     } else if ((addr & 0x7F000000u) == 0x10000000u && addr >= 0x10000010u) {
         return vm->arm_rom[addr - 0x10000000u];
     } else if (addr < 0x00004000u) {
         return vm->int_rom[addr];
     } else if ((addr & 0x7FFF0000u) == 0x02000000u) {
-        return vm->ext_ram[addr - 0x02000000u];
+        return vm->ext_ram[addr & 0x0000FFFFu];
     }
     return arm9_mmio_read8(addr);
 }
@@ -105,10 +141,10 @@ static inline uint8_t arm9_read8(Arm9VM *vm, uint32_t addr) {
 static inline void arm9_write32(Arm9VM *vm, uint32_t addr, uint32_t val) {
     addr &= 0x7FFFFFFCu;
     if (__builtin_expect((addr & 0x7FF80000u) == 0x20000000u, 1)) {
-        *(uint32_t *)(vm->arm_ram + (addr - 0x20000000u)) = arm9_bswap32(val);
+        arm9_store32_le(vm->arm_ram, addr & 0x0007FFFFu, val);
         return;
     } else if ((addr & 0x7FFF0000u) == 0x02000000u) {
-        *(uint32_t *)(vm->ext_ram + (addr - 0x02000000u)) = arm9_bswap32(val);
+        arm9_store32_le(vm->ext_ram, addr & 0x0000FFFFu, val);
         return;
     }
     arm9_mmio_write32(addr, val);
@@ -117,10 +153,10 @@ static inline void arm9_write32(Arm9VM *vm, uint32_t addr, uint32_t val) {
 static inline void arm9_write16(Arm9VM *vm, uint32_t addr, uint16_t val) {
     addr &= 0x7FFFFFFEu;
     if (__builtin_expect((addr & 0x7FF80000u) == 0x20000000u, 1)) {
-        *(uint16_t *)(vm->arm_ram + (addr - 0x20000000u)) = arm9_bswap16(val);
+        arm9_store16_le(vm->arm_ram, addr & 0x0007FFFFu, val);
         return;
     } else if ((addr & 0x7FFF0000u) == 0x02000000u) {
-        *(uint16_t *)(vm->ext_ram + (addr - 0x02000000u)) = arm9_bswap16(val);
+        arm9_store16_le(vm->ext_ram, addr & 0x0000FFFFu, val);
         return;
     }
     arm9_mmio_write16(addr, val);
@@ -129,37 +165,23 @@ static inline void arm9_write16(Arm9VM *vm, uint32_t addr, uint16_t val) {
 static inline void arm9_write8(Arm9VM *vm, uint32_t addr, uint8_t val) {
     addr &= 0x7FFFFFFFu;
     if (__builtin_expect((addr & 0x7FF80000u) == 0x20000000u, 1)) {
-        vm->arm_ram[addr - 0x20000000u] = val;
+        vm->arm_ram[addr & 0x0007FFFFu] = val;
         return;
     } else if ((addr & 0x7FFF0000u) == 0x02000000u) {
-        vm->ext_ram[addr - 0x02000000u] = val;
+        vm->ext_ram[addr & 0x0000FFFFu] = val;
         return;
     }
     arm9_mmio_write8(addr, val);
 }
 
 static inline int arm9_cond_ok(uint32_t cpsr, uint32_t cond) {
-    uint32_t n = (cpsr >> 31) & 1u;
-    uint32_t z = (cpsr >> 30) & 1u;
-    uint32_t c = (cpsr >> 29) & 1u;
-    uint32_t v = (cpsr >> 28) & 1u;
-    switch (cond) {
-        case 0: return z;
-        case 1: return !z;
-        case 2: return c;
-        case 3: return !c;
-        case 4: return n;
-        case 5: return !n;
-        case 6: return v;
-        case 7: return !v;
-        case 8: return c && !z;
-        case 9: return !c || z;
-        case 10: return n == v;
-        case 11: return n != v;
-        case 12: return !z && (n == v);
-        case 13: return z || (n != v);
-        default: return 1;
-    }
+    static const uint16_t lut[16] = {
+        0xF0F0u, 0x0F0Fu, 0xCCCCu, 0x3333u,
+        0xFF00u, 0x00FFu, 0xAAAAu, 0x5555u,
+        0x0C0Cu, 0xF3F3u, 0xAA55u, 0x55AAu,
+        0x0A05u, 0xF5FAu, 0xFFFFu, 0xFFFFu
+    };
+    return (lut[cond & 15u] >> (cpsr >> 28)) & 1;
 }
 
 static inline void arm9_reg_shift(uint32_t val, uint32_t sh, uint32_t stype, uint32_t cin, uint32_t *out, uint32_t *cout) {
@@ -171,7 +193,7 @@ static inline void arm9_reg_shift(uint32_t val, uint32_t sh, uint32_t stype, uin
         *cout = (sh <= 32u) ? ((val >> (sh - 1u)) & 1u) : 0u;
         *out = (sh < 32u) ? (val >> sh) : 0u;
     } else if (stype == 2) {
-        *cout = (sh < 32u) ? ((val >> (sh - 1u)) & 1u) : ((val >> 31) & 1u);
+        *cout = (sh <= 32u) ? ((val >> (sh - 1u)) & 1u) : ((val >> 31) & 1u);
         *out = (sh < 32u) ? (uint32_t)((int32_t)val >> sh) : (uint32_t)((int32_t)val >> 31);
     } else {
         uint32_t s5 = sh & 31u;
