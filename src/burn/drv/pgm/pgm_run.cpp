@@ -6,6 +6,9 @@
 
 #ifdef __PS3__
 #include <stdio.h>
+#ifdef __PSL1GHT__
+#include <rsx/rsx.h>
+#endif
 #endif
 #ifdef __PS3__
 #include "../../ps3_memory_pool.h"
@@ -76,6 +79,14 @@ static INT32 pgm_ps3_kov2_compact_sound()
 }
 static INT32 nPGMSNDROMAllocLen = 0;
 
+#ifndef PS3_PGM_VRAM_CACHE
+#ifdef __PSL1GHT__
+#define PS3_PGM_VRAM_CACHE 1
+#else
+#define PS3_PGM_VRAM_CACHE 0
+#endif
+#endif
+
 #ifndef PS3_PGM_MASK_FILE_CACHE
 #define PS3_PGM_MASK_FILE_CACHE 0
 #endif
@@ -87,17 +98,62 @@ INT32 PGMSPRMaskPageTag[PGM_PS3_MASK_CACHE_PAGES];
 INT32 nPGMSPRMaskFileCacheActive = 0;
 
 static FILE *g_ps3_mask_cache_file = NULL;
+static UINT8 *g_ps3_mask_vram_backing = NULL;
 static UINT32 g_ps3_mask_cache_misses = 0;
 static UINT32 g_ps3_mask_cache_errors = 0;
 
+static UINT8 g_ps3_mask_set_rr[PGM_PS3_MASK_CACHE_SETS];
+
+static void pgm_ps3_copy_vram_page(UINT8 *dst, const UINT8 *vram_base,
+    INT32 total_len, UINT32 offset, UINT32 page_size)
+{
+    if ((INT32)offset >= total_len) {
+        memset(dst, 0, page_size);
+        return;
+    }
+
+    UINT32 avail = (UINT32)(total_len - (INT32)offset);
+    UINT32 copy_len = (avail < page_size) ? avail : page_size;
+    if ((((uintptr_t)dst | (uintptr_t)(vram_base + offset)) & 7) == 0 && (copy_len & 63) == 0) {
+        const UINT64 *s = (const UINT64 *)(vram_base + offset);
+        UINT64 *d = (UINT64 *)dst;
+        UINT32 n64 = copy_len >> 6;
+        for (UINT32 i = 0; i < n64; i++, s += 8, d += 8) {
+            UINT64 a0 = s[0], a1 = s[1], a2 = s[2], a3 = s[3];
+            UINT64 a4 = s[4], a5 = s[5], a6 = s[6], a7 = s[7];
+            d[0] = a0; d[1] = a1; d[2] = a2; d[3] = a3;
+            d[4] = a4; d[5] = a5; d[6] = a6; d[7] = a7;
+        }
+    } else {
+        memcpy(dst, vram_base + offset, copy_len);
+    }
+    if (copy_len < page_size) {
+        memset(dst + copy_len, 0, page_size - copy_len);
+    }
+}
+
 UINT8 *pgm_ps3_mask_cache_miss(UINT32 page)
 {
-    UINT32 slot = page & PGM_PS3_MASK_CACHE_MASK;
+    UINT32 set = page & PGM_PS3_MASK_CACHE_MASK;
+    UINT32 way = g_ps3_mask_set_rr[set];
+    g_ps3_mask_set_rr[set] = way ^ 1;
+    UINT32 slot = (set << 1) | way;
+
     UINT8 *dst = PGMSPRMaskPageCache +
         (slot << PGM_PS3_MASK_PAGE_SHIFT);
-    long file_offset = (long)(page << PGM_PS3_MASK_PAGE_SHIFT);
+    UINT32 byte_offset = page << PGM_PS3_MASK_PAGE_SHIFT;
 
     g_ps3_mask_cache_misses++;
+
+    if (g_ps3_mask_vram_backing != NULL) {
+        pgm_ps3_copy_vram_page(
+            dst, g_ps3_mask_vram_backing, nPGMSPRMaskROMLen,
+            byte_offset, PGM_PS3_MASK_PAGE_SIZE);
+        PGMSPRMaskPageTag[slot] = (INT32)page;
+        return dst;
+    }
+
+    long file_offset = (long)byte_offset;
 
     if (g_ps3_mask_cache_file == NULL ||
         fseek(g_ps3_mask_cache_file, file_offset, SEEK_SET) != 0) {
@@ -131,6 +187,16 @@ static void pgm_ps3_mask_cache_close_file()
     }
 }
 
+static void pgm_ps3_mask_cache_free_vram()
+{
+#if PS3_PGM_VRAM_CACHE && defined(__PSL1GHT__)
+    if (g_ps3_mask_vram_backing != NULL) {
+        rsxFree(g_ps3_mask_vram_backing);
+        g_ps3_mask_vram_backing = NULL;
+    }
+#endif
+}
+
 static INT32 pgm_ps3_mask_cache_restore_full()
 {
     PS3_PGM_MEM_LABEL("PGMSPRMaskROM");
@@ -140,6 +206,14 @@ static INT32 pgm_ps3_mask_cache_restore_full()
         bprintf(PRINT_ERROR,
             _T("[FBNeo] PS3 mask cache fallback: unable to restore full mask ROM\n"));
         return 1;
+    }
+
+    if (g_ps3_mask_vram_backing != NULL) {
+        memcpy(PGMSPRMaskROM, g_ps3_mask_vram_backing, nPGMSPRMaskROMLen);
+        pgm_ps3_mask_cache_free_vram();
+        bprintf(PRINT_IMPORTANT,
+            _T("[FBNeo] PS3 mask cache fallback: restored full mask ROM from VRAM\n"));
+        return 0;
     }
 
     if (fseek(g_ps3_mask_cache_file, 0, SEEK_SET) != 0 ||
@@ -162,7 +236,7 @@ static INT32 pgm_ps3_mask_cache_restore_full()
 
 static INT32 pgm_ps3_mask_cache_build()
 {
-#if !PS3_PGM_MASK_FILE_CACHE
+#if !PS3_PGM_VRAM_CACHE && !PS3_PGM_MASK_FILE_CACHE
     return 0;
 #else
     /*
@@ -188,40 +262,59 @@ static INT32 pgm_ps3_mask_cache_build()
         return 0;
     }
 
-    FILE *out = fopen(PS3_PGM_MASK_CACHE_PATH, "wb");
-    if (out == NULL) {
+    bool using_vram = false;
+#if PS3_PGM_VRAM_CACHE && defined(__PSL1GHT__)
+    g_ps3_mask_vram_backing = (UINT8*)rsxMemalign(128, (UINT32)nPGMSPRMaskROMLen);
+    if (g_ps3_mask_vram_backing != NULL) {
+        memcpy(g_ps3_mask_vram_backing, PGMSPRMaskROM, (size_t)nPGMSPRMaskROMLen);
+        using_vram = true;
+    } else {
         bprintf(PRINT_IMPORTANT,
-            _T("[FBNeo] PS3 mask cache disabled: cannot create backing file\n"));
-        return 0;
-    }
-
-    size_t written =
-        fwrite(PGMSPRMaskROM, 1, nPGMSPRMaskROMLen, out);
-
-    fflush(out);
-    fclose(out);
-
-    if (written != (size_t)nPGMSPRMaskROMLen) {
-        remove(PS3_PGM_MASK_CACHE_PATH);
-
-        bprintf(PRINT_IMPORTANT,
-            _T("[FBNeo] PS3 mask cache disabled: short write %lu/%d\n"),
-            (unsigned long)written,
+            _T("[FBNeo] PS3 mask VRAM alloc failed (%d bytes), trying file fallback\n"),
             nPGMSPRMaskROMLen);
-
-        return 0;
     }
+#endif
 
-    g_ps3_mask_cache_file =
-        fopen(PS3_PGM_MASK_CACHE_PATH, "rb");
-
-    if (g_ps3_mask_cache_file == NULL) {
-        remove(PS3_PGM_MASK_CACHE_PATH);
+    if (!using_vram) {
+#if !PS3_PGM_MASK_FILE_CACHE
         return 0;
+#else
+        FILE *out = fopen(PS3_PGM_MASK_CACHE_PATH, "wb");
+        if (out == NULL) {
+            bprintf(PRINT_IMPORTANT,
+                _T("[FBNeo] PS3 mask cache disabled: cannot create backing file\n"));
+            return 0;
+        }
+
+        size_t written =
+            fwrite(PGMSPRMaskROM, 1, nPGMSPRMaskROMLen, out);
+
+        fflush(out);
+        fclose(out);
+
+        if (written != (size_t)nPGMSPRMaskROMLen) {
+            remove(PS3_PGM_MASK_CACHE_PATH);
+
+            bprintf(PRINT_IMPORTANT,
+                _T("[FBNeo] PS3 mask cache disabled: short write %lu/%d\n"),
+                (unsigned long)written,
+                nPGMSPRMaskROMLen);
+
+            return 0;
+        }
+
+        g_ps3_mask_cache_file =
+            fopen(PS3_PGM_MASK_CACHE_PATH, "rb");
+
+        if (g_ps3_mask_cache_file == NULL) {
+            remove(PS3_PGM_MASK_CACHE_PATH);
+            return 0;
+        }
+#endif
     }
 
     /*
-     * Backing file now contains the final post-load,
+     * Backing store now contains the final post-load,
      * post-decrypt, post-patch mask image.
      */
     BurnFree(PGMSPRMaskROM);
@@ -251,13 +344,15 @@ static INT32 pgm_ps3_mask_cache_build()
          i++) {
         PGMSPRMaskPageTag[i] = -1;
     }
+    memset(g_ps3_mask_set_rr, 0, sizeof(g_ps3_mask_set_rr));
 
     g_ps3_mask_cache_misses = 0;
     g_ps3_mask_cache_errors = 0;
     nPGMSPRMaskFileCacheActive = 1;
 
     bprintf(PRINT_IMPORTANT,
-        _T("[FBNeo] PS3 PGM mask file cache enabled: backing=%d cache=%u page=%u slots=%u saved=%u\n"),
+        _T("[FBNeo] PS3 PGM mask %s cache enabled: backing=%d cache=%u page=%u slots=%u saved=%u\n"),
+        using_vram ? "VRAM" : "file",
         nPGMSPRMaskROMLen,
         (unsigned)(PGM_PS3_MASK_CACHE_PAGES *
                    PGM_PS3_MASK_PAGE_SIZE),
@@ -292,7 +387,9 @@ static void pgm_ps3_mask_cache_exit()
          i++) {
         PGMSPRMaskPageTag[i] = -1;
     }
+    memset(g_ps3_mask_set_rr, 0, sizeof(g_ps3_mask_set_rr));
 
+    pgm_ps3_mask_cache_free_vram();
     pgm_ps3_mask_cache_close_file();
     remove(PS3_PGM_MASK_CACHE_PATH);
 }
@@ -308,21 +405,36 @@ INT32 PGMSPRColPageTag[PGM_PS3_COLOR_CACHE_PAGES];
 INT32 nPGMSPRColFileCacheActive = 0;
 
 static FILE *g_ps3_color_cache_file = NULL;
-static UINT32 g_ps3_color_cache_misses = 0;
+static UINT8 *g_ps3_color_vram_backing = NULL;
+UINT32 g_ps3_color_cache_misses = 0;
 static UINT32 g_ps3_color_cache_errors = 0;
+
+static UINT8 g_ps3_color_set_rr[PGM_PS3_COLOR_CACHE_SETS];
 
 UINT8 *pgm_ps3_color_cache_miss(UINT32 page)
 {
-    UINT32 slot = page & PGM_PS3_COLOR_CACHE_MASK;
+    UINT32 set = page & PGM_PS3_COLOR_CACHE_MASK;
+    UINT32 way = g_ps3_color_set_rr[set];
+    g_ps3_color_set_rr[set] = way ^ 1;
+    UINT32 slot = (set << 1) | way;
 
     UINT8 *dst =
         PGMSPRColPageCache +
         (slot << PGM_PS3_COLOR_PAGE_SHIFT);
 
-    long file_offset =
-        (long)(page << PGM_PS3_COLOR_PAGE_SHIFT);
+    UINT32 byte_offset = page << PGM_PS3_COLOR_PAGE_SHIFT;
 
     g_ps3_color_cache_misses++;
+
+    if (g_ps3_color_vram_backing != NULL) {
+        pgm_ps3_copy_vram_page(
+            dst, g_ps3_color_vram_backing, nPGMSPRColROMLen,
+            byte_offset, PGM_PS3_COLOR_PAGE_SIZE);
+        PGMSPRColPageTag[slot] = (INT32)page;
+        return dst;
+    }
+
+    long file_offset = (long)byte_offset;
 
     if (g_ps3_color_cache_file == NULL ||
         fseek(g_ps3_color_cache_file, file_offset, SEEK_SET) != 0) {
@@ -362,6 +474,16 @@ static void pgm_ps3_color_cache_close_file()
     }
 }
 
+static void pgm_ps3_color_cache_free_vram()
+{
+#if PS3_PGM_VRAM_CACHE && defined(__PSL1GHT__)
+    if (g_ps3_color_vram_backing != NULL) {
+        rsxFree(g_ps3_color_vram_backing);
+        g_ps3_color_vram_backing = NULL;
+    }
+#endif
+}
+
 static INT32 pgm_ps3_color_cache_restore_full()
 {
     PS3_PGM_MEM_LABEL("PGMSPRColROM");
@@ -374,6 +496,16 @@ static INT32 pgm_ps3_color_cache_restore_full()
             PRINT_ERROR,
             _T("[FBNeo] PS3 color cache fallback: unable to restore full color ROM\n"));
         return 1;
+    }
+
+    if (g_ps3_color_vram_backing != NULL) {
+        memcpy(PGMSPRColROM, g_ps3_color_vram_backing, (size_t)nPGMSPRColROMLen);
+        memset(PGMSPRColROM + nPGMSPRColROMLen, 0, 128);
+        pgm_ps3_color_cache_free_vram();
+        bprintf(
+            PRINT_IMPORTANT,
+            _T("[FBNeo] PS3 color cache fallback: restored full color ROM from VRAM\n"));
+        return 0;
     }
 
     if (fseek(g_ps3_color_cache_file, 0, SEEK_SET) != 0 ||
@@ -405,7 +537,7 @@ static INT32 pgm_ps3_color_cache_restore_full()
 
 static INT32 pgm_ps3_color_cache_build()
 {
-#if !PS3_PGM_COLOR_FILE_CACHE
+#if !PS3_PGM_VRAM_CACHE && !PS3_PGM_COLOR_FILE_CACHE
     return 0;
 #else
     /*
@@ -422,7 +554,7 @@ static INT32 pgm_ps3_color_cache_build()
         PGM_PS3_COLOR_PAGE_SIZE;
 
     /*
-     * Avoid paying file-I/O cost for a tiny memory saving.
+     * Avoid paying backing-copy overhead for a tiny memory saving.
      * Require at least 4 MiB of resident-memory reduction.
      */
     if ((UINT32)nPGMSPRColROMLen <
@@ -430,48 +562,68 @@ static INT32 pgm_ps3_color_cache_build()
         return 0;
     }
 
-    FILE *out =
-        fopen(PS3_PGM_COLOR_CACHE_PATH, "wb");
-
-    if (out == NULL) {
+    bool using_vram = false;
+#if PS3_PGM_VRAM_CACHE && defined(__PSL1GHT__)
+    g_ps3_color_vram_backing = (UINT8*)rsxMemalign(128, (UINT32)nPGMSPRColROMLen);
+    if (g_ps3_color_vram_backing != NULL) {
+        memcpy(g_ps3_color_vram_backing, PGMSPRColROM, (size_t)nPGMSPRColROMLen);
+        using_vram = true;
+    } else {
         bprintf(
             PRINT_IMPORTANT,
-            _T("[FBNeo] PS3 color cache disabled: cannot create backing file\n"));
-        return 0;
-    }
-
-    size_t written =
-        fwrite(
-            PGMSPRColROM,
-            1,
-            nPGMSPRColROMLen,
-            out);
-
-    fflush(out);
-    fclose(out);
-
-    if (written != (size_t)nPGMSPRColROMLen) {
-        remove(PS3_PGM_COLOR_CACHE_PATH);
-
-        bprintf(
-            PRINT_IMPORTANT,
-            _T("[FBNeo] PS3 color cache disabled: short write %lu/%d\n"),
-            (unsigned long)written,
+            _T("[FBNeo] PS3 color VRAM alloc failed (%d bytes), trying file fallback\n"),
             nPGMSPRColROMLen);
-
-        return 0;
     }
+#endif
 
-    g_ps3_color_cache_file =
-        fopen(PS3_PGM_COLOR_CACHE_PATH, "rb");
-
-    if (g_ps3_color_cache_file == NULL) {
-        remove(PS3_PGM_COLOR_CACHE_PATH);
+    if (!using_vram) {
+#if !PS3_PGM_COLOR_FILE_CACHE
         return 0;
+#else
+        FILE *out =
+            fopen(PS3_PGM_COLOR_CACHE_PATH, "wb");
+
+        if (out == NULL) {
+            bprintf(
+                PRINT_IMPORTANT,
+                _T("[FBNeo] PS3 color cache disabled: cannot create backing file\n"));
+            return 0;
+        }
+
+        size_t written =
+            fwrite(
+                PGMSPRColROM,
+                1,
+                nPGMSPRColROMLen,
+                out);
+
+        fflush(out);
+        fclose(out);
+
+        if (written != (size_t)nPGMSPRColROMLen) {
+            remove(PS3_PGM_COLOR_CACHE_PATH);
+
+            bprintf(
+                PRINT_IMPORTANT,
+                _T("[FBNeo] PS3 color cache disabled: short write %lu/%d\n"),
+                (unsigned long)written,
+                nPGMSPRColROMLen);
+
+            return 0;
+        }
+
+        g_ps3_color_cache_file =
+            fopen(PS3_PGM_COLOR_CACHE_PATH, "rb");
+
+        if (g_ps3_color_cache_file == NULL) {
+            remove(PS3_PGM_COLOR_CACHE_PATH);
+            return 0;
+        }
+#endif
     }
 
     /*
-     * The file contains the final packed, decrypted color image.
+     * Backing store contains the final packed, decrypted color image.
      * From this point forward PS3 drawing goes through the accessor.
      */
     BurnFree(PGMSPRColROM);
@@ -507,7 +659,8 @@ static INT32 pgm_ps3_color_cache_build()
 
     bprintf(
         PRINT_IMPORTANT,
-        _T("[FBNeo] PS3 PGM color file cache enabled: backing=%d cache=%u page=%u slots=%u saved=%u\n"),
+        _T("[FBNeo] PS3 PGM color %s cache enabled: backing=%d cache=%u page=%u slots=%u saved=%u\n"),
+        using_vram ? "VRAM" : "file",
         nPGMSPRColROMLen,
         (unsigned)cache_bytes,
         (unsigned)PGM_PS3_COLOR_PAGE_SIZE,
@@ -542,6 +695,7 @@ static void pgm_ps3_color_cache_exit()
         PGMSPRColPageTag[i] = -1;
     }
 
+    pgm_ps3_color_cache_free_vram();
     pgm_ps3_color_cache_close_file();
     remove(PS3_PGM_COLOR_CACHE_PATH);
 }
@@ -1764,18 +1918,23 @@ INT32 pgmFrame()
 	}
 
 	if (!OldCodeMode) {
-		INT32 nInterleave = 262; // 262 scanlines
+		INT32 nInterleave = 65; // 262 scanlines / 4
+#ifdef USE_SPEEDHACKS
+		nCyclesTotal[0] = (M68K_CYCS_PER_FRAME * 80) / 100;
+		nCyclesTotal[1] = (Z80_CYCS_PER_FRAME * 85) / 100;
+#else
 		nCyclesTotal[0] = M68K_CYCS_PER_FRAME;
 		nCyclesTotal[1] = Z80_CYCS_PER_FRAME;
+#endif
 		nCyclesTotal[2] = ARM7_CYCS_PER_FRAME;
 
 		for (INT32 i = 0; i < nInterleave; i++)
 		{
-			if (i == 224) {
+			if (i == 56) {
 				SekSetIRQLine(6, CPU_IRQSTATUS_AUTO); // vblank - cart-controlled!
 				pgm_sprite_buffer();
 			}
-			if (i == 218 && !nPGMDisableIRQ4) SekSetIRQLine(4, CPU_IRQSTATUS_AUTO); // verified on Dragon World II cart - Cart-controlled! 
+			if (i == 54 && !nPGMDisableIRQ4) SekSetIRQLine(4, CPU_IRQSTATUS_AUTO); // verified on Dragon World II cart - Cart-controlled! 
 
 			CPU_RUN(0, Sek);
 		//	CPU_IDLE_SYNCINT(1, Zet); // sync'd on reads and writes and at the end of the frame

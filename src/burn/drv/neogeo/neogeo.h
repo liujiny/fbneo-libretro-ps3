@@ -147,6 +147,9 @@ void NeoUpdateText(INT32 nOffset, const INT32 nSize, UINT8* pData, UINT8* pDest)
 
 // neo_sprite.cpp
 extern UINT8* NeoSpriteROM[MAX_SLOT];
+#if defined(__PS3__) && defined(__PSL1GHT__)
+extern bool g_neo_sprite_in_vram[MAX_SLOT];
+#endif
 extern UINT8* NeoZoomROM;
 
 extern INT32 nNeoSpriteFrame;

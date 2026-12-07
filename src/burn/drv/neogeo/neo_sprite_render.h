@@ -622,7 +622,13 @@ static void FUNCTIONNAME(BPP,XZOOM,CLIP,OPACITY)()
 					nTransparent = NeoTileAttribActive[nTileNumber];
 
 					if (nTransparent != 1) {
+#if defined(__PS3__) && defined(__PSL1GHT__)
+						pTileData = g_neo_vram_cache_active
+							? (UINT32*)NeoSpriteVramGetTile((UINT32)nTileNumber << 7)
+							: (UINT32*)(NeoSpriteROMActive + (nTileNumber << 7));
+#else
 						pTileData = (UINT32*)(NeoSpriteROMActive + (nTileNumber << 7));
+#endif
 						pTilePalette = &NeoPalette[(nTileAttrib & 0xFF00) >> 4];
 					}
 				}

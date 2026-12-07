@@ -16,7 +16,37 @@
 #define WRITE	1
 #define FETCH	2
 
-static UINT8 **membase[3]; // 0 read, 1, write, 2 opcode
+#define L2_SHIFT	8
+#define L2_COUNT	(1 << L2_SHIFT)
+#define L2_MASK		(L2_COUNT - 1)
+#define L1_COUNT	(PAGE_COUNT >> L2_SHIFT)
+
+static UINT8 **membase_l1[3][L1_COUNT]; // 0 read, 1 write, 2 opcode
+static UINT32 s_last_page_tag[3] = { 0xffffffffu, 0xffffffffu, 0xffffffffu };
+static UINT8 *s_last_page_ptr[3] = { NULL, NULL, NULL };
+
+static inline void arm7_tlb_invalidate(void)
+{
+	s_last_page_tag[0] = 0xffffffffu;
+	s_last_page_tag[1] = 0xffffffffu;
+	s_last_page_tag[2] = 0xffffffffu;
+	s_last_page_ptr[0] = NULL;
+	s_last_page_ptr[1] = NULL;
+	s_last_page_ptr[2] = NULL;
+}
+
+static inline UINT8* arm7_get_page(INT32 type, UINT32 addr)
+{
+	UINT32 page = addr >> PAGE_SHIFT;
+	if (s_last_page_tag[type] == page) {
+		return s_last_page_ptr[type];
+	}
+	UINT8 **l2 = membase_l1[type][page >> L2_SHIFT];
+	UINT8 *res = l2 ? l2[page & L2_MASK] : NULL;
+	s_last_page_tag[type] = page;
+	s_last_page_ptr[type] = res;
+	return res;
+}
 
 static void (*pWriteLongHandler)(UINT32, UINT32) = NULL;
 static void (*pWriteWordHandler)(UINT32, UINT16) = NULL;
@@ -67,10 +97,13 @@ void Arm7Exit() // only one cpu supported
 	if (!DebugCPU_ARM7Initted) bprintf(PRINT_ERROR, _T("Arm7Exit called without init\n"));
 #endif
 
-	for (INT32 i = 0; i < 3; i++) {
-		if (membase[i]) {
-			free (membase[i]);
-			membase[i] = NULL;
+	arm7_tlb_invalidate();
+	for (INT32 t = 0; t < 3; t++) {
+		for (UINT32 i = 0; i < L1_COUNT; i++) {
+			if (membase_l1[t][i]) {
+				BurnFree(membase_l1[t][i]);
+				membase_l1[t][i] = NULL;
+			}
 		}
 	}
 
@@ -85,15 +118,27 @@ void Arm7MapMemory(UINT8 *src, UINT32 start, UINT32 finish, INT32 type)
 	if (!DebugCPU_ARM7Initted) bprintf(PRINT_ERROR, _T("Arm7MapMemory called without init\n"));
 	if (start >= MAX_MEMORY || finish >= MAX_MEMORY) bprintf (PRINT_ERROR, _T("Arm7MapMemory memory range unsupported 0x%8.8x-0x%8.8x\n"), start, finish);
 #endif
+	arm7_tlb_invalidate();
 
 	UINT32 len = (finish-start) >> PAGE_SHIFT;
 
 	for (UINT32 i = 0; i < len+1; i++)
 	{
 		UINT32 offset = i + (start >> PAGE_SHIFT);
-		if (type & (1 <<  READ)) membase[ READ][offset] = src + (i << PAGE_SHIFT);
-		if (type & (1 << WRITE)) membase[WRITE][offset] = src + (i << PAGE_SHIFT);
-		if (type & (1 << FETCH)) membase[FETCH][offset] = src + (i << PAGE_SHIFT);
+		if (offset >= PAGE_COUNT) break;
+		UINT32 l1 = offset >> L2_SHIFT;
+		UINT32 l2_idx = offset & L2_MASK;
+		UINT8 *page_ptr = src + (i << PAGE_SHIFT);
+		arm7_tlb_invalidate();
+	for (INT32 t = 0; t < 3; t++) {
+			if (type & (1 << t)) {
+				if (!membase_l1[t][l1]) {
+					membase_l1[t][l1] = (UINT8**)BurnMalloc(L2_COUNT * sizeof(UINT8*));
+					if (membase_l1[t][l1]) memset(membase_l1[t][l1], 0, L2_COUNT * sizeof(UINT8*));
+				}
+				if (membase_l1[t][l1]) membase_l1[t][l1][l2_idx] = page_ptr;
+			}
+		}
 	}
 }
 
@@ -163,8 +208,9 @@ void Arm7WriteByte(UINT32 addr, UINT8 data)
 	bprintf (PRINT_NORMAL, _T("%5.5x, %2.2x wb\n"), addr, data);
 #endif
 
-	if (membase[WRITE][addr >> PAGE_SHIFT] != NULL) {
-		membase[WRITE][addr >> PAGE_SHIFT][addr & PAGE_BYTE_AND] = data;
+	UINT8 *page = arm7_get_page(WRITE, addr);
+	if (page != NULL) {
+		page[addr & PAGE_BYTE_AND] = data;
 		return;
 	}
 
@@ -185,8 +231,9 @@ void Arm7WriteWord(UINT32 addr, UINT16 data)
 	bprintf (PRINT_NORMAL, _T("%5.5x, %8.8x wd\n"), addr, data);
 #endif
 
-	if (membase[WRITE][addr >> PAGE_SHIFT] != NULL) {
-		*((UINT16*)(membase[WRITE][addr >> PAGE_SHIFT] + (addr & PAGE_WORD_AND))) = BURN_ENDIAN_SWAP_INT16(data);
+	UINT8 *page = arm7_get_page(WRITE, addr);
+	if (page != NULL) {
+		*((UINT16*)(page + (addr & PAGE_WORD_AND))) = BURN_ENDIAN_SWAP_INT16(data);
 		return;
 	}
 
@@ -207,8 +254,9 @@ void Arm7WriteLong(UINT32 addr, UINT32 data)
 	bprintf (PRINT_NORMAL, _T("%5.5x, %8.8x wd\n"), addr, data);
 #endif
 
-	if (membase[WRITE][addr >> PAGE_SHIFT] != NULL) {
-		*((UINT32*)(membase[WRITE][addr >> PAGE_SHIFT] + (addr & PAGE_LONG_AND))) = BURN_ENDIAN_SWAP_INT32(data);
+	UINT8 *page = arm7_get_page(WRITE, addr);
+	if (page != NULL) {
+		*((UINT32*)(page + (addr & PAGE_LONG_AND))) = BURN_ENDIAN_SWAP_INT32(data);
 		return;
 	}
 
@@ -230,8 +278,9 @@ UINT8 Arm7ReadByte(UINT32 addr)
 	bprintf (PRINT_NORMAL, _T("%5.5x, rb\n"), addr);
 #endif
 
-	if (membase[ READ][addr >> PAGE_SHIFT] != NULL) {
-		return membase[READ][addr >> PAGE_SHIFT][addr & PAGE_BYTE_AND];
+	UINT8 *page = arm7_get_page(READ, addr);
+	if (page != NULL) {
+		return page[addr & PAGE_BYTE_AND];
 	}
 
 	if (pReadByteHandler) {
@@ -253,8 +302,9 @@ UINT16 Arm7ReadWord(UINT32 addr)
 	bprintf (PRINT_NORMAL, _T("%5.5x, rl\n"), addr);
 #endif
 
-	if (membase[ READ][addr >> PAGE_SHIFT] != NULL) {
-		return BURN_ENDIAN_SWAP_INT16(*((UINT16*)(membase[ READ][addr >> PAGE_SHIFT] + (addr & PAGE_WORD_AND))));
+	UINT8 *page = arm7_get_page(READ, addr);
+	if (page != NULL) {
+		return BURN_ENDIAN_SWAP_INT16(*((UINT16*)(page + (addr & PAGE_WORD_AND))));
 	}
 
 	if (pReadWordHandler) {
@@ -276,8 +326,9 @@ UINT32 Arm7ReadLong(UINT32 addr)
 	bprintf (PRINT_NORMAL, _T("%5.5x, rl\n"), addr);
 #endif
 
-	if (membase[ READ][addr >> PAGE_SHIFT] != NULL) {
-		return BURN_ENDIAN_SWAP_INT32(*((UINT32*)(membase[ READ][addr >> PAGE_SHIFT] + (addr & PAGE_LONG_AND))));
+	UINT8 *page = arm7_get_page(READ, addr);
+	if (page != NULL) {
+		return BURN_ENDIAN_SWAP_INT32(*((UINT32*)(page + (addr & PAGE_LONG_AND))));
 	}
 
 	if (pReadLongHandler) {
@@ -304,8 +355,9 @@ UINT16 Arm7FetchWord(UINT32 addr)
 		Arm7RunEndEatCycles();
 	}
 
-	if (membase[FETCH][addr >> PAGE_SHIFT] != NULL) {
-		return BURN_ENDIAN_SWAP_INT16(*((UINT16*)(membase[FETCH][addr >> PAGE_SHIFT] + (addr & PAGE_WORD_AND))));
+	UINT8 *page = arm7_get_page(FETCH, addr);
+	if (page != NULL) {
+		return BURN_ENDIAN_SWAP_INT16(*((UINT16*)(page + (addr & PAGE_WORD_AND))));
 	}
 
 	// good enough for now...
@@ -333,8 +385,9 @@ UINT32 Arm7FetchLong(UINT32 addr)
 		Arm7RunEndEatCycles();
 	}
 
-	if (membase[FETCH][addr >> PAGE_SHIFT] != NULL) {
-		return BURN_ENDIAN_SWAP_INT32(*((UINT32*)(membase[FETCH][addr >> PAGE_SHIFT] + (addr & PAGE_LONG_AND))));
+	UINT8 *page = arm7_get_page(FETCH, addr);
+	if (page != NULL) {
+		return BURN_ENDIAN_SWAP_INT32(*((UINT32*)(page + (addr & PAGE_LONG_AND))));
 	}
 
 	// good enough for now...
@@ -382,12 +435,14 @@ void Arm7SetIdleLoopAddress(UINT32 address)
 	addr &= MAX_MEMORY_AND;
 
 	// write to rom & ram
-	if (membase[WRITE][addr >> PAGE_SHIFT] != NULL) {
-		membase[WRITE][addr >> PAGE_SHIFT][addr & PAGE_BYTE_AND] = data;
+	UINT8 *wpage = arm7_get_page(WRITE, addr);
+	if (wpage != NULL) {
+		wpage[addr & PAGE_BYTE_AND] = data;
 	}
 
-	if (membase[READ][addr >> PAGE_SHIFT] != NULL) {
-		membase[READ][addr >> PAGE_SHIFT][addr & PAGE_BYTE_AND] = data;
+	UINT8 *rpage = arm7_get_page(READ, addr);
+	if (rpage != NULL) {
+		rpage[addr & PAGE_BYTE_AND] = data;
 	}
 
 	if (pWriteByteHandler) {
@@ -399,10 +454,8 @@ void Arm7Init( INT32 nCPU ) // only one cpu supported
 {
 	DebugCPU_ARM7Initted = 1;
 	
-	for (INT32 i = 0; i < 3; i++) {
-		membase[i] = (UINT8**)malloc(PAGE_COUNT * sizeof(UINT8*));
-		memset(membase[i], 0, PAGE_COUNT * sizeof(UINT8*));
-	}
+	arm7_tlb_invalidate();
+	memset(membase_l1, 0, sizeof(membase_l1));
 
 	CpuCheatRegister(nCPU, &Arm7Config);
 }

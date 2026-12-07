@@ -297,36 +297,41 @@ void NeoDecodeSprites(UINT8* pDest, INT32 nSize)
 		}
 		BurnUpdateProgress(1.0 / nStep, i ? NULL : _T("Preprocessing graphics..."), 0);
 
-		// Pre-process the sprite graphics
-		for (UINT8* pTile = pStart; pTile < pEnd; pTile += 128) {
-			UINT32 data[32];
+		// Pre-process the sprite graphics via 4 KiB stack buffer to avoid uncached VRAM byte reads
+		for (UINT8* pChunk = pStart; pChunk < pEnd; pChunk += 4096) {
+			INT32 chunkBytes = (pEnd - pChunk >= 4096) ? 4096 : (INT32)(pEnd - pChunk);
+			UINT8 chunk[4096];
+			memcpy(chunk, pChunk, (size_t)chunkBytes);
+			for (INT32 off = 0; off < chunkBytes; off += 128) {
+				UINT8* pTile = chunk + off;
+				UINT32 data[32];
 
-			for (INT32 y = 0; y < 16; y++) {
-				UINT32 n = 0;
-				for (INT32 x = 0; x < 8; x++) {
-					UINT32 m = ((pTile[67 + (y << 2)] >> x) & 1) << 3;
-					m |= ((pTile[65 + (y << 2)] >> x) & 1) << 2;
-					m |= ((pTile[66 + (y << 2)] >> x) & 1) << 1;
-					m |= ((pTile[64 + (y << 2)] >> x) & 1) << 0;
+				for (INT32 y = 0; y < 16; y++) {
+					UINT32 n = 0;
+					for (INT32 x = 0; x < 8; x++) {
+						UINT32 m = ((pTile[67 + (y << 2)] >> x) & 1) << 3;
+						m |= ((pTile[65 + (y << 2)] >> x) & 1) << 2;
+						m |= ((pTile[66 + (y << 2)] >> x) & 1) << 1;
+						m |= ((pTile[64 + (y << 2)] >> x) & 1) << 0;
 
-					n |= m << (x << 2);
+						n |= m << (x << 2);
+					}
+					data[(y << 1) + 0] = n;
+
+					n = 0;
+					for (INT32 x = 0; x < 8; x++) {
+						UINT32 m = ((pTile[3 + (y << 2)] >> x) & 1) << 3;
+						m |= ((pTile[1 + (y << 2)] >> x) & 1) << 2;
+						m |= ((pTile[2 + (y << 2)] >> x) & 1) << 1;
+						m |= ((pTile[0 + (y << 2)] >> x) & 1) << 0;
+
+						n |= m << (x << 2);
+					}
+					data[(y << 1) + 1] = n;
 				}
-				data[(y << 1) + 0] = n;
-
-				n = 0;
-				for (INT32 x = 0; x < 8; x++) {
-					UINT32 m = ((pTile[3 + (y << 2)] >> x) & 1) << 3;
-					m |= ((pTile[1 + (y << 2)] >> x) & 1) << 2;
-					m |= ((pTile[2 + (y << 2)] >> x) & 1) << 1;
-					m |= ((pTile[0 + (y << 2)] >> x) & 1) << 0;
-
-					n |= m << (x << 2);
-				}
-				data[(y << 1) + 1] = n;
+				memcpy(pTile, data, 128);
 			}
-			for (INT32 n = 0; n < 32; n++) {
-				((UINT32*)pTile)[n] = data[n];
-			}
+			memcpy(pChunk, chunk, (size_t)chunkBytes);
 		}
 	}
 }

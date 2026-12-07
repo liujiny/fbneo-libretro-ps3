@@ -175,6 +175,7 @@ static timer_struct m_timer[2];
 
 static UINT32 m_sample_rate;
 static INT32 m_chip_volume;
+static INT64 m_chip_volume_rcp = 0;
 
 static UINT8 m_active_osc;
 static UINT8 m_osc_select;
@@ -223,6 +224,7 @@ void ics_2115_set_volume(double volume)
 #endif
 	
 	m_chip_volume = (INT32)((double)(1 << 14) / volume);
+	m_chip_volume_rcp = (m_chip_volume > 0) ? ((1LL << 32) / (INT64)m_chip_volume) : 0;
 }
 
 void ics2115_init(void (*cpu_irq_cb)(INT32), UINT8 *sample_rom, INT32 sample_rom_size)
@@ -272,8 +274,13 @@ void ics2115_init(void (*cpu_irq_cb)(INT32), UINT8 *sample_rom, INT32 sample_rom
 	output_sample_rate = nBurnSoundRate;
 	if (output_sample_rate == 0)
 		output_sample_rate = 44100;
-	else
+	else {
+#ifdef __PSL1GHT__
+		if (output_sample_rate >= 32000)
+			output_sample_rate >>= 1;
+#endif
 		buffer = (INT32*)(BurnMalloc(output_sample_rate /*/ 50*/ * 2 * sizeof(INT32)));
+	}
 
 	BurnTimerInit(&ics2115_timer_cb, NULL);
 
@@ -521,10 +528,22 @@ static inline void update_int_buf(ics2115_voice& voice)
 	voice.int_buf[3] = read_wavetable(voice, curr_addr);
 }
 
+static inline void update_int_buf_linear(ics2115_voice& voice)
+{
+	UINT32 curr_addr = ((voice.osc.saddr << 20) & 0x00FFFFFF) | (voice.osc.acc >> 12);
+
+	if (curr_addr == voice.prev_addr)
+		return;
+
+	voice.int_buf[2] = voice.int_buf[3];
+	voice.prev_addr = curr_addr;
+	voice.int_buf[3] = read_wavetable(voice, curr_addr);
+}
+
 // interpolate sample at playback rate using linear interpolator
 static INT32 get_sample_linear(ics2115_voice& voice)
 {
-	update_int_buf(voice);
+	update_int_buf_linear(voice);
 
 	INT32 diff = voice.int_buf[3] - voice.int_buf[2];
 	UINT16 fract = (voice.osc_conf.bitflags.invert ? ~voice.osc.acc : voice.osc.acc) & 0x0FFF;
@@ -592,9 +611,51 @@ static bool ics2115_fill_output(ics2115_voice& voice, INT32* outputs, INT32 samp
 {
 	bool irq_invalid = false;
 
+#if defined RAMP_DOWN
+	if (!voice.process_sample() && voice.ramp == 0)
+		return false;
+#else
+	if (!voice.process_sample())
+		return false;
+#endif
+
 #if !defined INTERPOLATE_AS_HARDWARE
 
 	UINT32 count = sample_count;
+	const bool use_linear = (nInterpolation < 3);
+
+#if !defined RAMP_DOWN
+	if (outputs != 0 && voice.osc_conf.bitflags.stop &&
+		(voice.vol_ctrl.bitflags.done || voice.vol_ctrl.bitflags.stop || voice.vol.add == 0))
+	{
+		if (voice.process_sample()) {
+			INT32 volacc = (voice.vol.acc >> 14) & 0x00000FFF;
+#if defined DO_PANNING
+			INT32 vleft  = volacc - m_panlaw[255 - voice.vol.pan]; vleft  = vleft  > 0 ? m_volume[vleft]  : 0;
+			INT32 vright = volacc - m_panlaw[      voice.vol.pan]; vright = vright > 0 ? m_volume[vright] : 0;
+			if (vleft || vright) {
+				INT32 sample = use_linear ? get_sample_linear(voice) : get_sample_cubic(voice);
+				INT32 add_l = (sample * vleft)  >> (5 + volume_bits - 16);
+				INT32 add_r = (sample * vright) >> (5 + volume_bits - 16);
+				for (INT32 i = 0; i < samples; i++, outputs += 2) {
+					outputs[0] += add_l;
+					outputs[1] += add_r;
+				}
+			}
+#else
+			UINT16 volume = m_volume[volacc];
+			if (volume) {
+				INT32 sample = use_linear ? get_sample_linear(voice) : get_sample_cubic(voice);
+				INT32 add = (sample * volume) >> (5 + volume_bits - 16);
+				for (INT32 i = 0; i < samples; i++) {
+					outputs[i] += add;
+				}
+			}
+#endif
+		}
+		return false;
+	}
+#endif
 
 #endif
 
@@ -614,6 +675,11 @@ static bool ics2115_fill_output(ics2115_voice& voice, INT32* outputs, INT32 samp
 		return irq_invalid;
 	}
 
+#if defined DO_PANNING
+	const INT32 pan_l = m_panlaw[255 - voice.vol.pan];
+	const INT32 pan_r = m_panlaw[      voice.vol.pan];
+#endif
+
 	for (INT32 i = 0; i < samples; i++)
 	{
 		if (voice.process_sample())
@@ -624,19 +690,23 @@ static bool ics2115_fill_output(ics2115_voice& voice, INT32* outputs, INT32 samp
 
 #if defined RAMP_DOWN
 
-			INT32 vleft  = volacc - m_panlaw[255 - voice.vol.pan]; vleft  = vleft  > 0 ? (m_volume[vleft]  * voice.ramp >> RAMP_BITS) : 0;
-			INT32 vright = volacc - m_panlaw[      voice.vol.pan]; vright = vright > 0 ? (m_volume[vright] * voice.ramp >> RAMP_BITS) : 0;
+			INT32 vleft  = volacc - pan_l; vleft  = vleft  > 0 ? (m_volume[vleft]  * voice.ramp >> RAMP_BITS) : 0;
+			INT32 vright = volacc - pan_r; vright = vright > 0 ? (m_volume[vright] * voice.ramp >> RAMP_BITS) : 0;
 
 #else
 
-			INT32 vleft  = volacc - m_panlaw[255 - voice.vol.pan]; vleft  = vleft  > 0 ? m_volume[vleft]  : 0;
-			INT32 vright = volacc - m_panlaw[      voice.vol.pan]; vright = vright > 0 ? m_volume[vright] : 0;
+			INT32 vleft  = volacc - pan_l; vleft  = vleft  > 0 ? m_volume[vleft]  : 0;
+			INT32 vright = volacc - pan_r; vright = vright > 0 ? m_volume[vright] : 0;
 
 #endif
 
 			if (vleft || vright)
 			{
+#if !defined INTERPOLATE_AS_HARDWARE
+				INT32 sample = use_linear ? get_sample_linear(voice) : get_sample_cubic(voice);
+#else
 				INT32 sample = get_sample(voice);
+#endif
 
 				outputs[0] += ((sample * vleft)  >> (5 + volume_bits - 16));
 				outputs[1] += ((sample * vright) >> (5 + volume_bits - 16));
@@ -656,7 +726,11 @@ static bool ics2115_fill_output(ics2115_voice& voice, INT32* outputs, INT32 samp
 
 #endif
 			if (volume)
+#if !defined INTERPOLATE_AS_HARDWARE
+				*outputs += ((use_linear ? get_sample_linear(voice) : get_sample_cubic(voice)) * volume) >> (5 + volume_bits - 16);
+#else
 				*outputs += (get_sample(voice) * volume) >> (5 + volume_bits - 16);
+#endif
 
 			outputs++;
 #endif
@@ -685,15 +759,27 @@ static bool ics2115_fill_output(ics2115_voice& voice, INT32* outputs, INT32 samp
 
 static void ics2115_render(INT16* outputs, INT32 samples)
 {
+#ifdef __PSL1GHT__
+	const bool half_rate = (nBurnSoundRate >= 32000 && output_sample_rate == (nBurnSoundRate >> 1));
+	static INT32 s_half_odd = 1;
+	INT32 render_samples = samples;
+	if (half_rate) {
+		render_samples = (samples + s_half_odd) >> 1;
+		s_half_odd ^= 1;
+	}
+#else
+	const INT32 render_samples = samples;
+#endif
+
 #if defined DO_PANNING
 
 	if (buffer)
-		memset(buffer, 0, samples * sizeof(INT32) * 2);
+		memset(buffer, 0, render_samples * sizeof(INT32) * 2);
 
 #else
 
 	if (buffer)
-		memset(buffer, 0, samples * sizeof(INT32));
+		memset(buffer, 0, render_samples * sizeof(INT32));
 
 #endif
 
@@ -706,32 +792,100 @@ static void ics2115_render(INT16* outputs, INT32 samples)
 	bool irq_invalid = false;
 
 	for (INT32 osc = 0; osc <= m_active_osc; osc++)
-		irq_invalid |= ics2115_fill_output(m_voice[osc], buffer, samples);
+		irq_invalid |= ics2115_fill_output(m_voice[osc], buffer, render_samples);
 
 	if (nBurnSoundRate)
 	{
+		INT64 rcp = m_chip_volume_rcp;
+		if (rcp == 0 && m_chip_volume > 0) {
+			rcp = (1LL << 32) / (INT64)m_chip_volume;
+			m_chip_volume_rcp = rcp;
+		}
 
+#ifdef __PSL1GHT__
+		if (half_rate) {
+#if defined DO_PANNING
+			INT32 out_pairs = 0;
+			for (INT32 i = 0; i < render_samples && out_pairs < samples; i++) {
+				INT16 l = (rcp > 0)
+					? BURN_SND_CLIP((INT32)(((INT64)buffer[(i << 1)    ] * rcp) >> 32))
+					: BURN_SND_CLIP(buffer[(i << 1)    ] / m_chip_volume);
+				INT16 r = (rcp > 0)
+					? BURN_SND_CLIP((INT32)(((INT64)buffer[(i << 1) + 1] * rcp) >> 32))
+					: BURN_SND_CLIP(buffer[(i << 1) + 1] / m_chip_volume);
+				outputs[out_pairs * 2    ] = l;
+				outputs[out_pairs * 2 + 1] = r;
+				out_pairs++;
+				if (out_pairs < samples) {
+					outputs[out_pairs * 2    ] = l;
+					outputs[out_pairs * 2 + 1] = r;
+					out_pairs++;
+				}
+			}
+			while (out_pairs < samples) {
+				outputs[out_pairs * 2    ] = outputs[(out_pairs - 1) * 2    ];
+				outputs[out_pairs * 2 + 1] = outputs[(out_pairs - 1) * 2 + 1];
+				out_pairs++;
+			}
+#else
+			INT32 out_pairs = 0;
+			for (INT32 i = 0; i < render_samples && out_pairs < samples; i++) {
+				INT16 s = (rcp > 0)
+					? BURN_SND_CLIP((INT32)(((INT64)buffer[i] * rcp) >> 32))
+					: BURN_SND_CLIP(buffer[i] / m_chip_volume);
+				outputs[out_pairs * 2    ] = s;
+				outputs[out_pairs * 2 + 1] = s;
+				out_pairs++;
+				if (out_pairs < samples) {
+					outputs[out_pairs * 2    ] = s;
+					outputs[out_pairs * 2 + 1] = s;
+					out_pairs++;
+				}
+			}
+			while (out_pairs < samples) {
+				outputs[out_pairs * 2    ] = outputs[(out_pairs - 1) * 2    ];
+				outputs[out_pairs * 2 + 1] = outputs[(out_pairs - 1) * 2 + 1];
+				out_pairs++;
+			}
+#endif
+		} else
+#endif
+		{
 #if defined DO_PANNING
 
-		for (INT32 i = (samples - 1) << 1; i >= 0; i -= 2)
-		{
-			outputs[i    ] = BURN_SND_CLIP(buffer[i    ] / m_chip_volume);
-			outputs[i + 1] = BURN_SND_CLIP(buffer[i + 1] / m_chip_volume);
+		if (rcp > 0) {
+			for (INT32 i = (samples - 1) << 1; i >= 0; i -= 2)
+			{
+				outputs[i    ] = BURN_SND_CLIP((INT32)(((INT64)buffer[i    ] * rcp) >> 32));
+				outputs[i + 1] = BURN_SND_CLIP((INT32)(((INT64)buffer[i + 1] * rcp) >> 32));
+			}
+		} else {
+			for (INT32 i = (samples - 1) << 1; i >= 0; i -= 2)
+			{
+				outputs[i    ] = BURN_SND_CLIP(buffer[i    ] / m_chip_volume);
+				outputs[i + 1] = BURN_SND_CLIP(buffer[i + 1] / m_chip_volume);
+			}
 		}
 
 #else
 
-		for (INT32 i = samples - 1; i >= 0; i--)
-			outputs[i << 1] = outputs[(i << 1) + 1] = BURN_SND_CLIP(buffer[i] / m_chip_volume);
+		if (rcp > 0) {
+			for (INT32 i = samples - 1; i >= 0; i--)
+				outputs[i << 1] = outputs[(i << 1) + 1] = BURN_SND_CLIP((INT32)(((INT64)buffer[i] * rcp) >> 32));
+		} else {
+			for (INT32 i = samples - 1; i >= 0; i--)
+				outputs[i << 1] = outputs[(i << 1) + 1] = BURN_SND_CLIP(buffer[i] / m_chip_volume);
+		}
 
 #endif
+		}
 
 	}
 
 	if (irq_invalid)
 		ics2115_recalc_irq();
 
-	sample_count += sample_count * samples;
+	sample_count += sample_count * render_samples;
 }
 
 #if defined INTERPOLATE_AS_HARDWARE

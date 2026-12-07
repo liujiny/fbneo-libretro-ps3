@@ -21,6 +21,9 @@ Port to FBA by OopsWare
 
 #include "cps3.h"
 #include "sh2_intf.h"
+#if defined(__PS3__) && defined(__PSL1GHT__)
+#include <rsx/rsx.h>
+#endif
 
 #define	BE_GFX		1
 #define BE_GFX_CRAM 0   // do not touch!
@@ -34,6 +37,9 @@ static UINT8 *RomBios;
 static UINT8 *RomGame;
 static UINT8 *RomGame_D;
 static UINT8 *RomUser;
+#ifdef __PS3__
+static bool g_cps3_romuser_in_vram = false;
+#endif
 
 static UINT8 *RamMain;
 static UINT32 *RamSpr;
@@ -1191,13 +1197,32 @@ INT32 cps3Init()
 	INT32 nLen = MemEnd - (UINT8 *)0;
 #ifdef __PS3__
 	bprintf(PRINT_IMPORTANT, _T("[FBNeo] CPS3 compact layout: data=%u, shared-program=%u, saved=%u, main=%d bytes\n"), cps3_data_rom_size, 0x1000000, 0x1000000, nLen);
-	RomUser = (UINT8 *)BurnMalloc(cps3_data_rom_size);
+	g_cps3_romuser_in_vram = false;
+#ifdef __PSL1GHT__
+	RomUser = (UINT8 *)rsxMemalign(128, cps3_data_rom_size);
+	if (RomUser != NULL) {
+		g_cps3_romuser_in_vram = true;
+		bprintf(PRINT_IMPORTANT, _T("[FBNeo] CPS3 RomUser placed in RSX VRAM (%u bytes)\n"), cps3_data_rom_size);
+	}
+#endif
+	if (RomUser == NULL) {
+		RomUser = (UINT8 *)BurnMalloc(cps3_data_rom_size);
+	}
 	RomGame_D = (UINT8 *)BurnMalloc(0x1000000);
 	RomGame = RomGame_D; // decrypt in place on PS3, saving 16 MiB
 	Mem = (UINT8 *)BurnMalloc(nLen);
 	if (RomUser == NULL || RomGame_D == NULL || Mem == NULL) {
 		bprintf(PRINT_ERROR, _T("[FBNeo] CPS3 compact allocation FAILED: user=%p program=%p main=%p\n"), RomUser, RomGame_D, Mem);
-		BurnFree(RomUser); BurnFree(RomGame_D); BurnFree(Mem);
+		if (g_cps3_romuser_in_vram) {
+#ifdef __PSL1GHT__
+			rsxFree(RomUser);
+#endif
+			RomUser = NULL;
+			g_cps3_romuser_in_vram = false;
+		} else {
+			BurnFree(RomUser);
+		}
+		BurnFree(RomGame_D); BurnFree(Mem);
 		RomGame = NULL;
 		return 1;
 	}
@@ -1388,7 +1413,15 @@ INT32 cps3Exit()
 	Sh2Exit();
 	
 #ifdef __PS3__
-	BurnFree(RomUser);
+	if (g_cps3_romuser_in_vram) {
+#ifdef __PSL1GHT__
+		rsxFree(RomUser);
+#endif
+		RomUser = NULL;
+		g_cps3_romuser_in_vram = false;
+	} else {
+		BurnFree(RomUser);
+	}
 	BurnFree(RomGame_D);
 	RomGame = NULL;
 #endif
