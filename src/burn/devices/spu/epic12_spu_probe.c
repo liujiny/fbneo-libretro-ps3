@@ -777,13 +777,80 @@ static unsigned execute_batch(void){
 #endif
 }
 #endif
-int main(uint64_t arg1,uint64_t arg2,uint64_t arg3,uint64_t arg4){
- (void)arg2;(void)arg3;(void)arg4;
-#if EPIC12_SPU_INTERNAL_PROFILE
- spu_write_decrementer(0xffffffffu);
+#if EPIC12_SPU_BELL && EPIC12_SPU_BATCH
+#define E12_BELL_DEC_TICKS 79800u /* ~1 ms fallback wake @ 79.8 MHz SPU timebase */
+static struct E12SpuBell bell_ls __attribute__((aligned(128)));
+static struct E12SpuEcho echo_ls __attribute__((aligned(128)));
+static inline void bell_echo_put(uint64_t echo_ea){
+ mfc_putf(&echo_ls,echo_ea,sizeof(echo_ls),0,0,0);
+ wait_tag(0);
+}
 #endif
+int main(uint64_t arg1,uint64_t arg2,uint64_t arg3,uint64_t arg4){
+ (void)arg3;(void)arg4;
 #if EPIC12_SPU_LUT
  init_luts();
+#endif
+#if EPIC12_SPU_BELL && EPIC12_SPU_BATCH
+ const uint64_t bell_ea=arg1,echo_ea=arg2;
+ uint32_t last_seq=0;
+ for(unsigned i=0;i<17;++i)echo_ls.profile[i]=0;
+ echo_ls.state=E12_BELL_RUNNING;
+ echo_ls.seq=0;echo_ls.status=0;echo_ls.completed=0;
+ echo_ls.vector_pixels=0;echo_ls.scalar_pixels=0;
+ bell_echo_put(echo_ea);
+ spu_write_event_mask(MFC_LLR_LOST_EVENT|MFC_DECREMENTER_EVENT);
+ spu_write_event_ack(MFC_LLR_LOST_EVENT|MFC_DECREMENTER_EVENT);
+ spu_write_decrementer(E12_BELL_DEC_TICKS);
+ for(;;){
+  mfc_getllar(&bell_ls,bell_ea,0,0);
+  (void)mfc_read_atomic_status();
+  if(bell_ls.quit)break;
+  if(bell_ls.seq==last_seq){
+   uint32_t ev=spu_read_event_status();
+   spu_write_event_ack(ev);
+   if(ev&MFC_DECREMENTER_EVENT)spu_write_decrementer(E12_BELL_DEC_TICKS);
+   continue;
+  }
+#if EPIC12_SPU_INTERNAL_PROFILE
+  spu_write_decrementer(0xffffffffu);
+  E12_MARK(service_begin);
+  for(unsigned i=0;i<17;++i)batch.reserved[i]=0;
+#endif
+  batch.magic=bell_ls.magic;
+  batch.sequence=bell_ls.seq;
+  batch.count=bell_ls.count;
+  batch.jobs_ea=bell_ls.jobs_ea;
+  batch.rows_ea=bell_ls.rows_ea;
+  batch.reserved[E12_SPU_ROW_MAP_EPOCH]=bell_ls.row_map_epoch;
+  batch.reserved[18]=bell_ls.band_y0;
+  batch.reserved[19]=bell_ls.band_y1;
+  uint32_t st=execute_batch();
+#if EPIC12_SPU_INTERNAL_PROFILE
+  E12_ADD(5,service_begin);
+  for(unsigned i=0;i<17;++i)echo_ls.profile[i]=batch.reserved[i];
+#endif
+  last_seq=bell_ls.seq;
+  echo_ls.state=E12_BELL_RUNNING;
+  echo_ls.status=st;
+  echo_ls.completed=batch.completed;
+  echo_ls.vector_pixels=batch.vector_pixels;
+  echo_ls.scalar_pixels=batch.scalar_pixels;
+  echo_ls.seq=last_seq;
+  bell_echo_put(echo_ea);
+  if(spu_stat_event_status()){
+   uint32_t stale=spu_read_event_status();
+   spu_write_event_ack(stale);
+  }
+  spu_write_decrementer(E12_BELL_DEC_TICKS);
+ }
+ echo_ls.state=E12_BELL_EXITED;
+ bell_echo_put(echo_ea);
+ sys_spu_thread_exit(0);return 0;
+#else
+ (void)arg2;
+#if EPIC12_SPU_INTERNAL_PROFILE
+ spu_write_decrementer(0xffffffffu);
 #endif
  for(;;){unsigned signal=spu_readch(SPU_RdSigNotify1);if(!signal)break;
 #if EPIC12_SPU_BATCH
@@ -804,4 +871,5 @@ int main(uint64_t arg1,uint64_t arg2,uint64_t arg3,uint64_t arg4){
 #endif
  }
  sys_spu_thread_exit(0);return 0;
+#endif
 }

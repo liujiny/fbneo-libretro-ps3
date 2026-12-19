@@ -9,6 +9,9 @@
 #include <sys/sys_time.h>
 #include <sys/process.h>
 #include "spu/epic12_spu_batch_protocol.h"
+#if EPIC12_SPU_BELL
+#include <sys/timer.h>
+#endif
 #include "epic12_spu_image.h"
 #if EPIC12_SPU_MULTI_WORKERS > 1
 #include "e12_split_planner.h"
@@ -86,11 +89,21 @@ extern unsigned long long epic12_blit_pixels;
 static void gfx_draw(UINT32 *addr);
 static inline int e12_min(int a,int b){return a<b?a:b;}
 static inline int e12_max(int a,int b){return a>b?a:b;}
+#if EPIC12_SPU_BELL
+#if EPIC12_SPU_MULTI_WORKERS > 1
+static E12SpuBell e12_bells[EPIC12_SPU_MULTI_WORKERS] __attribute__((aligned(128)));
+static E12SpuEcho e12_echoes[EPIC12_SPU_MULTI_WORKERS] __attribute__((aligned(128)));
+#else
+static E12SpuBell e12_bells[1] __attribute__((aligned(128)));
+static E12SpuEcho e12_echoes[1] __attribute__((aligned(128)));
+#endif
+#else
 #if EPIC12_SPU_MULTI_WORKERS > 1
 static E12SpuBatch e12_batches[EPIC12_SPU_MULTI_WORKERS] __attribute__((aligned(128)));
 #define e12_batch (e12_batches[0])
 #else
 static E12SpuBatch e12_batch;
+#endif
 #endif
 #if EPIC12_SPU_BATCH_REPLACE
 static E12SpuJob e12_jobs_buf[2][E12_SPU_BATCH_CAP] __attribute__((aligned(128)));
@@ -128,6 +141,58 @@ struct E12BatchRuntime {
  int x0,y0,x1,y1;
  FILE *log;
  static void fence(){__asm__ __volatile__("sync":::"memory");}
+#if EPIC12_SPU_BELL
+ static inline void release_fence(){__asm__ __volatile__("lwsync":::"memory");}
+ static inline void acquire_fence(){__asm__ __volatile__("lwsync":::"memory");}
+ static inline void ppe_spin_hint(){__asm__ __volatile__("or 1,1,1; or 2,2,2":::"memory");}
+ void wait_inflight(){
+  if(!inflight_workers)return;
+#if EPIC12_SPU_PROFILE
+  E12ProfileScope wait_scope(3);
+#endif
+  bool timed_out=false;
+  uint64_t t0=0;
+  unsigned spins=0;
+  for(unsigned w=0;w<inflight_workers;++w){
+   while(e12_echoes[w].seq!=inflight_seq){
+    ppe_spin_hint();
+    if((++spins&255u)==0u){
+     if(!t0)t0=sys_time_get_system_time();
+     uint64_t elapsed=sys_time_get_system_time()-t0;
+     if(elapsed>5000000ULL){timed_out=true;break;}
+     if(elapsed>200ULL)sys_timer_usleep(30);
+    }
+   }
+   if(timed_out)break;
+  }
+  acquire_fence();
+  bool good=!timed_out;
+  if(good){
+   if(inflight_workers>1){
+    for(unsigned w=0;w<inflight_workers;++w){
+     if(e12_echoes[w].status!=0){good=false;break;}
+     vector_pixels+=e12_echoes[w].vector_pixels;
+     scalar_pixels+=e12_echoes[w].scalar_pixels;
+    }
+   }else{
+    good=(e12_echoes[0].status==0 && e12_echoes[0].completed==inflight_count);
+    vector_pixels+=e12_echoes[0].vector_pixels;
+    scalar_pixels+=e12_echoes[0].scalar_pixels;
+   }
+  }
+  if(!good){
+   ++failed;
+   if(log){fprintf(log,"batch_failed=%u timeout=%u status=%u completed=%u/%u workers=%u\n",inflight_seq,(unsigned)timed_out,e12_echoes[0].status,e12_echoes[0].completed,inflight_count,inflight_workers);fflush(log);}
+   inflight_workers=0;
+   shutdown();
+   sys_process_exit(1);
+  }
+#if EPIC12_SPU_PROFILE && EPIC12_SPU_INTERNAL_PROFILE
+  if(e12_profile_row)for(unsigned i=0;i<17;++i)e12_profile_row->spu[i]+=e12_echoes[0].profile[i];
+#endif
+  inflight_workers=0;
+ }
+#else
  void wait_inflight(){
   if(!inflight_workers)return;
 #if EPIC12_SPU_PROFILE
@@ -172,12 +237,38 @@ struct E12BatchRuntime {
 #endif
   inflight_workers=0;
  }
+#endif
  void shutdown(){
   wait_inflight();
   ready=false;
 #if EPIC12_SPU_E13Q
   e13q_runtime.stop();
 #endif
+#if EPIC12_SPU_BELL
+  if(started){
+   const unsigned n=(EPIC12_SPU_MULTI_WORKERS>1)?(unsigned)EPIC12_SPU_MULTI_WORKERS:1u;
+   for(unsigned w=0;w<n;++w)e12_bells[w].quit=1u;
+   release_fence();
+   if(!++sequence)++sequence;
+   for(unsigned w=0;w<n;++w)e12_bells[w].seq=sequence;
+   uint64_t t0=sys_time_get_system_time();
+   bool all_exited=false;
+   while(sys_time_get_system_time()-t0<100000ULL){
+    all_exited=true;
+    for(unsigned w=0;w<n;++w){
+     if(e12_echoes[w].state!=E12_BELL_EXITED){all_exited=false;break;}
+    }
+    if(all_exited)break;
+    sys_timer_usleep(1000);
+   }
+   int rc=0;
+   if(!all_exited)rc=sys_spu_thread_group_terminate(group,0);
+   int cause=0,status=0;
+   if(!rc)rc=sys_spu_thread_group_join(group,&cause,&status);
+   if(log){fprintf(log,"stop rc=%08x cause=%d status=%d graceful=%u\n",rc,cause,status,(unsigned)all_exited);fflush(log);}
+   if(rc)sys_process_exit(1);started=false;
+  }
+#else
   if(started){int rc=sys_spu_thread_group_terminate(group,0);int cause=0,status=0;
    if(!rc)rc=sys_spu_thread_group_join(group,&cause,&status);
    if(log){fprintf(log,"stop rc=%08x cause=%d status=%d\n",rc,cause,status);fflush(log);}
@@ -191,6 +282,7 @@ struct E12BatchRuntime {
 #else
   if(connected){sys_spu_thread_disconnect_event(thread,SYS_SPU_THREAD_EVENT_USER,E12_SPU_EVENT_PORT);connected=false;}
 #endif
+#endif
   if(group_ok){int rc=sys_spu_thread_group_destroy(group);if(log)fprintf(log,"group_destroy=%08x\n",rc);if(rc)sys_process_exit(1);group_ok=false;}
   if(image_ok){int rc=sys_spu_image_close(&image);if(log)fprintf(log,"image_close=%08x\n",rc);image_ok=false;}
   if(queue_ok){int rc=sys_event_queue_destroy(queue,0);if(log)fprintf(log,"queue_destroy=%08x\n",rc);queue_ok=false;}
@@ -201,9 +293,46 @@ struct E12BatchRuntime {
 #else
   log=0;
 #endif
-  if(log){fprintf(log,"stage32 split-on-hazard SPU batch; replace=%u workers=%u image=%u\n",(unsigned)EPIC12_SPU_BATCH_REPLACE,(unsigned)EPIC12_SPU_MULTI_WORKERS,(unsigned)sizeof(e12_spu_image));fflush(log);}
+  if(log){fprintf(log,"stage32 split-on-hazard SPU batch; replace=%u workers=%u bell=%u image=%u\n",(unsigned)EPIC12_SPU_BATCH_REPLACE,(unsigned)EPIC12_SPU_MULTI_WORKERS,(unsigned)EPIC12_SPU_BELL,(unsigned)sizeof(e12_spu_image));fflush(log);}
   int rc=sys_spu_image_import(&image,e12_spu_image,SYS_SPU_IMAGE_DIRECT);if(rc)return init_fail(rc);image_ok=true;
   sys_spu_thread_group_attribute_t ga;sys_spu_thread_group_attribute_initialize(ga);sys_spu_thread_group_attribute_name(ga,"epic12-batch");
+#if EPIC12_SPU_BELL
+  const unsigned n=(EPIC12_SPU_MULTI_WORKERS>1)?(unsigned)EPIC12_SPU_MULTI_WORKERS:1u;
+  memset(e12_bells,0,sizeof(e12_bells));
+  memset(e12_echoes,0,sizeof(e12_echoes));
+  rc=sys_spu_thread_group_create(&group,n,100,&ga);if(rc)return init_fail(rc);group_ok=true;
+  for(unsigned w=0;w<n;++w){
+   char tname[32];snprintf(tname,sizeof(tname),"epic12-batch-%u",w);
+   sys_spu_thread_attribute_t ta;sys_spu_thread_attribute_initialize(ta);sys_spu_thread_attribute_name(ta,tname);
+   sys_spu_thread_argument_t args;sys_spu_thread_argument_initialize(args);
+   args.arg1=(uint64_t)(uintptr_t)&e12_bells[w];
+   args.arg2=(uint64_t)(uintptr_t)&e12_echoes[w];
+#if EPIC12_SPU_MULTI_WORKERS > 1
+   rc=sys_spu_thread_initialize(&threads[w],group,w,&image,&ta,&args);if(rc)return init_fail(rc);
+#else
+   rc=sys_spu_thread_initialize(&thread,group,0,&image,&ta,&args);if(rc)return init_fail(rc);
+#endif
+  }
+#if EPIC12_SPU_MULTI_WORKERS > 1
+  thread=threads[0];
+#endif
+  rc=sys_spu_thread_group_start(group);if(rc)return init_fail(rc);started=true;
+  {
+   uint64_t t0=sys_time_get_system_time();
+   bool all_ready=false;
+   while(sys_time_get_system_time()-t0<2000000ULL){
+    all_ready=true;
+    for(unsigned w=0;w<n;++w){
+     if(e12_echoes[w].state!=E12_BELL_RUNNING){all_ready=false;break;}
+    }
+    if(all_ready)break;
+    sys_timer_usleep(100);
+   }
+   acquire_fence();
+   if(!all_ready)return init_fail(-1);
+  }
+  ready=true;
+#else
 #if EPIC12_SPU_MULTI_WORKERS > 1
   rc=sys_spu_thread_group_create(&group,EPIC12_SPU_MULTI_WORKERS,100,&ga);if(rc)return init_fail(rc);group_ok=true;
   sys_event_queue_attribute_t qa;sys_event_queue_attribute_initialize(qa);qa.attr_protocol=SYS_SYNC_PRIORITY;qa.type=SYS_PPU_QUEUE;
@@ -227,6 +356,7 @@ struct E12BatchRuntime {
   rc=sys_spu_thread_connect_event(thread,queue,SYS_SPU_THREAD_EVENT_USER,E12_SPU_EVENT_PORT);if(rc)return init_fail(rc);connected=true;
 #endif
   rc=sys_spu_thread_group_start(group);if(rc)return init_fail(rc);started=ready=true;
+#endif
 #if EPIC12_SPU_E13Q
   const bool triple_ready=e13q_runtime.start(e13q_live_image);
   if(log)fprintf(log,"three_ready=%u\n",(unsigned)triple_ready);
@@ -308,6 +438,53 @@ static void epic12_spu_batch_flush(unsigned reason=9){
  for (unsigned s = 0; s < nsegs; ++s) {
   const E12PlanSeg &seg = segs[s];
   const unsigned seg_count = (unsigned)seg.end - (unsigned)seg.start;
+#if EPIC12_SPU_BELL
+  if (!++r.sequence) ++r.sequence;
+  const uint32_t seq = r.sequence;
+  const uint32_t jobs_ea = (uint32_t)(uintptr_t)&e12_jobs[seg.start];
+  const uint32_t rows_ea = (uint32_t)(uintptr_t)e12_rows;
+#if defined(EPIC12_CACHE_SPU_ROWS)
+  const uint32_t epoch = mapped_generation;
+#else
+  const uint32_t epoch = 0u;
+#endif
+  unsigned workers_used = 1u;
+  if (seg.multi && seg.workers > 1u) {
+   workers_used = seg.workers;
+   batch_used_multi = true;
+   ++e12_segs_multi;
+   e12_jobs_multi += seg_count;
+   for (unsigned w = 0; w < workers_used; ++w) {
+    e12_bells[w].magic = E12_SPU_BATCH_MAGIC;
+    e12_bells[w].count = seg_count;
+    e12_bells[w].jobs_ea = jobs_ea;
+    e12_bells[w].rows_ea = rows_ea;
+    e12_bells[w].row_map_epoch = epoch;
+    e12_bells[w].band_y0 = seg.bands[w];
+    e12_bells[w].band_y1 = seg.bands[w + 1];
+   }
+   E12BatchRuntime::release_fence();
+   for (unsigned w = 0; w < workers_used; ++w) {
+    e12_bells[w].seq = seq;
+   }
+  } else {
+   ++e12_segs_single;
+   e12_jobs_single += seg_count;
+   e12_bells[0].magic = E12_SPU_BATCH_MAGIC;
+   e12_bells[0].count = seg_count;
+   e12_bells[0].jobs_ea = jobs_ea;
+   e12_bells[0].rows_ea = rows_ea;
+   e12_bells[0].row_map_epoch = epoch;
+   e12_bells[0].band_y0 = 0;
+   e12_bells[0].band_y1 = 0;
+   E12BatchRuntime::release_fence();
+   e12_bells[0].seq = seq;
+  }
+  ++e12_segs_total;
+  r.inflight_workers = workers_used;
+  r.inflight_seq = seq;
+  r.inflight_count = seg_count;
+#else
   memset(&e12_batches[0], 0, sizeof(e12_batches[0]));
   e12_batches[0].magic = E12_SPU_BATCH_MAGIC;
   e12_batches[0].sequence = ++r.sequence;
@@ -352,6 +529,7 @@ static void epic12_spu_batch_flush(unsigned reason=9){
   r.inflight_workers = workers_used;
   r.inflight_seq = e12_batches[0].sequence;
   r.inflight_count = seg_count;
+#endif
   if (s + 1u < nsegs || reason != 3u) {
    r.wait_inflight();
   }
@@ -361,6 +539,27 @@ static void epic12_spu_batch_flush(unsigned reason=9){
  } else if (count >= 12u && height >= 12u) {
   ++r.skip_overlap;
  }
+#else
+#if EPIC12_SPU_BELL
+ if(!++r.sequence)++r.sequence;
+ const uint32_t seq=r.sequence;
+ e12_bells[0].magic=E12_SPU_BATCH_MAGIC;
+ e12_bells[0].count=count;
+ e12_bells[0].jobs_ea=(uint32_t)(uintptr_t)e12_jobs;
+ e12_bells[0].rows_ea=(uint32_t)(uintptr_t)e12_rows;
+#if defined(EPIC12_CACHE_SPU_ROWS)
+ e12_bells[0].row_map_epoch=mapped_generation;
+#else
+ e12_bells[0].row_map_epoch=0u;
+#endif
+ e12_bells[0].band_y0=0;
+ e12_bells[0].band_y1=0;
+ E12BatchRuntime::release_fence();
+ e12_bells[0].seq=seq;
+ r.inflight_workers=1;
+ r.inflight_seq=seq;
+ r.inflight_count=count;
+ if(reason!=3)r.wait_inflight();
 #else
  memset(&e12_batch,0,sizeof(e12_batch));e12_batch.magic=E12_SPU_BATCH_MAGIC;
  e12_batch.sequence=++r.sequence;e12_batch.count=count;e12_batch.jobs_ea=(uint32_t)(uintptr_t)e12_jobs;
@@ -376,11 +575,44 @@ static void epic12_spu_batch_flush(unsigned reason=9){
  r.inflight_count=count;
  if(reason!=3)r.wait_inflight();
 #endif
+#endif
  r.active_buf^=1;
  r.count=0;++r.batches;
  (void)width;(void)height;
 #else
  /* Shadow verification path (EPIC12_SPU_BATCH_REPLACE == 0) */
+#if EPIC12_SPU_BELL
+ if(!++r.sequence)++r.sequence;
+ const uint32_t seq=r.sequence;
+ e12_bells[0].magic=E12_SPU_BATCH_MAGIC;
+ e12_bells[0].count=count;
+ e12_bells[0].jobs_ea=(uint32_t)(uintptr_t)e12_jobs;
+ e12_bells[0].rows_ea=(uint32_t)(uintptr_t)e12_rows;
+#if defined(EPIC12_CACHE_SPU_ROWS)
+ e12_bells[0].row_map_epoch=mapped_generation;
+#else
+ e12_bells[0].row_map_epoch=0u;
+#endif
+ e12_bells[0].band_y0=0;
+ e12_bells[0].band_y1=0;
+ E12BatchRuntime::release_fence();
+ uint64_t begin=sys_time_get_system_time();
+ e12_bells[0].seq=seq;
+ bool timed_out=false;
+ unsigned spins=0;
+ while(e12_echoes[0].seq!=seq){
+  E12BatchRuntime::ppe_spin_hint();
+  if((++spins&255u)==0u){
+   uint64_t elapsed=sys_time_get_system_time()-begin;
+   if(elapsed>5000000ULL){timed_out=true;break;}
+   if(elapsed>200ULL)sys_timer_usleep(30);
+  }
+ }
+ r.spu_us+=sys_time_get_system_time()-begin;
+ E12BatchRuntime::acquire_fence();
+ bool good=(!timed_out && e12_echoes[0].status==0 && e12_echoes[0].completed==count);
+ if(!good){++r.failed;if(r.log){fprintf(r.log,"batch_failed=%u timeout=%u status=%u completed=%u/%u\n",seq,(unsigned)timed_out,e12_echoes[0].status,e12_echoes[0].completed,count);fflush(r.log);}r.shutdown();}
+#else
  memset(&e12_batch,0,sizeof(e12_batch));e12_batch.magic=E12_SPU_BATCH_MAGIC;
  e12_batch.sequence=++r.sequence;e12_batch.count=count;e12_batch.jobs_ea=(uint32_t)(uintptr_t)e12_jobs;
  e12_batch.rows_ea=(uint32_t)(uintptr_t)e12_rows;e12_batch.status=0xffffffffu;
@@ -398,6 +630,7 @@ static void epic12_spu_batch_flush(unsigned reason=9){
   (event.data2>>32)==E12_SPU_EVENT_PORT && event.data3==0) &&
   e12_batch.status==0 && e12_batch.completed==count;
  if(!good){++r.failed;if(r.log){fprintf(r.log,"batch_failed=%u rc=%08x status=%u completed=%u/%u\n",r.sequence,rc,e12_batch.status,e12_batch.completed,count);fflush(r.log);}r.shutdown();}
+#endif
  if(good)for(unsigned y=0;y<height;++y)memcpy(e12_after+y*width,epic12_get_read_row(r.y0+y)+r.x0,width*2);
  for(unsigned y=0;y<height;++y)memcpy(epic12_get_write_row(r.y0+y)+r.x0,e12_before+y*width,width*2);
  r.count=0;r.replaying=true;rectangle saved=m_clip;
@@ -411,7 +644,11 @@ static void epic12_spu_batch_flush(unsigned reason=9){
    }
   }
   r.compared+=(unsigned long long)width*height;r.mismatches+=mismatch;
+#if EPIC12_SPU_BELL
+  r.vector_pixels+=e12_echoes[0].vector_pixels;r.scalar_pixels+=e12_echoes[0].scalar_pixels;
+#else
   r.vector_pixels+=e12_batch.vector_pixels;r.scalar_pixels+=e12_batch.scalar_pixels;
+#endif
  }
  ++r.batches;
  if(mismatch){++r.failed;r.shutdown();}

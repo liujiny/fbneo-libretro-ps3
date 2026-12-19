@@ -9,6 +9,29 @@
 #define E12_SPU_VRAM_ROWS 4096u
 /* A zero epoch requests a fresh row map every batch. */
 #define E12_SPU_ROW_MAP_EPOCH 17u
+#ifndef EPIC12_SPU_BELL
+#define EPIC12_SPU_BELL 0
+#endif
+#if EPIC12_SPU_BELL
+#define E12_BELL_INIT    0u
+#define E12_BELL_RUNNING 1u
+#define E12_BELL_EXITED  2u
+/* PPU -> SPU dedicated 128B lock-line doorbell. Never memset while live; write seq last after release fence. */
+struct E12SpuBell {
+ uint32_t magic,count,jobs_ea,rows_ea,row_map_epoch,band_y0,band_y1;
+ volatile uint32_t quit,seq;
+ uint32_t pad[23];
+} __attribute__((aligned(128)));
+/* SPU -> PPU dedicated 128B echo line, isolated from E12SpuBell to avoid false sharing. */
+struct E12SpuEcho {
+ volatile uint32_t state,seq;
+ uint32_t status,completed,vector_pixels,scalar_pixels;
+ uint32_t profile[17];
+ uint32_t pad[9];
+} __attribute__((aligned(128)));
+typedef char E12SpuBell_size_check[sizeof(struct E12SpuBell)==128?1:-1];
+typedef char E12SpuEcho_size_check[sizeof(struct E12SpuEcho)==128?1:-1];
+#endif
 struct E12SpuBatch {
  uint32_t magic,sequence,count,jobs_ea,rows_ea,status,completed,vector_pixels;
  uint32_t scalar_pixels,reserved[23];
