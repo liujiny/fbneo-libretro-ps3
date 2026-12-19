@@ -93,7 +93,7 @@ extern "C" void mmpork_flash_dump_ranges()
 
 void ps3_flash_io_dump()
 {
-#ifdef __PS3__
+#if defined(__PS3__) && defined(PS3_FLASH_IO_PROFILE) && PS3_FLASH_IO_PROFILE
 	mmpork_flash_dump_ranges();
 #endif
 	FILE *f=fopen("/dev_hdd0/tmp/fbneo_flash_io.csv","w");
@@ -387,7 +387,7 @@ static inline void ddpdfk_flash_check_hint(UINT32 page)
 
 static INT32 flash_page_read(UINT32 row, UINT8 *dst, INT32 len)
 {
-#ifdef __PS3__
+#if defined(__PS3__) && defined(PS3_FLASH_IO_PROFILE) && PS3_FLASH_IO_PROFILE
 	mmpork_flash_track_access(row);
 #endif
 #if defined(CV1K_FLASH_ASYNC_AHEAD) && CV1K_FLASH_ASYNC_AHEAD
@@ -662,7 +662,7 @@ INT32 serflash_init_file(const char *path, INT32 length)
 	const char mode[] = {'r','+','b',0};
 	m_region_file = fopen(path, mode);
 #if 0
-	m_region_file = fopen(path, \"r+b\");
+	m_region_file = fopen(path, "r+b");
 	if (!m_region_file) return 1;
 #endif
 	if (!m_region_file) return 1;
@@ -679,7 +679,9 @@ INT32 serflash_init_file(const char *path, INT32 length)
 	serflash_init(NULL, length);
 	cv1k_cache_init();
 #if defined(CV1K_FLASH_NATIVE_READ) && CV1K_FLASH_NATIVE_READ
+#if !(defined(CV1K_FLASH_RSX_CACHE) && CV1K_FLASH_RSX_CACHE)
     ddpdfk_flash_entry_init();
+#endif
 #endif
 #if defined(CV1K_FLASH_NATIVE_READ) && CV1K_FLASH_NATIVE_READ && defined(CV1K_FLASH_ASYNC_AHEAD) && CV1K_FLASH_ASYNC_AHEAD
 	if(m_region_native_fd>=0)cv1k_flash_ahead.start(path,(unsigned)length,m_flash_page_size);
@@ -690,7 +692,7 @@ INT32 serflash_init_file(const char *path, INT32 length)
 
 void serflash_exit()
 {
-#ifdef __PS3__
+#if defined(__PS3__) && defined(PS3_FLASH_IO_PROFILE) && PS3_FLASH_IO_PROFILE
 	mmpork_flash_dump_ranges();
 #endif
 #if defined(__PS3__) && defined(CV1K_FLASH_NATIVE_READ) && CV1K_FLASH_NATIVE_READ && defined(CV1K_FLASH_ASYNC_AHEAD) && CV1K_FLASH_ASYNC_AHEAD

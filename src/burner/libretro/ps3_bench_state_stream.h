@@ -9,7 +9,7 @@
 #include <sys/types.h>
 #include "libretro.h"
 
-extern "C" retro_environment_t environ_cb;
+extern retro_environment_t environ_cb;
 
 #ifdef __PS3__
 static inline void ps3_savestate_osd(const char *msg, unsigned duration_frames)

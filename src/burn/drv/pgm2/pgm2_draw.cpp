@@ -111,7 +111,7 @@ void pgm2InitDraw()
 	SnapBgScroll = 0;
 	SnapFgScroll = 0;
 	SnapVidMode  = 0;
-#ifdef __PS3__
+#if defined(__PS3__) && !defined(__PSL1GHT__)
 	extern void pgm2_worker_init();
 	pgm2_worker_init();
 #endif
@@ -119,7 +119,7 @@ void pgm2InitDraw()
 
 void pgm2ExitDraw()
 {
-#ifdef __PS3__
+#if defined(__PS3__) && !defined(__PSL1GHT__)
 	extern void pgm2_worker_exit();
 	pgm2_worker_exit();
 #endif
@@ -722,7 +722,7 @@ static void pgm2_draw_fg(INT32 w, INT32 h)
 // Main draw function (called from pgm2Frame after all scanlines)
 // ---------------------------------------------------------------------------
 
-#ifdef __PS3__
+#if defined(__PS3__) && !defined(__PSL1GHT__)
 #include <sys/ppu_thread.h>
 #include <sys/synchronization.h>
 
@@ -848,7 +848,7 @@ INT32 pgm2DoDraw()
 	if (w > nScreenWidth) w = nScreenWidth;
 	if (h > nScreenHeight) h = nScreenHeight;
 
-#ifdef __PS3__
+#if defined(__PS3__) && !defined(__PSL1GHT__)
 	if (nBurnBpp == 2 && s_wk_ready) {
 		pgm2_worker_wait();
 		if (s_wk_has_frame) {
@@ -938,7 +938,7 @@ INT32 pgm2DoDraw()
 
 void pgm2ScanDraw(INT32 nAction)
 {
-#ifdef __PS3__
+#if defined(__PS3__) && !defined(__PSL1GHT__)
 	pgm2_worker_wait();
 	s_wk_has_frame = false;
 #endif

@@ -2784,10 +2784,12 @@ INT32 pgm2DoReset()
 	HiscoreReset();
 	return 0;
 }
+#ifdef __PS3__
+extern "C" void ps3_benchmark_shutdown(void);
+#endif
 INT32 pgm2Exit()
 {
 #ifdef __PS3__
-    extern void ps3_benchmark_shutdown(void);
     ps3_benchmark_shutdown();
 #endif
 //	bprintf(0, _T("PGM2: pgm2Exit() start, Pgm2RomPreDecrypted=%d\n"), Pgm2RomPreDecrypted);

@@ -56,12 +56,45 @@ def main() -> None:
     shutil.copy2(BASE_DIR / "epic12_spu.elf", OUT_DIR / "epic12_spu.elf")
     shutil.copy2(BASE_DIR / "epic12_spu_image.h", OUT_DIR / "epic12_spu_image.h")
 
+    (OUT_DIR / "driverlist.h").write_text(
+        """// Minimal single-driver list for standalone Ibara PS3 release
+#define DRV extern struct BurnDriver
+DRV\t\tBurnDrvIbarao;
+DRV\t\tBurnDrvIbara;
+DRV\t\tBurnDrvIbarablka;
+DRV\t\tBurnDrvIbarablk;
+
+static struct BurnDriver* pDriver[] = {
+\t&BurnDrvIbarao,
+\t&BurnDrvIbara,
+\t&BurnDrvIbarablka,
+\t&BurnDrvIbarablk,
+};
+
+struct game_sourcefile_entry {
+\tchar *game_name;
+\tchar *sourcefile;
+};
+
+static game_sourcefile_entry sourcefile_table[] = {
+\t{ "ibarao", "cave/d_cv1k.cpp"},
+\t{ "ibara", "cave/d_cv1k.cpp"},
+\t{ "ibarablka", "cave/d_cv1k.cpp"},
+\t{ "ibarablk", "cave/d_cv1k.cpp"},
+\t{ "\\0", "\\0"}
+};
+""",
+        encoding="utf-8",
+    )
+
     fresh_tus = [
+        "src/burn/burn.cpp:burn.o",
         "src/burn/drv/cave/d_cv1k.cpp:d_cv1k.o",
         "src/cpu/sh4/sh4.cpp:sh4.o",
         "src/burn/devices/serflash.cpp:serflash.o",
         "src/burn/devices/epic12.cpp:epic12.o",
         "src/burn/snd/ymz770.cpp:ymz770.o",
+        "src/burn/snd/mpeg_audio.cpp:mpeg_audio.o",
         "src/burn/ps3_memory_pool.c:ps3_memory_pool.o",
         "src/burner/libretro/ps3_wrap_main.c:ps3_wrap_main.o",
         "src/burner/libretro/ps3_benchmark.cpp:ps3_benchmark.o",
@@ -95,7 +128,8 @@ def main() -> None:
         "-Isrc/dep/generated",
     ])
 
-    defs = " ".join([
+    bench_profile = os.environ.get("BENCH_PROFILE") == "1"
+    defs_list = [
         "-D__PS3__", "-D__LIBRETRO__", "-DWORDS_BIGENDIAN",
         "-DSH3_STATIC_REC=1", "-DSH3_PPC_DRC_TEST=1",
         "-DSH3_STATIC_HASH_DISPATCH=1",
@@ -105,7 +139,8 @@ def main() -> None:
         "-DSH3_STATIC_NATIVE_SPAN=1", "-DSH3_STATIC_MISS_CACHE=1",
         "-DCV1K_GAME_IBARA=1", "-DIBARA_FLASH_PREWARM=1",
         "-DFRONTEND_SUPPORTS_RGB565=1", "-DFBNEO_DEFAULT_AUDIO_RATE=44100",
-        "-DPS3_MEMORY_DIAGNOSTIC=1", "-DPS3_MEMORY_POOL_SIZE_MB=8",
+        f"-DPS3_MEMORY_DIAGNOSTIC={1 if bench_profile else 0}",
+        "-DPS3_MEMORY_POOL_SIZE_MB=8",
         "-DPS3_NATIVE_MEMORY=1",
         "-DEPIC12_FIXED_FAST=1", "-DEPIC12_FIXED_VMX=1",
         "-DEPIC12_FIXED_VMX_LUT=1", "-DEPIC12_FIXED_VMX_HOIST=1",
@@ -119,12 +154,14 @@ def main() -> None:
         "-DEPIC12_FIXED_REVERSE_ALPHA=1", "-DEPIC12_FIXED_ADDITIVE=1",
         "-DCV1K_FLASH_NATIVE_READ=1",
         "-DCV1K_FLASH_RSX_CACHE=1", "-DCV1K_FLASH_RSX_WINDOW=1",
-        "-DCV1K_FLASH_RSX_WINDOW_BYTES=983040", "-DCV1K_CACHE_SETS=1024",
+        "-DCV1K_FLASH_RSX_WINDOW_BYTES=983040", "-DCV1K_CACHE_SETS=64",
         "-DPS3_QUIET_FRAME_LOGS=1",
-        "-DPS3_BENCH_FRAME_CENSUS=1", "-DPS3_FLASH_IO_PROFILE=1",
+        f"-DPS3_BENCH_FRAME_CENSUS={1 if bench_profile else 0}",
+        f"-DPS3_FLASH_IO_PROFILE={1 if bench_profile else 0}",
         "-DSH3_STATIC_NATIVE_HOT=1", "-DSH3_HOT_FALLBACK_TEST=1",
         "-fno-asynchronous-unwind-tables", "-fno-unwind-tables",
-    ])
+    ]
+    defs = " ".join(defs_list)
 
     env = os.environ.copy()
     env["OUT"] = str(OUT_DIR.relative_to(ROOT))
@@ -227,7 +264,8 @@ def main() -> None:
 </sfo>
 """
     (pkg_dir / "sfo.xml").write_text(sfo_xml, encoding="utf-8")
-    shutil.copy2(ROOT / "packages/mmpork/ICON0.PNG", pkg_dir / "ICON0.PNG")
+    if not (pkg_dir / "ICON0.PNG").exists():
+        shutil.copy2(ROOT / "packages/mmpork/ICON0.PNG", pkg_dir / "ICON0.PNG")
     shutil.copy2(ROOT / "reports/orig_salamander.bin", usrdir / "EBOOT.BIN")
     shutil.copy2(OUT_DIR / "epic12_spu.elf", usrdir / "epic12_spu.elf")
     shutil.copy2(ROOT / "roms/ibara/ibara_ram_init.bin", usrdir / "ibara_ram_init.bin")

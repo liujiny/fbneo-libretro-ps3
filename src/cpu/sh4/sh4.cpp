@@ -84,7 +84,7 @@ static int c_clock;
 
 // The PPC backend and the interpreter share this register file. Guest state is
 // still scanned field by field, so existing save states retain their layout.
-#if defined(_XBOX) || defined(SH3_PPC_DRC_TEST) || defined(__PS3__)
+#if defined(_XBOX) || defined(SH3_PPC_DRC_TEST) || (defined(__PS3__) && !defined(__PSL1GHT__))
 #define SH3_PPC_DRC 1
 struct Sh3PpcState {
  UINT32 r[16], pc, ppc, pr, sr, gbr, mach, macl, ea, delay;
@@ -5043,7 +5043,7 @@ template<bool Count> static int Sh3Run_timerhack_impl(int cycles)
 unsigned long long sh3_dbg_sh3run_ticks;
 static int Sh3Run_timerhack(int cycles)
 {
-#if defined(__PS3__)
+#ifdef SH3_PPC_DRC
 	const unsigned long long t0 = sh3_tb_now();
 	const int r = Sh3Run_timerhack_impl<false>(cycles);
 	sh3_dbg_sh3run_ticks += sh3_tb_now() - t0;
@@ -5305,8 +5305,10 @@ static int Sh3Run_normal(int cycles
 	return cycles;
 }
 
+#ifdef SH3_PPC_DRC
 /* Sh3DrcPreallocate_glue: the implementation lives in namespace Sh3Ppc. */
 bool Sh3DrcPreallocate(void) { return Sh3Ppc::Sh3DrcPreallocate(); }
+#endif
 
 #ifdef SH3_STATIC_REC
 #include "sh3_types.h"
@@ -6277,7 +6279,7 @@ int Sh3Run(int cycles)
 	return Sh3Run_timerhack(cycles);
 }
 
-#if defined(_XBOX) || defined(SH3_PPC_DRC_TEST) || defined(__PS3__)
+#if defined(_XBOX) || defined(SH3_PPC_DRC_TEST) || (defined(__PS3__) && !defined(__PSL1GHT__))
 // Portable 64-bit counter format: MSVC spells it %I64u, everything else %llu.
 #if defined(_MSC_VER)
 #define SH3_WORK_COUNT "I64u"

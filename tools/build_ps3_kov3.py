@@ -48,7 +48,51 @@ def main() -> None:
             run_docker([(str(ROOT), "/work")], "/work", f"rm -rf {OUT_DIR.name}")
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
+    (OUT_DIR / "driverlist.h").write_text(
+        """// Minimal single-driver list for standalone KOV3 PS3 release
+#define DRV extern struct BurnDriver
+DRV\t\tBurnDrvkov3;
+DRV\t\tBurnDrvkov3_102;
+DRV\t\tBurnDrvkov3_101;
+DRV\t\tBurnDrvkov3_100;
+DRV\t\tBurnDrvkov3d;
+DRV\t\tBurnDrvkov3d_100;
+DRV\t\tBurnDrvkov3d_101;
+DRV\t\tBurnDrvkov3d_102;
+
+static struct BurnDriver* pDriver[] = {
+\t&BurnDrvkov3,
+\t&BurnDrvkov3_102,
+\t&BurnDrvkov3_101,
+\t&BurnDrvkov3_100,
+\t&BurnDrvkov3d,
+\t&BurnDrvkov3d_100,
+\t&BurnDrvkov3d_101,
+\t&BurnDrvkov3d_102,
+};
+
+struct game_sourcefile_entry {
+\tchar *game_name;
+\tchar *sourcefile;
+};
+
+static game_sourcefile_entry sourcefile_table[] = {
+\t{ "kov3", "pgm2/d_pgm2.cpp"},
+\t{ "kov3_102", "pgm2/d_pgm2.cpp"},
+\t{ "kov3_101", "pgm2/d_pgm2.cpp"},
+\t{ "kov3_100", "pgm2/d_pgm2.cpp"},
+\t{ "kov3d", "pgm2/d_pgm2.cpp"},
+\t{ "kov3d_100", "pgm2/d_pgm2.cpp"},
+\t{ "kov3d_101", "pgm2/d_pgm2.cpp"},
+\t{ "kov3d_102", "pgm2/d_pgm2.cpp"},
+\t{ "\\0", "\\0"}
+};
+""",
+        encoding="utf-8",
+    )
+
     fresh_tus = [
+        "src/burn/burn.cpp:burn.o",
         "src/burn/drv/pgm2/d_pgm2.cpp:d_pgm2.o",
         "src/burn/drv/pgm2/pgm2_run.cpp:pgm2_run.o",
         "src/burn/drv/pgm2/pgm2_draw.cpp:pgm2_draw.o",
@@ -59,12 +103,14 @@ def main() -> None:
         "src/burn/ps3_memory_pool.c:ps3_memory_pool.o",
         "src/burner/libretro/ps3_benchmark.cpp:ps3_benchmark.o",
         "src/burner/libretro/ps3_wrap_main.c:ps3_wrap_main.o",
+        "src/burner/libretro/libretro.cpp:libretro.o",
         "standalone/gen_kov3/arm9_dispatch_table.c:arm9_dispatch_table.o",
     ] + [f"standalone/gen_kov3/arm9_code_{i}.c:arm9_code_{i}.o" for i in range(8)]
 
     inc = " ".join([
         "-I/usr/local/cell/target/ppu/include",
         "-I/usr/local/cell/target/ppu/include/PSGL",
+        f"-I{OUT_DIR.name}",
         "-Istandalone/gen_kov3",
         "-Isrc/burner/win32",
         "-Isrc/burner/libretro/libretro-common/include",
@@ -85,15 +131,17 @@ def main() -> None:
         "-Isrc/dep/generated",
     ])
 
+    bench_profile = os.environ.get("BENCH_PROFILE") == "1"
     defs = " ".join([
         "-D__PS3__", "-D__LIBRETRO__", "-DWORDS_BIGENDIAN",
         "-DPGM2_GAME_KOV3=1", "-DPS3_PGM2_FILE_CACHE=1",
         "-DFRONTEND_SUPPORTS_RGB565=1", "-DFBNEO_DEFAULT_AUDIO_RATE=44100",
-        "-DPS3_MEMORY_DIAGNOSTIC=1", "-DPS3_MEMORY_POOL_SIZE_MB=8",
+        f"-DPS3_MEMORY_DIAGNOSTIC={1 if bench_profile else 0}",
+        "-DPS3_MEMORY_POOL_SIZE_MB=8",
         "-DPS3_NATIVE_MEMORY=1",
         "-DPS3_PGM_MASK_FILE_CACHE=1", "-DPS3_PGM_COLOR_FILE_CACHE=1",
         "-DPS3_QUIET_FRAME_LOGS=1",
-        "-DPS3_BENCH_FRAME_CENSUS=1",
+        f"-DPS3_BENCH_FRAME_CENSUS={1 if bench_profile else 0}",
         "-DKOV3_ARM9_STATIC_REC=1",
     ])
 
@@ -196,7 +244,8 @@ def main() -> None:
 </sfo>
 """
     (pkg_dir / "sfo.xml").write_text(sfo_xml, encoding="utf-8")
-    shutil.copy2(ROOT / "packages/mmpork/ICON0.PNG", pkg_dir / "ICON0.PNG")
+    if not (pkg_dir / "ICON0.PNG").exists():
+        shutil.copy2(ROOT / "packages/mmpork/ICON0.PNG", pkg_dir / "ICON0.PNG")
     shutil.copy2(ROOT / "reports/orig_salamander.bin", usrdir / "EBOOT.BIN")
     shutil.copy2(OUT_DIR / "kov3_fbneo.self", cores_dir / "fbneo_libretro_psl1ght.self")
     shutil.copy2(

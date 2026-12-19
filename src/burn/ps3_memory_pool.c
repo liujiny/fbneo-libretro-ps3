@@ -366,6 +366,12 @@ void ps3_mem_diag_dump_video_frame(const void *data, unsigned width,
 	}
 	(void)counter;
 }
+#else
+void ps3_mem_diag_dump_video_frame(const void *data, unsigned width,
+		unsigned height, size_t pitch, unsigned frame_number)
+{
+	(void)data; (void)width; (void)height; (void)pitch; (void)frame_number;
+}
 #endif
 
 void ps3_mem_diag_video(const void *data, unsigned width, unsigned height, size_t pitch)

@@ -43,7 +43,30 @@ def main() -> None:
         shutil.copy2(BASE_DIR / "epic12_spu_image.h", OUT_DIR / "epic12_spu_image.h")
     shutil.copy2(BASE_DIR / "ps3_video_decouple.o", OUT_DIR / "ps3_video_decouple.o")
 
+    (OUT_DIR / "driverlist.h").write_text(
+        """// Minimal single-driver list for standalone Muchi Muchi Pork PS3 release
+#define DRV extern struct BurnDriver
+DRV\t\tBurnDrvMmpork;
+
+static struct BurnDriver* pDriver[] = {
+\t&BurnDrvMmpork,
+};
+
+struct game_sourcefile_entry {
+\tchar *game_name;
+\tchar *sourcefile;
+};
+
+static game_sourcefile_entry sourcefile_table[] = {
+\t{ "mmpork", "cave/d_cv1k.cpp"},
+\t{ "\\0", "\\0"}
+};
+""",
+        encoding="utf-8",
+    )
+
     fresh_tus = [
+        "src/burn/burn.cpp:burn.o",
         "src/cpu/sh4/sh4.cpp:sh4.o",
         "src/burn/drv/cave/d_cv1k.cpp:d_cv1k.o",
         "src/burn/devices/epic12.cpp:epic12.o",
@@ -83,6 +106,7 @@ def main() -> None:
         "-Isrc/dep/generated",
     ])
 
+    bench_profile = os.environ.get("BENCH_PROFILE") == "1"
     defines = " ".join([
         "-D__PS3__", "-D__LIBRETRO__", "-DWORDS_BIGENDIAN",
         "-DSH3_STATIC_REC=1", "-DSH3_PPC_DRC_TEST=1",
@@ -94,7 +118,8 @@ def main() -> None:
         "-DCV1K_GAME_MMPORK=1",
         "-DMMPORK_FUSE_WORD_THRESHOLD=1", "-DMMPORK_FUSE_WORD_COMPARE=1", "-DMMPORK_BULK_BYTE_COPY=1",
         "-DFRONTEND_SUPPORTS_RGB565=1", "-DFBNEO_DEFAULT_AUDIO_RATE=44100",
-        "-DPS3_MEMORY_DIAGNOSTIC=1", "-DPS3_MEMORY_POOL_SIZE_MB=8", "-DPS3_NATIVE_MEMORY=1",
+        f"-DPS3_MEMORY_DIAGNOSTIC={1 if bench_profile else 0}",
+        "-DPS3_MEMORY_POOL_SIZE_MB=8", "-DPS3_NATIVE_MEMORY=1",
         "-DEPIC12_FIXED_FAST=1", "-DEPIC12_FIXED_VMX=1", "-DEPIC12_FIXED_VMX_LUT=1",
         "-DEPIC12_FIXED_VMX_HOIST=1", "-DEPIC12_FIXED_ROW_PREFETCH=1",
         "-DEPIC12_FIXED_VMX_DIRECT_LOOKUP=1", "-DEPIC12_PPU_WORKER=1", "-DEPIC12_PRESENT_VMX=1",
@@ -107,8 +132,10 @@ def main() -> None:
         "-DEPIC12_FIXED_REVERSE_ALPHA=1", "-DEPIC12_FIXED_ADDITIVE=1",
         "-DCV1K_FLASH_NATIVE_READ=1",
         "-DCV1K_FLASH_RSX_CACHE=1", "-DCV1K_FLASH_RSX_WINDOW=1",
-        "-DCV1K_FLASH_RSX_WINDOW_BYTES=983040", "-DCV1K_CACHE_SETS=1024",
-        "-DPS3_QUIET_FRAME_LOGS=1", "-DPS3_BENCH_FRAME_CENSUS=1", "-DPS3_FLASH_IO_PROFILE=1",
+        "-DCV1K_FLASH_RSX_WINDOW_BYTES=983040", "-DCV1K_CACHE_SETS=64",
+        "-DPS3_QUIET_FRAME_LOGS=1",
+        f"-DPS3_BENCH_FRAME_CENSUS={1 if bench_profile else 0}",
+        f"-DPS3_FLASH_IO_PROFILE={1 if bench_profile else 0}",
         "-DSH3_STATIC_NATIVE_HOT=1", "-DSH3_HOT_FALLBACK_TEST=1",
         "-fno-asynchronous-unwind-tables", "-fno-unwind-tables",
     ])
