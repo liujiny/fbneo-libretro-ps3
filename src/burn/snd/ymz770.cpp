@@ -40,6 +40,9 @@ TODO:
 #include "ymz770.h"
 #include "stream.h"
 #include "mpeg_audio.h"
+#if defined(__PS3__) && defined(YMZ770_SPU_OFFLOAD) && YMZ770_SPU_OFFLOAD
+#include "ymz770_spu_ppu.h"
+#endif
 #if defined(__PS3__) && defined(CV1K_GAME_MMPORK) && !PS3_QUIET_FRAME_LOGS
 #include "ps3_memory_pool.h"
 static unsigned mmpork_audio_frames, mmpork_audio_writes;
@@ -157,6 +160,9 @@ static void init_common()
 
 void ymz770_exit()
 {
+#if defined(__PS3__) && defined(YMZ770_SPU_OFFLOAD) && YMZ770_SPU_OFFLOAD
+	g_ymz_spu.shutdown();
+#endif
 	if (ymz_initted) {
 		ymz_initted = 0;
 		stream.exit();
@@ -171,11 +177,18 @@ void ymz770_exit()
 void ymz770_set_volume(double dVolume)
 {
 	stream.set_volume(dVolume);
+#if defined(__PS3__) && defined(YMZ770_SPU_OFFLOAD) && YMZ770_SPU_OFFLOAD
+	g_ymz_spu.volume_q16 = (dVolume > 0.0) ? (uint32_t)(dVolume * 65536.0 + 0.5) : 0u;
+#endif
 }
 
 void ymz770_set_buffered(INT32 (*pCPUCyclesCB)(), INT32 nCPUMhz)
 {
 	stream.set_buffered(pCPUCyclesCB, nCPUMhz);
+#if defined(__PS3__) && defined(YMZ770_SPU_OFFLOAD) && YMZ770_SPU_OFFLOAD
+	g_ymz_spu.cpu_cycles_cb = pCPUCyclesCB;
+	g_ymz_spu.cpu_mhz = nCPUMhz;
+#endif
 }
 
 void ymz770_init(UINT8 *rom, INT32 rom_length)
@@ -194,6 +207,9 @@ void ymz770_init(UINT8 *rom, INT32 rom_length)
 	get_seq_offs = ymz770_get_seq_offs;
 
 	init_common();
+#if defined(__PS3__) && defined(YMZ770_SPU_OFFLOAD) && YMZ770_SPU_OFFLOAD
+	g_ymz_spu.init(0u, rom, rom_length, 16000u);
+#endif
 }
 
 void ymz774_init(UINT8 *rom, INT32 rom_length)
@@ -221,6 +237,9 @@ void ymz774_init(UINT8 *rom, INT32 rom_length)
 		else
 			volinc[i] = (0x20 | (i & 0x1f)) << ((i >> 5) - 1);
 	}
+#if defined(__PS3__) && defined(YMZ770_SPU_OFFLOAD) && YMZ770_SPU_OFFLOAD
+	g_ymz_spu.init(1u, rom, rom_length, 44100u);
+#endif
 }
 
 
@@ -271,6 +290,9 @@ void ymz770_reset()
 		m_sqcs[i].is_playing = false;
 		m_sqcs[i].loop = 0;
 	}
+#if defined(__PS3__) && defined(YMZ770_SPU_OFFLOAD) && YMZ770_SPU_OFFLOAD
+	g_ymz_spu.reset();
+#endif
 }
 
 void ymz770_update(INT16 *output, INT32 samples_len)
@@ -280,12 +302,34 @@ void ymz770_update(INT16 *output, INT32 samples_len)
 		return;
 	}
 
+#if defined(__PS3__) && defined(YMZ770_SPU_OFFLOAD) && YMZ770_SPU_OFFLOAD
+#if YMZ770_SPU_SHADOW_CHECK
 	stream.render(output, samples_len);
+	if (g_ymz_spu.ready) {
+		g_ymz_spu.render_frame(output, samples_len);
+	}
+#else
+	if (!(g_ymz_spu.ready && g_ymz_spu.render_frame(output, samples_len))) {
+		stream.render(output, samples_len);
+	}
+#endif
+#else
+	stream.render(output, samples_len);
+#endif
 #if defined(__PS3__) && defined(CV1K_GAME_MMPORK) && !PS3_QUIET_FRAME_LOGS
 	if (++mmpork_audio_frames % 120 == 0) {
 		unsigned channels = 0, sequences = 0, nonzero = 0;
-		for (unsigned i = 0; i < 16; ++i) channels += m_channels[i].is_playing;
-		for (unsigned i = 0; i < 8; ++i) sequences += m_sequences[i].is_playing;
+#if defined(YMZ770_SPU_OFFLOAD) && YMZ770_SPU_OFFLOAD && !YMZ770_SPU_SHADOW_CHECK
+		if (g_ymz_spu.ready) {
+			uint32_t pm = g_ymz_spu_echo.playing_mask;
+			for (unsigned i = 0; i < 16; ++i) channels += (pm >> i) & 1u;
+			for (unsigned i = 0; i < 8; ++i) sequences += (pm >> (16u + i)) & 1u;
+		} else
+#endif
+		{
+			for (unsigned i = 0; i < 16; ++i) channels += m_channels[i].is_playing;
+			for (unsigned i = 0; i < 8; ++i) sequences += m_sequences[i].is_playing;
+		}
 		for (INT32 i = 0; i < samples_len * 2; ++i) nonzero += output[i] != 0;
 		ps3_mem_diag_print("[MMPORK AUDIO] frame=%u writes=%u channels=%u sequences=%u nonzero=%u\n",
 			mmpork_audio_frames, mmpork_audio_writes, channels, sequences, nonzero);
@@ -293,9 +337,156 @@ void ymz770_update(INT16 *output, INT32 samples_len)
 #endif
 }
 
+#if defined(__PS3__) && defined(YMZ770_SPU_OFFLOAD) && YMZ770_SPU_OFFLOAD
+static void ymz770_spu_pull_state_to_ppu()
+{
+	if (!g_ymz_spu.ready) return;
+	if (!g_ymz_spu.exec_sync(YMZ_CMD_SAVE_STATE, g_ymz_spu.frame_src_pos)) return;
+
+	m_mute  = g_ymz_spu_state.mute;
+	m_doen  = g_ymz_spu_state.doen;
+	m_vlma  = g_ymz_spu_state.vlma;
+	m_vlma1 = g_ymz_spu_state.vlma1;
+	m_bsl   = g_ymz_spu_state.bsl;
+	m_cpl   = g_ymz_spu_state.cpl;
+	m_bank  = g_ymz_spu_state.bank;
+
+	for (int i = 0; i < 16; ++i) {
+		const struct YmzChCtrl &sc = g_ymz_spu_state.channels[i];
+		ymz_channel &dc = m_channels[i];
+		dc.phrase           = sc.phrase;
+		dc.pan              = sc.pan;
+		dc.pan_delay        = sc.pan_delay;
+		dc.pan1             = sc.pan1;
+		dc.pan1_delay       = sc.pan1_delay;
+		dc.volume           = sc.volume;
+		dc.volume_target    = sc.volume_target;
+		dc.volume_delay     = sc.volume_delay;
+		dc.volume2          = sc.volume2;
+		dc.loop             = sc.loop;
+		dc.is_playing       = (sc.is_playing != 0);
+		dc.last_block       = (sc.last_block != 0);
+		dc.is_paused        = (sc.is_paused != 0);
+		dc.output_remaining = sc.output_remaining;
+		dc.output_ptr       = sc.output_ptr;
+		dc.atbl             = sc.atbl;
+		dc.pptr             = sc.pptr;
+		memcpy(dc.output_data, g_ymz_spu_back[i].output_data, sizeof(dc.output_data));
+		if (mpeg_decoder[i]) {
+			int pos[2] = { g_ymz_spu_back[i].audio_buffer_pos[0], g_ymz_spu_back[i].audio_buffer_pos[1] };
+			mpeg_decoder[i]->import_filter_state(g_ymz_spu_back[i].audio_buffer, pos);
+		}
+	}
+	for (int i = 0; i < 8; ++i) {
+		const struct YmzSeqCtrl &ss = g_ymz_spu_state.sequences[i];
+		ymz_sequence &ds = m_sequences[i];
+		ds.delay      = ss.delay;
+		ds.sequence   = ss.sequence;
+		ds.timer      = ss.timer;
+		ds.stopchan   = ss.stopchan;
+		ds.loop       = ss.loop;
+		ds.offset     = ss.offset;
+		ds.bank       = ss.bank;
+		ds.is_playing = (ss.is_playing != 0);
+		ds.is_paused  = (ss.is_paused != 0);
+	}
+	for (int i = 0; i < 8; ++i) {
+		const struct YmzSqcCtrl &sq = g_ymz_spu_state.sqcs[i];
+		ymz_sqc &dq = m_sqcs[i];
+		dq.sqc        = sq.sqc;
+		dq.loop       = sq.loop;
+		dq.offset     = sq.offset;
+		dq.is_playing = (sq.is_playing != 0);
+		dq.is_waiting = (sq.is_waiting != 0);
+	}
+}
+
+static void ymz770_spu_push_state_from_ppu()
+{
+	if (!g_ymz_spu.ready) return;
+	if (!g_ymz_spu.wait_inflight()) return;
+
+	memset(&g_ymz_spu_state, 0, sizeof(g_ymz_spu_state));
+	g_ymz_spu_state.cur_reg = m_cur_reg;
+	g_ymz_spu_state.mute    = m_mute;
+	g_ymz_spu_state.doen    = m_doen;
+	g_ymz_spu_state.vlma    = m_vlma;
+	g_ymz_spu_state.vlma1   = m_vlma1;
+	g_ymz_spu_state.bsl     = m_bsl;
+	g_ymz_spu_state.cpl     = m_cpl;
+	g_ymz_spu_state.bank    = m_bank;
+
+	for (int i = 0; i < 16; ++i) {
+		const ymz_channel &sc = m_channels[i];
+		struct YmzChCtrl &dc = g_ymz_spu_state.channels[i];
+		dc.phrase           = sc.phrase;
+		dc.pan              = sc.pan;
+		dc.pan_delay        = sc.pan_delay;
+		dc.pan1             = sc.pan1;
+		dc.pan1_delay       = sc.pan1_delay;
+		dc.volume           = sc.volume;
+		dc.volume_target    = sc.volume_target;
+		dc.volume_delay     = sc.volume_delay;
+		dc.volume2          = sc.volume2;
+		dc.loop             = sc.loop;
+		dc.is_playing       = sc.is_playing ? 1u : 0u;
+		dc.last_block       = sc.last_block ? 1u : 0u;
+		dc.is_paused        = sc.is_paused ? 1u : 0u;
+		dc.output_remaining = sc.output_remaining;
+		dc.output_ptr       = sc.output_ptr;
+		dc.atbl             = sc.atbl;
+		dc.pptr             = sc.pptr;
+		memcpy(g_ymz_spu_back[i].output_data, sc.output_data, sizeof(sc.output_data));
+		if (mpeg_decoder[i]) {
+			int pos[2] = { 16 * 32, 16 * 32 };
+			mpeg_decoder[i]->export_filter_state(g_ymz_spu_back[i].audio_buffer, pos);
+			g_ymz_spu_back[i].audio_buffer_pos[0] = pos[0];
+			g_ymz_spu_back[i].audio_buffer_pos[1] = pos[1];
+		} else {
+			memset(g_ymz_spu_back[i].audio_buffer, 0, sizeof(g_ymz_spu_back[i].audio_buffer));
+			g_ymz_spu_back[i].audio_buffer_pos[0] = 16 * 32;
+			g_ymz_spu_back[i].audio_buffer_pos[1] = 16 * 32;
+		}
+	}
+	for (int i = 0; i < 8; ++i) {
+		const ymz_sequence &ss = m_sequences[i];
+		struct YmzSeqCtrl &ds = g_ymz_spu_state.sequences[i];
+		ds.delay      = ss.delay;
+		ds.sequence   = ss.sequence;
+		ds.timer      = ss.timer;
+		ds.stopchan   = ss.stopchan;
+		ds.loop       = ss.loop;
+		ds.offset     = ss.offset;
+		ds.bank       = ss.bank;
+		ds.is_playing = ss.is_playing ? 1u : 0u;
+		ds.is_paused  = ss.is_paused ? 1u : 0u;
+	}
+	for (int i = 0; i < 8; ++i) {
+		const ymz_sqc &sq = m_sqcs[i];
+		struct YmzSqcCtrl &dq = g_ymz_spu_state.sqcs[i];
+		dq.sqc        = sq.sqc;
+		dq.loop       = sq.loop;
+		dq.offset     = sq.offset;
+		dq.is_playing = sq.is_playing ? 1u : 0u;
+		dq.is_waiting = sq.is_waiting ? 1u : 0u;
+	}
+
+	g_ymz_spu.write_head     = 0u;
+	g_ymz_spu.cached_tail    = 0u;
+	g_ymz_spu.frame_src_pos  = 0u;
+	g_ymz_spu.frame_inflight = false;
+	(void)g_ymz_spu.exec_sync(YMZ_CMD_LOAD_STATE, 0u);
+}
+#endif
+
 void ymz770_scan(INT32 nAction, INT32 *pnMin)
 {
 	if (nAction & ACB_DRIVER_DATA) {
+#if defined(__PS3__) && defined(YMZ770_SPU_OFFLOAD) && YMZ770_SPU_OFFLOAD && !YMZ770_SPU_SHADOW_CHECK
+		if (nAction & ACB_READ) {
+			ymz770_spu_pull_state_to_ppu();
+		}
+#endif
 		SCAN_VAR(m_cur_reg);
 		SCAN_VAR(m_mute);
 		SCAN_VAR(m_doen);
@@ -311,6 +502,11 @@ void ymz770_scan(INT32 nAction, INT32 *pnMin)
 		for (int i = 0; i < 16; i++) {
 			mpeg_decoder[i]->scan(); // mpeg/amm2 decoder state
 		}
+#if defined(__PS3__) && defined(YMZ770_SPU_OFFLOAD) && YMZ770_SPU_OFFLOAD
+		if (nAction & ACB_WRITE) {
+			ymz770_spu_push_state_from_ppu();
+		}
+#endif
 	}
 }
 
@@ -476,6 +672,14 @@ void ymz770_write(INT32 offset, UINT8 data)
 #if defined(__PS3__) && defined(CV1K_GAME_MMPORK) && !PS3_QUIET_FRAME_LOGS
 		++mmpork_audio_writes;
 #endif
+#if defined(__PS3__) && defined(YMZ770_SPU_OFFLOAD) && YMZ770_SPU_OFFLOAD
+		if (g_ymz_spu.ready) {
+			g_ymz_spu.enqueue_write(m_cur_reg, data);
+#if !YMZ770_SPU_SHADOW_CHECK
+			return;
+#endif
+		}
+#endif
 		if (m_cur_reg < 0x40 || (m_cur_reg < 0x60 && (m_cur_reg & 3) == 3) || m_cur_reg >= 0x80)
 			stream.update();
 		internal_reg_write(m_cur_reg, data);
@@ -613,6 +817,10 @@ UINT8 ymz774_read(INT32 offset)
 	{
 		if (m_cur_reg == 0xe3 || m_cur_reg == 0xe4)
 		{
+#if defined(__PS3__) && defined(YMZ770_SPU_OFFLOAD) && YMZ770_SPU_OFFLOAD && !YMZ770_SPU_SHADOW_CHECK
+			if (g_ymz_spu.ready)
+				return g_ymz_spu.sync_read_ymz774(m_cur_reg);
+#endif
 			stream.update();
 			UINT8 res = 0;
 			int bank = (m_cur_reg == 0xe3) ? 8 : 0;

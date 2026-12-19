@@ -61,6 +61,22 @@ public:
 	// state-scan
 	void scan();
 
+	// SPU audio offload filter state bridge (preserves class layout & scan() format)
+	void export_filter_state(float out_buf[2][32*32], int out_pos[2]) const {
+		for (int c = 0; c < 2; ++c) {
+			for (int i = 0; i < 32 * 32; ++i)
+				out_buf[c][i] = (float)audio_buffer[c][i];
+			out_pos[c] = audio_buffer_pos[c];
+		}
+	}
+	void import_filter_state(const float in_buf[2][32*32], const int in_pos[2]) {
+		for (int c = 0; c < 2; ++c) {
+			for (int i = 0; i < 32 * 32; ++i)
+				audio_buffer[c][i] = (double)in_buf[c][i];
+			audio_buffer_pos[c] = in_pos[c];
+		}
+	}
+
 private:
 	struct limit_hit {};
 
