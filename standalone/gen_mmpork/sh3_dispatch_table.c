@@ -19,6 +19,14 @@ void sh3_register_blocks_12(void);
 void sh3_register_blocks_13(void);
 void sh3_register_blocks_14(void);
 void sh3_register_blocks_15(void);
+#ifdef __cplusplus
+extern "C" {
+#endif
+void sh3_register_mmpork_hot_blocks(void);
+void sh3_register_mmpork_hot_blocks_ext(void);
+#ifdef __cplusplus
+}
+#endif
 
 void sh3_init_dispatch_table(void) {
     memset(g_rom_blocks, 0, sizeof(g_rom_blocks));
@@ -39,4 +47,6 @@ void sh3_init_dispatch_table(void) {
     sh3_register_blocks_13();
     sh3_register_blocks_14();
     sh3_register_blocks_15();
+    sh3_register_mmpork_hot_blocks();
+    sh3_register_mmpork_hot_blocks_ext();
 }

@@ -80,6 +80,8 @@ static game_sourcefile_entry sourcefile_table[] = {
         "standalone/runtime/cv1k_runtime.c:cv1k_runtime.o",
         "standalone/runtime/sh3_interpret.c:sh3_interpret.o",
         "standalone/gen_mmpork/sh3_dispatch_table.c:sh3_dispatch_table.o",
+        "standalone/gen_mmpork/mmpork_hot_blocks.c:mmpork_hot_blocks.o",
+        "standalone/gen_mmpork/mmpork_hot_blocks_ext.c:mmpork_hot_blocks_ext.o",
     ] + [f"standalone/gen_mmpork/sh3_code_{i}.c:sh3_code_{i}.o" for i in range(16)]
 
     inc = " ".join([
@@ -128,7 +130,7 @@ static game_sourcefile_entry sourcefile_table[] = {
         "-DEPIC12_SPU_SOURCE_WEIGHT=1", "-DEPIC12_SPU_MODE6=1",
         "-DEPIC12_CACHE_SPU_ROWS=1", "-DEPIC12_FULL_SLAB_FAST_PATH=1",
         "-DEPIC12_SPU_WIDE_BATCH=1", "-DEPIC12_SPU_STRIP_DRAW=1", "-DE12_SPU_BATCH_CAP=304",
-        "-DEPIC12_SPU_MULTI_WORKERS=3",
+        "-DEPIC12_SPU_MULTI_WORKERS=4",
         "-DEPIC12_FIXED_REVERSE_ALPHA=1", "-DEPIC12_FIXED_ADDITIVE=1",
         "-DCV1K_FLASH_NATIVE_READ=1",
         "-DCV1K_FLASH_RSX_CACHE=1", "-DCV1K_FLASH_RSX_WINDOW=1",
