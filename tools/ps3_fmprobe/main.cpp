@@ -571,6 +571,7 @@ int main(void) {
     cellPadInit(1);
 
     g_logf = fopen("/dev_hdd0/tmp/cv1k_fmprobe.log", "w");
+    plog("[BOOT] stage 1: sysmodules + log opened (%s)", g_logf ? "OK" : "NULL");
 
     /* Match RetroArch PSGL init (4 MB host memory) */
     const uint32_t host_mb = 4;
@@ -580,9 +581,12 @@ int main(void) {
     initOpts.maxSPUs = 1;
     initOpts.initializeSPUs = GL_FALSE;
     initOpts.hostMemorySize = host_mb * 1024u * 1024u;
+    plog("[BOOT] stage 2: psglInit...");
     psglInit(&initOpts);
+    plog("[BOOT] stage 3: psglCreateDeviceAuto...");
 
     PSGLdevice *device = psglCreateDeviceAuto(GL_ARGB_SCE, GL_DEPTH_COMPONENT24, GL_MULTISAMPLING_NONE_SCE);
+    plog("[BOOT] stage 4: device=%p", (void *)device);
     PSGLcontext *ctx = device ? psglCreateContext() : NULL;
     GLuint dev_w = 1280, dev_h = 720;
     if (device && ctx) {

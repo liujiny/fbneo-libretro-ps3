@@ -46,6 +46,9 @@ void Sh3DrcLogCounters(unsigned frame);
 INT32 Sh3SetDrcRam(UINT8* ram, UINT32 start, UINT32 span, UINT32 backing_size);
 /* Reserve the JIT block tables; call before the driver takes its big buffers. */
 bool Sh3DrcPreallocate(void);
+/* Optional PS3 512MB sparse Fastmem window (returns 1 on success, 0 on fallback). */
+INT32 Sh3FastmemInit(UINT32 ram_bytes, UINT32 rom_bytes, UINT8 **ram_out, UINT8 **rom_out);
+void Sh3FastmemExit(void);
 
 void Sh3SetTimerGranularity(INT32 timergransh); // speedhack
 

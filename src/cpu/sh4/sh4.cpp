@@ -103,6 +103,8 @@ struct Sh3PpcState {
  // generated stores read through this structure. NULL unless the diagnostics
  // build compiles the mechanism in.
  UINT8 *code_stamp;
+ UINT8 *fastmem_base;
+ UINT32 last_block_entry;
  UINT32 *drc_read_table;
  UINT32 *drc_write_table;
  UINT32 drc_watch_ptr;
@@ -153,6 +155,8 @@ void Sh3SetDrcIdleWatch(const UINT32*, const UINT32*) {}
 void Sh3SetDrcDeviceRead(INT32, UINT32, INT32) {}
 INT32 Sh3SetDrcRam(UINT8*, UINT32, UINT32, UINT32) { return 0; }
 bool Sh3DrcPreallocate(void) { return false; }
+INT32 Sh3FastmemInit(UINT32, UINT32, UINT8**, UINT8**) { return 0; }
+void Sh3FastmemExit(void) {}
 #endif
 
 static UINT32  m_spc;
@@ -5308,6 +5312,24 @@ static int Sh3Run_normal(int cycles
 #ifdef SH3_PPC_DRC
 /* Sh3DrcPreallocate_glue: the implementation lives in namespace Sh3Ppc. */
 bool Sh3DrcPreallocate(void) { return Sh3Ppc::Sh3DrcPreallocate(); }
+INT32 Sh3FastmemInit(UINT32 ram_bytes, UINT32 rom_bytes, UINT8 **ram_out, UINT8 **rom_out)
+{
+#if defined(__PS3__) && defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3
+	int ok = sh3_fastmem_init(ram_bytes, rom_bytes, ram_out, rom_out);
+	sh3_ppc_state.fastmem_base = ok ? (UINT8 *)(uintptr_t)g_sh3_fm.win : NULL;
+	return ok;
+#else
+	(void)ram_bytes; (void)rom_bytes; (void)ram_out; (void)rom_out;
+	return 0;
+#endif
+}
+void Sh3FastmemExit(void)
+{
+#if defined(__PS3__) && defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3
+	sh3_ppc_state.fastmem_base = NULL;
+	sh3_fastmem_shutdown();
+#endif
+}
 #endif
 
 #ifdef SH3_STATIC_REC

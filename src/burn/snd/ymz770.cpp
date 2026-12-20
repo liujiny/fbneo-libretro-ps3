@@ -42,6 +42,14 @@ TODO:
 #include "mpeg_audio.h"
 #if defined(__PS3__) && defined(YMZ770_SPU_OFFLOAD) && YMZ770_SPU_OFFLOAD
 #include "ymz770_spu_ppu.h"
+extern "C" void ymz770_spu_get_telemetry(uint32_t *ready, uint32_t *cmds,
+                                         uint32_t *decodes, uint64_t *spu_ticks)
+{
+	if (ready)     *ready     = g_ymz_spu.ready ? 1u : 0u;
+	if (cmds)      *cmds      = g_ymz_spu.stat_cmds;
+	if (decodes)   *decodes   = g_ymz_spu.stat_decodes;
+	if (spu_ticks) *spu_ticks = g_ymz_spu.stat_spu_ticks;
+}
 #endif
 #if defined(__PS3__) && defined(CV1K_GAME_MMPORK) && !PS3_QUIET_FRAME_LOGS
 #include "ps3_memory_pool.h"

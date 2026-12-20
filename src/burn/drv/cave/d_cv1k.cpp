@@ -12,6 +12,7 @@
 #ifdef __PS3__
 #include "ps3_memory_pool.h"
 #include "ps3_benchmark.h"
+#include "cv1k_fps_stats.h"
 #endif
 
 #ifdef SH3_STATIC_REC
@@ -40,6 +41,12 @@ static UINT8 *DrvSoundROM;
 
 static UINT8 *DrvMainRAM;
 static UINT8 *DrvCacheRAM;
+#if defined(__PS3__) && defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3
+static bool   cv1k_fastmem_active = false;
+static UINT8 *cv1k_fm_ram = NULL;
+static UINT8 *cv1k_fm_rom = NULL;
+static UINT32 cv1k_fm_ram_len = 0;
+#endif
 #ifdef __PS3__
 static char Cv1kFlashPathDynamic[128];
 static const char Cv1kFlashPathPrimary[] = "/dev_hdd0/tmp/fbneo-cv1k-flash.bin";
@@ -493,6 +500,12 @@ static INT32 DrvDoReset()
 #if defined(__PS3__) && defined(EPIC12_PPU_WORKER) && EPIC12_PPU_WORKER
 	epic12_drain_worker();
 #endif
+#if defined(__PS3__) && defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3
+	if (cv1k_fastmem_active) {
+		memset(DrvMainRAM, 0, cv1k_fm_ram_len);
+		memset(DrvCacheRAM, 0, 0x0004000);
+	} else
+#endif
 	memset (AllRam, 0, RamEnd - AllRam);
 
 	Sh3Open(0);
@@ -558,7 +571,12 @@ static INT32 MemIndex()
 {
 	UINT8 *Next; Next = AllMem;
 
-	DrvMainROM		= Next; Next += 0x0400100; // +0x100 overdump crud
+#if defined(__PS3__) && defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3
+	if (cv1k_fastmem_active) {
+		DrvMainROM = cv1k_fm_rom;
+	} else
+#endif
+	{ DrvMainROM		= Next; Next += 0x0400100; } // +0x100 overdump crud
 #ifdef __PS3__
 	DrvFlashROM		= NULL;
 #else
@@ -568,6 +586,11 @@ static INT32 MemIndex()
 
 	AllRam			= Next;
 
+#if defined(__PS3__) && defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3
+	if (cv1k_fastmem_active) {
+		DrvMainRAM = cv1k_fm_ram;
+	} else
+#endif
 	if (is_type_d) {
 		DrvMainRAM		= Next; Next += 0x1000000;
 	} else {
@@ -724,6 +747,16 @@ static INT32 DrvInit()
 	BurnDrvGetRomInfo(&ri, 0);
 	is_type_d = (ri.nLen >= 0x400000) ? 1 : 0;
 
+#if defined(__PS3__) && defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3
+	cv1k_fastmem_active = false;
+	cv1k_fm_ram = NULL;
+	cv1k_fm_rom = NULL;
+	cv1k_fm_ram_len = is_type_d ? 0x1000000u : 0x800000u;
+	if (ri.nLen <= 0x400000u) {
+		cv1k_fastmem_active = (Sh3FastmemInit(cv1k_fm_ram_len, 0x400000u, &cv1k_fm_ram, &cv1k_fm_rom) != 0);
+	}
+#endif
+
 	BurnAllocMemIndex();
 	GenericTilesInit();
 
@@ -797,6 +830,11 @@ static INT32 DrvInit()
 
 	DrvDoReset();
 #ifdef __PS3__
+#ifdef SH3_STATIC_REC
+	cv1k_fps_init(BurnDrvGetTextA(DRV_NAME), g_sh3_static_rec_enabled ? 1 : 0);
+#else
+	cv1k_fps_init(BurnDrvGetTextA(DRV_NAME), 0);
+#endif
 	ps3_mem_diag_print("[BOOT] DrvInit complete, returning 0\n");
 #endif
 
@@ -805,6 +843,9 @@ static INT32 DrvInit()
 
 static INT32 DrvExit()
 {
+#ifdef __PS3__
+	cv1k_fps_exit();
+#endif
 #ifdef SH3_STATIC_REC
 	g_sh3_static_rec_enabled = 0;
 #endif
@@ -816,6 +857,15 @@ static INT32 DrvExit()
 	ymz770_exit();
 
 	BurnFreeMemIndex();
+#if defined(__PS3__) && defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3
+	if (cv1k_fastmem_active) {
+		Sh3FastmemExit();
+		cv1k_fastmem_active = false;
+		cv1k_fm_ram = NULL;
+		cv1k_fm_rom = NULL;
+		cv1k_fm_ram_len = 0;
+	}
+#endif
 	GenericTilesExit();
 
 	is_type_d = 0;
@@ -841,6 +891,7 @@ static inline unsigned long long ps3_cv1k_tb(void)
 static INT32 DrvFrame()
 {
 #ifdef __PS3__
+	cv1k_fps_frame_begin();
 	static INT32 ps3_cv1k_frame_count = 0;
 	if (ps3_cv1k_frame_count < 10 || (!PS3_QUIET_FRAME_LOGS && (ps3_cv1k_frame_count % 60) == 0)) {
 		ps3_mem_diag_print("[CV1K FRAME %d] enter DrvFrame\n", ps3_cv1k_frame_count);
@@ -943,6 +994,7 @@ static INT32 DrvFrame()
 
 	ps3_bench_phase_begin(0);
 #if defined(__PS3__)
+	cv1k_fps_phase_begin();
 #if !PS3_QUIET_FRAME_LOGS
 	unsigned long long ps3_run_t0 = ps3_cv1k_tb();
 #endif
@@ -959,6 +1011,9 @@ static INT32 DrvFrame()
 
 	Sh3SetIRQLine(2, CPU_IRQSTATUS_HOLD);
 
+#if defined(__PS3__)
+	cv1k_fps_phase_end(0);
+#endif
 	ps3_bench_phase_end(0);
 #if defined(__PS3__) && !PS3_QUIET_FRAME_LOGS
 	{
@@ -972,7 +1027,13 @@ static INT32 DrvFrame()
 
 	if (pBurnSoundOut) {
 		ps3_bench_phase_begin(1);
+#ifdef __PS3__
+		cv1k_fps_phase_begin();
+#endif
 		ymz770_update(pBurnSoundOut, nBurnSoundLen);
+#ifdef __PS3__
+		cv1k_fps_phase_end(1);
+#endif
 		ps3_bench_phase_end(1);
 	}
 
@@ -989,6 +1050,9 @@ static INT32 DrvFrame()
 
 	rtc9701_once_per_frame();
 
+#ifdef __PS3__
+	cv1k_fps_phase_begin();
+#endif
 	if (DrvDips[1] & 4) { // Thread Sync: Before Draw
 		epic12_wait_blitterthread();
 	}
@@ -1015,6 +1079,10 @@ static INT32 DrvFrame()
 		}
 #endif
 	}
+#ifdef __PS3__
+	cv1k_fps_phase_end(2);
+	cv1k_fps_frame_end();
+#endif
 
 #ifdef __PS3__
 	ps3_cv1k_frame_count++;
@@ -1052,6 +1120,12 @@ static INT32 DrvScan(INT32 nAction, INT32 *pnMin)
 	}
 
 	if (nAction & ACB_VOLATILE) {
+#if defined(__PS3__) && defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3
+		if (cv1k_fastmem_active) {
+			ScanVar(DrvMainRAM, cv1k_fm_ram_len, "Main RAM");
+			ScanVar(DrvCacheRAM, 0x0004000, "Cache RAM");
+		} else
+#endif
 		ScanVar(AllRam, RamEnd - AllRam, "All RAM");
 	}
 

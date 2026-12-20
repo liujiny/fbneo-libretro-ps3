@@ -61,6 +61,10 @@ struct YmzSpuRuntime {
 	uint32_t inflight_slot;
 	uint32_t frame_id;
 
+	uint32_t stat_cmds;
+	uint32_t stat_decodes;
+	uint64_t stat_spu_ticks;
+
 	INT32 (*cpu_cycles_cb)();
 	INT32 cpu_mhz;
 
@@ -114,6 +118,9 @@ struct YmzSpuRuntime {
 			return false;
 		}
 		cached_tail = g_ymz_spu_echo.write_tail;
+		stat_cmds++;
+		stat_decodes += g_ymz_spu_echo.decode_calls;
+		stat_spu_ticks += g_ymz_spu_echo.spu_ticks;
 		return true;
 	}
 

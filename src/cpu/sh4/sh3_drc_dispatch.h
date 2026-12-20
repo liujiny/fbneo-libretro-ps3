@@ -90,6 +90,11 @@ static bool sh3_stamp_clean(const UINT16 *source, unsigned words)
  if(!sh3_stamp_lines(source,words,first,last)) return false;
  return Sh3Ppc::code_stamp[first]==0 && (first==last || Sh3Ppc::code_stamp[last]==0);
 }
+static inline bool sh3_stamp_clean_or_rom(const UINT16 *source, UINT32 phys, unsigned words)
+{
+ if(MemMapW[phys>>SH3_SHIFT]==NULL) return true;
+ return sh3_stamp_clean(source,words);
+}
 // Called when a validation has just proved these bytes still match the block's
 // snapshot: from here the lines are clean again until a store touches them.
 static void sh3_stamp_clear(const UINT16 *source, unsigned words)
@@ -197,12 +202,11 @@ template<bool Chained, bool Count> static SH3_DISPATCH_INLINE bool sh3_drc_dispa
  link_prev_sequential=false;
 #endif
 #if SALVIA_CV1K_LINK_PROBE >= 2
- // The predecessor of the entry this iteration is about to resolve. A link can
- // only be consulted for entries that follow another entry, so the state starts
- // invalid at every chain call: whatever ran before the loop returned to the
- // outer interpreter is not a predecessor this chain links from.
  unsigned lp_prev_slot=0, lp_prev_index=0;
  bool lp_prev_valid=false;
+#endif
+#if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
+ UINT32 *link_prev_entry = NULL;
 #endif
  do {
 #if SALVIA_CV1K_PROBE
@@ -229,22 +233,40 @@ template<bool Chained, bool Count> static SH3_DISPATCH_INLINE bool sh3_drc_dispa
   int (*entry)(Sh3PpcState*);
   int cycles;
   unsigned words, reason=0, stores=0;
+  bool block_check_read_map=false;
 #if SALVIA_CV1K_SHADOW
   // The shadow copy for this pc, if the dispatcher has one and it still
   // describes the bytes: its own tag and fetch page, a sector generation that
-  // says the code it names is still resident, and the snapshot comparison --
-  // the same validation the record path makes, not a weaker one.
+  // says the code it names is still resident, and either clean 64B write stamps
+  // (or immutable ROM) or a full snapshot comparison.
   const Shadow *copy=NULL;
   if(shadow) {
    const Shadow &cand=shadow[index];
    if(cand.pc==pc && cand.source==source && sector_epoch[cand.sector]==cand.epoch &&
-      (!cand.check_read_map || sh3_drc_check_read_map(phys, page)) &&
-      sh3_drc_source_equal(cand.original,source,cand.words)) copy=&cand;
+      (!cand.check_read_map || sh3_drc_check_read_map(phys, page))) {
+#if SALVIA_CV1K_STAMP_PROBE >= 2
+    if (sh3_stamp_clean_or_rom(source, phys, cand.words)) {
+     copy = &cand;
+#if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
+     ++sh3_stat_stamp_clean;
+#endif
+    } else if (sh3_drc_source_equal(cand.original, source, cand.words)) {
+     sh3_stamp_clear(source, cand.words);
+     copy = &cand;
+#if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
+     ++sh3_stat_stamp_dirty;
+#endif
+    }
+#else
+    if (sh3_drc_source_equal(cand.original,source,cand.words)) copy=&cand;
+#endif
+   }
   }
   if(copy) {
    if(Count) ++sh3_drc_work.shadow_hits;
    entry=copy->entry; cycles=copy->cycles; words=copy->words;
    reason=copy->reason; stores=copy->stores;
+   block_check_read_map=(copy->check_read_map!=0);
   } else
 #endif
   {
@@ -392,9 +414,12 @@ template<bool Chained, bool Count> static SH3_DISPATCH_INLINE bool sh3_drc_dispa
    // match, the fetch page, the source pointer, the read-map test -- is
    // checked exactly as before, and a dirty pair still takes the comparison.
    const bool tag_hit=(b.source==source && b.pc==pc);
-   const bool stamps_clean=tag_hit && sh3_stamp_clean(source,b.words);
+   const bool stamps_clean=tag_hit && sh3_stamp_clean_or_rom(source,phys,b.words);
    const bool same=tag_hit && (stamps_clean || sh3_drc_source_equal(b.original,source,b.words));
-   if(same) sh3_stamp_clear(source,b.words);
+   if(same && !stamps_clean) sh3_stamp_clear(source,b.words);
+#if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
+   if(same) { if(stamps_clean) ++sh3_stat_stamp_clean; else ++sh3_stat_stamp_dirty; }
+#endif
    rebuild=!same || (b.check_read_map && !sh3_drc_check_read_map(phys, page));
 #else
    rebuild=(b.source!=source || b.pc!=pc || (b.check_read_map && !sh3_drc_check_read_map(phys, page)) ||
@@ -412,10 +437,14 @@ template<bool Chained, bool Count> static SH3_DISPATCH_INLINE bool sh3_drc_dispa
   if(rebuild) {
    compile(b,pc,source);
    arena_note_slot(index*WAYS+way,b);
+#if SALVIA_CV1K_STAMP_PROBE >= 2
+   sh3_stamp_clear(source,b.words);
+#endif
    if(Count) ++sh3_drc_work.rebuilds;
    set.tag[way]=pc;
   }
   entry=b.entry; cycles=b.cycles; words=b.words;
+  block_check_read_map=b.check_read_map;
   reason=slot_sector?(unsigned)(slot_sector[index*WAYS+way]>>5):0u;
   stores=slot_stores?slot_stores[index*WAYS+way]:0u;
 #if SALVIA_CV1K_SHADOW
@@ -434,6 +463,9 @@ template<bool Chained, bool Count> static SH3_DISPATCH_INLINE bool sh3_drc_dispa
 #endif
   }
   if(!entry) {
+#if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
+   sh3_dyn_ic_invalidate_pc(pc);
+#endif
    if(Count) { ++sh3_drc_work.exit_no_entry; sh3_drc_work.fallback.last_origin=SH3_FB_NO_ENTRY; }
    return false;
   }
@@ -478,6 +510,36 @@ template<bool Chained, bool Count> static SH3_DISPATCH_INLINE bool sh3_drc_dispa
    lp_prev_slot=lp_slot; lp_prev_index=index; lp_prev_valid=true;
   }
 #endif
+#if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
+  if (!block_check_read_map) {
+   UINT8 dst_sec = (UINT8)arena_sector_of(entry);
+   if (MemMapW[phys >> SH3_SHIFT] == NULL) {
+    const UINT32 zaddr = (UINT32)(uintptr_t)&sh3_dyn_ic_zero;
+    sh3_dyn_ic_populate(pc, (UINT32*)entry, dst_sec, zaddr, zaddr);
+    if (link_prev_entry) {
+     sh3_link_try_patch(link_prev_entry, pc, (UINT32*)entry, dst_sec, false, 0u, 0u);
+    }
+   }
+#if SALVIA_CV1K_STAMP_PROBE >= 2
+   else {
+    unsigned f_line = 0, l_line = 0;
+    if (sh3_stamp_lines(source, words, f_line, l_line)) {
+     UINT32 a1 = (UINT32)(uintptr_t)&code_stamp[f_line];
+     UINT32 a2 = (UINT32)(uintptr_t)&code_stamp[l_line];
+     sh3_dyn_ic_populate(pc, (UINT32*)entry, dst_sec, a1, a2);
+     if (link_prev_entry) {
+      sh3_link_try_patch(link_prev_entry, pc, (UINT32*)entry, dst_sec, true, a1, a2);
+     }
+    } else {
+     sh3_dyn_ic_invalidate_pc(pc);
+    }
+   }
+#endif
+  } else {
+   sh3_dyn_ic_invalidate_pc(pc);
+  }
+  sh3_ppc_state.last_block_entry = 0;
+#endif
 #if SALVIA_CV1K_SHADOW
   if(shadow) sh3_shadow_touch(shadow[index].next_pc);
 #endif
@@ -485,6 +547,9 @@ template<bool Chained, bool Count> static SH3_DISPATCH_INLINE bool sh3_drc_dispa
   int completed = sh3_ppc_call(entry, &sh3_ppc_state);
 #else
   const int completed=entry(&sh3_ppc_state);
+#endif
+#if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
+  link_prev_entry = (completed == 1 && !m_delay) ? (UINT32*)(uintptr_t)sh3_ppc_state.last_block_entry : NULL;
 #endif
 #if SALVIA_CV1K_SHADOW
   if(shadow) {

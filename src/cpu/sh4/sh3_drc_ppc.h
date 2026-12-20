@@ -16,6 +16,9 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <sys/memory.h>
+#if defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3
+#include "sh3_drc_fastmem_ps3.h"
+#endif
 /* Cell PPU has no mmap(); JIT code is heap allocated and made visible to the
  * instruction fetch unit with the PowerPC cache sequence. */
 static inline void ps3_dcbst(void *p) { __asm__ __volatile__("dcbst 0,%0" :: "r"(p) : "memory"); }
@@ -98,9 +101,9 @@ static int sh3_ppc_enter(void *code, struct Sh3PpcState *st)
    "mr %0,3\n\t"
    : "=&r"(ret)
    : "r"(code), "r"(st)
-   : "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+   : "r0", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
      "r14", "r15", "r16", "r17", "r18", "r19",
-     "lr", "ctr", "cr0", "memory");
+     "lr", "ctr", "cr0", "xer", "memory");
  return ret;
 }
 
@@ -115,9 +118,9 @@ static inline int sh3_ppc_call(int (*entry)(struct Sh3PpcState*), struct Sh3PpcS
    "mr %0,3\n\t"
    : "=&r"(ret)
    : "r"(code), "r"(st)
-   : "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+   : "r0", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
      "r14", "r15", "r16", "r17", "r18", "r19",
-     "lr", "ctr", "cr0", "memory");
+     "lr", "ctr", "cr0", "xer", "memory");
  return ret;
 }
 
@@ -353,10 +356,13 @@ static unsigned sh3_block_stores;
 #define SALVIA_CV1K_STAMP_PROBE 0
 #endif
 #if SALVIA_CV1K_STAMP_PROBE
-// 23 index bits bound every value the masked rotate can produce, and cover the
-// largest window the driver can register (16 MiB = 2^18 lines) with room for
-// the folded addresses of writes that are not in the window at all.
+// On PS3, CV1000 RAM is at most 16 MiB (2^18 64-byte lines = 256 KiB), which fits
+// entirely inside the PPE's 512 KiB L2 cache instead of spending 8 MiB of XDR.
+#if defined(__PS3__)
+enum { STAMP_SHIFT = 6, STAMP_INDEX_BITS = 18, STAMP_LINES = 1u << STAMP_INDEX_BITS };
+#else
 enum { STAMP_SHIFT = 6, STAMP_INDEX_BITS = 23, STAMP_LINES = 1u << STAMP_INDEX_BITS };
+#endif
 static UINT8 *code_stamp;
 #endif
 // Chain probe. A dispatcher chain validates every block as it enters it, so as
@@ -431,6 +437,10 @@ static void sync_code(UINT32 *begin, UINT32 *end)
  __builtin___clear_cache((char*)begin, (char*)end);
 #endif
 }
+
+#if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
+#include "sh3_drc_block_link.h"
+#endif
 
 static int reg_offset(int guest)
 {
@@ -562,9 +572,27 @@ struct Compiler {
  // on the hot path; what it removes is a large share of the emitted words.
  UINT32 *tail_pc_jump[MAX_INSNS*3+4], *tail_nopc_jump[MAX_INSNS*3+4];
  int tail_pc_jumps, tail_nopc_jumps;
+ bool fastmem_active;
+#if defined(__PS3__) && defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3
+ struct PendingFmSite { UINT32 *insn; int exit_idx; UINT32 guest_pc; };
+ PendingFmSite pending_fm[MAX_INSNS * 2];
+ int pending_fm_count;
+ UINT32 exit_addr[MAX_INSNS * 3];
+#endif
+#if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
+ struct PendingLink { UINT32 *patch_site; UINT32 target_pc; UINT8 set_pc; };
+ PendingLink pending_links[MAX_INSNS + 8];
+ int pending_link_count;
+#endif
 
  Compiler(UINT32 *dest, UINT32 address, const UINT16 *source)
-  : start(dest), out(dest), pc(address), block_pc(address), clock(0), cycles(0), exit_count(0), write_check_count(0), max_taken(0), ended(false), folded_slot(false), in_delay_slot(false), fuse_active(false), fuse_left(0), tail_pc_jumps(0), tail_nopc_jumps(0)
+  : start(dest), out(dest), pc(address), block_pc(address), clock(0), cycles(0), exit_count(0), write_check_count(0), max_taken(0), ended(false), folded_slot(false), in_delay_slot(false), fuse_active(false), fuse_left(0), tail_pc_jumps(0), tail_nopc_jumps(0), fastmem_active(false)
+#if defined(__PS3__) && defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3
+  , pending_fm_count(0)
+#endif
+#if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
+  , pending_link_count(0)
+#endif
  {
   source_begin = (UINT32)(uintptr_t)source;
   cat = CAT_BODY;
@@ -573,12 +601,15 @@ struct Compiler {
    slots[i].guest = -1; slots[i].age = 0;
    slots[i].locked = false;
   }
-  // Keep the registered RAM window base in r4 for the whole block. The
-  // window cannot move while generated code lives (registration, mapping and
-  // handler changes all revoke it), so this is a one-word prologue that
-  // replaces a two-word host-pointer materialisation per translated access.
+  // Keep fastmem_base (if active) or registered ram_base in r4 for the whole block.
   cat = CAT_MEMADDR;
+#if defined(__PS3__) && defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3
+  fastmem_active = (g_sh3_fm.ready != 0 && sh3_ppc_state.fastmem_base != NULL && ram_window.base != NULL);
+  if (fastmem_active) load(RAM_BASE_REG, SO(fastmem_base));
+  else load(RAM_BASE_REG, SO(ram_base));
+#else
   load(RAM_BASE_REG, SO(ram_base));
+#endif
   cat = CAT_BODY;
  }
  void emit(UINT32 x) { *out++ = x; ++cat_words[cat]; }
@@ -645,17 +676,27 @@ struct Compiler {
   load(11, SO(total)); addi(11, 11, count); store(11, SO(total));
   load(11, SO(icount)); addi(11, 11, -count); store(11, SO(icount));
  }
- void finish(UINT32 next, int cost, int result, bool set_pc = true) {
+ void finish(UINT32 next, int cost, int result, bool set_pc = true, bool linkable = false) {
   CatGuard catScope(*this, cat == CAT_EXIT ? CAT_EXIT : CAT_COMPLETE);
   imm(0,next);
   imm(12,cost);
   imm(5,result);
-  tail_jump(set_pc); // the shared tail stores pc/ppc, charges and returns
+  tail_jump(set_pc, next, linkable && set_pc && result == 1); // the shared tail stores pc/ppc, charges and returns
  }
- void tail_jump(bool set_pc) {
+ void tail_jump(bool set_pc, UINT32 link_target = 0, bool linkable = false) {
   UINT32 *p = jump();
   if (set_pc) tail_pc_jump[tail_pc_jumps++] = p;
   else tail_nopc_jump[tail_nopc_jumps++] = p;
+#if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
+  if (linkable && pending_link_count < (MAX_INSNS + 8)) {
+   PendingLink &pl = pending_links[pending_link_count++];
+   pl.patch_site = p;
+   pl.target_pc  = link_target;
+   pl.set_pc     = set_pc ? 1u : 0u;
+  }
+#else
+  (void)link_target; (void)linkable;
+#endif
  }
  // One per block, shared by every guard exit and by the block's completion.
  // Emitted last and reached only by an unconditional branch, so it never
@@ -669,6 +710,12 @@ struct Compiler {
   }
   for (int i = 0; i < tail_nopc_jumps; i++) patch(tail_nopc_jump[i]);
   store(0, SO(ppc));
+#if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
+  // Cold exit back to dispatcher: record which block actually exited so chains
+  // A -> B -> ... -> K can patch K's unlinked static exit cleanly!
+  imm(11, (UINT32)(uintptr_t)start);
+  store(11, SO(last_block_entry));
+#endif
   load(11, SO(total)); load(6, SO(icount));
   add(11, 11, 12); sub(6, 6, 12);
   store(11, SO(total)); store(6, SO(icount));
@@ -677,11 +724,7 @@ struct Compiler {
  }
  // Branch out of the straight-line fast path only when a guard fails.
  // All guards for one memory operation share an exit before that operation.
- void guard(int bit, bool set, unsigned service_opcode=0) {
-  CatGuard catScope(*this, CAT_MEMGUARD);
-  // A guard inside a delay slot publishes a pending slot instead of PC, so it
-  // can never share an exit with a guard for the same instruction compiled on
-  // a path that arrives there directly.
+ int ensure_exit(unsigned service_opcode=0) {
   if (!exit_count || exits[exit_count-1].pc != pc || exits[exit_count-1].conditional ||
       exits[exit_count-1].service_opcode!=service_opcode || exits[exit_count-1].delay_slot!=in_delay_slot) {
    BlockExit &e = exits[exit_count++];
@@ -689,7 +732,12 @@ struct Compiler {
    e.delay_slot = in_delay_slot;
    e.conditional = false; e.service_opcode=service_opcode;
   }
-  BlockExit &e = exits[exit_count-1];
+  return exit_count - 1;
+ }
+ void guard(int bit, bool set, unsigned service_opcode=0) {
+  CatGuard catScope(*this, CAT_MEMGUARD);
+  int idx = ensure_exit(service_opcode);
+  BlockExit &e = exits[idx];
   e.branches[e.count++] = branch(bit, !set);
  }
  // A distinct taken edge encodes the validated MOV.L in its return value.
@@ -702,6 +750,9 @@ struct Compiler {
   CatGuard catScope(*this, CAT_EXIT);
   for (int i = 0; i < exit_count; i++) {
    BlockExit &e = exits[i];
+#if defined(__PS3__) && defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3
+   exit_addr[i] = (UINT32)(uintptr_t)out;
+#endif
    for (int j = 0; j < e.count; j++) patch(e.branches[j]);
    if (e.conditional) {
     // pc and ea carry the taken target, ppc keeps the fall-through address.
@@ -710,7 +761,7 @@ struct Compiler {
     imm(0,e.target); store(0,SO(pc));
     imm(0,e.pc); store(0,SO(ppc));
     imm(12,e.cycles); imm(5,1);
-    tail_jump(false);
+    tail_jump(false, e.target, true);
     continue;
    }
    // The branch has already committed its target and PR. Publish the
@@ -772,7 +823,7 @@ struct Compiler {
  // r4 keeps the registered base for the whole block; an out-of-sync registration
  // falls back to one load from the state instead of trusting the register.
  void ram_bias(int rd) {
-  if (ram_base_registered()) add(rd, rd, RAM_BASE_REG);
+  if (!fastmem_active && ram_base_registered()) add(rd, rd, RAM_BASE_REG);
   else { load(11, SO(ram_base)); add(rd, rd, 11); }
  }
 #if SALVIA_CV1K_STAMP_PROBE
@@ -781,9 +832,17 @@ struct Compiler {
  // the same lines for the bytes a block was compiled from, so "clean" means no
  // store has written them since it last validated that block.
  void mark_store() {
-  load(0, SO(ram_base));
-  sub(0, 12, 0);                                             // r0 = window offset
-  rotate(0, 0, 32 - STAMP_SHIFT, 32 - STAMP_INDEX_BITS, 31);  // r0 = line index
+  if (fastmem_active && ram_window.backing_bits >= 23) {
+   // Fastmem RAM base is 16 MiB-aligned (0x5C000000), so low backing_bits of r12
+   // directly equal the RAM offset without subtracting ram_base.
+   int idx_bits = ram_window.backing_bits - STAMP_SHIFT;
+   if (idx_bits > STAMP_INDEX_BITS) idx_bits = STAMP_INDEX_BITS;
+   rotate(0, 12, 32 - STAMP_SHIFT, 32 - idx_bits, 31);
+  } else {
+   load(0, SO(ram_base));
+   sub(0, 12, 0);                                             // r0 = window offset
+   rotate(0, 0, 32 - STAMP_SHIFT, 32 - STAMP_INDEX_BITS, 31);  // r0 = line index
+  }
   load(12, SO(code_stamp));
   imm(11, 1);
   emit(x(11, 12, 0, 215));                                   // stbx r11,r12,r0
@@ -811,6 +870,68 @@ struct Compiler {
   if (constant_ram) {
    // A compile-time-bound RAM operand needs no runtime translation at all.
    ram_address(12,((absolute&AM)-ram.start)&ram.mask);
+#if defined(__PS3__) && defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3
+  } else if (fastmem_active && sh3_fastmem_has_room() && !sh3_fastmem_is_learned(pc) && pending_fm_count < (MAX_INSNS * 2)) {
+   // 512MB sparse Fastmem fast path: hardware MMU resolves RAM/ROM & 8MB mirror;
+   // unmapped MMIO holes trap once via syscall 327/58 and ACT_PATCH to BlockExit.
+   address(base, index, disp, absolute);
+   if (size > 1) {
+    rotate(0, 11, 3, size == 2 ? 28 : 27, 31);
+    cmpi(0, 6, true);
+    guard(1, false, write ? 0 : device_opcode);
+   } else {
+    rotate(0, 11, 3, 29, 31);
+    cmpi(0, 7, true);
+    guard(0, true, write ? 0 : device_opcode);
+   }
+   rotate(12, 11, 0, 3, 31); // r12 = phys = r11 & 0x1fffffff
+   if (write) {
+    // Protect ROM (phys < 0x00400000) from guest writes: rlwinm. r0,r11,10,25,31; beq guard
+    emit((21u << 26) | (11u << 21) | (0u << 16) | (10u << 11) | (25u << 6) | (31u << 1) | 1u);
+    guard(2, false, 0);
+    add(12, 12, RAM_BASE_REG); // r12 = fastmem_base + phys
+    UINT32 src = source_begin & ~((UINT32)size - 1);
+    imm(0, src);
+    sub(0, 12, 0);
+    CodeWriteCheck &w = write_checks[write_check_count++];
+    w.compare = out; w.size = size;
+    cmpi(0, 0, true);
+    guard(0, false, 0);
+    {
+     CatGuard accessScope(*this, CAT_MEMACCESS);
+     int fm_exit = ensure_exit(0);
+     UINT32 *fault_insn = out;
+     emit(d(size == 1 ? 38 : size == 2 ? 44 : 36, data, 12, 0));
+     PendingFmSite &fs = pending_fm[pending_fm_count++];
+     fs.insn = fault_insn; fs.exit_idx = fm_exit; fs.guest_pc = pc;
+#if SALVIA_CV1K_STAMP_PROBE
+     if (ram_base_registered()) mark_store();
+#endif
+    }
+   } else {
+    if (size == 4 && ram.watch != 0xffffffffu) {
+     imm(0, ram.watch);
+     cmp(12, 0);
+     guard_watch(service_opcode);
+    }
+    add(12, 12, RAM_BASE_REG); // r12 = fastmem_base + phys
+    {
+     CatGuard accessScope(*this, CAT_MEMACCESS);
+     int fm_exit = ensure_exit(device_opcode);
+     UINT32 *fault_insn = out;
+     if (size == 2) emit(d(42, data, 12, 0));
+     else emit(d(size == 1 ? 34 : 32, data, 12, 0));
+     PendingFmSite &fs = pending_fm[pending_fm_count++];
+     fs.insn = fault_insn; fs.exit_idx = fm_exit; fs.guest_pc = pc;
+     if (size == 1) emit(x(data, data, 0, 954));
+     dirty(data);
+    }
+   }
+   if (pre || (post && value != base)) {
+    int b = reg(base); addi(b, b, pre ? -size : size); dirty(b);
+   }
+   return true;
+#endif
   } else if (direct) {
    address(base,index,disp,absolute);
    // Match every external alias accepted by the interpreter, including
@@ -1109,7 +1230,10 @@ struct Compiler {
    case 0x2009: case 0x200a: case 0x200b:
     a=reg(n); b=reg(m); logic(a,a,b,lo==9?28:lo==10?316:444); dirty(a); return true;
    case 0x2008:
-    a=reg(n); b=reg(m); emit(x(a,0,b,28)|1); compare_t(2,true); return true;
+    // On 64-bit Cell PPU (MSR.SF=1), `and.` tests all 64 bits and breaks whenever
+    // cached slot registers carry sign-extended or carry-polluted upper 32 bits
+    // (from lha/extsb/extsh/addi/add/sub/neg/nor/sraw). Use `and` + 32-bit `cmpwi`.
+    a=reg(n); b=reg(m); logic(0,a,b,28); cmpi(0,0); compare_t(2,true); return true;
    case 0x3000: case 0x3002: case 0x3003: case 0x3006: case 0x3007:
     a=reg(n); b=reg(m); cmp(a,b,lo==2||lo==6);
     compare_t(lo==0?2:lo==2||lo==3?0:1,lo!=2&&lo!=3); return true;
@@ -1119,8 +1243,9 @@ struct Compiler {
     imm(12, 0x01010101);          // r12 = 0x01010101
     sub(11, 0, 12);               // subf r11, r12, r0: r11 = r0 - 0x01010101
     emit(x(11, 11, 0, 60));       // andc r11, r11, r0: r11 = r11 & ~r0
-    imm(12, 0x80808080);          // r12 = 0x80808080
-    emit(x(11, 12, 12, 28) | 1);  // and. r12, r11, r12 (Rc=1, tests CR0)
+    imm(12, 0x80808080);          // r12 = 0x80808080 (sign-extended on 64-bit PPU)
+    logic(12, 11, 12, 28);        // and r12, r11, r12
+    cmpi(12, 0);                  // cmpwi r12, 0 (strictly 32-bit zero test)
     compare_t(2, false);          // T = (CR0_EQ == 0)
     return true;
    }
@@ -1217,7 +1342,7 @@ struct Compiler {
   return ok;
  }
 
- void finish_delay(bool loop) {
+ void finish_delay(bool loop, UINT32 link_target = 0, bool linkable = false, bool indirect_ic = false) {
   CatGuard catScope(*this, cat == CAT_EXIT ? CAT_EXIT : CAT_COMPLETE);
   if (!loop) {
    // A completed slot leaves PC at the target and PPC at that same value.
@@ -1225,8 +1350,19 @@ struct Compiler {
    // which is what load(0,SO(pc)) produced inline before.
    load(0,SO(pc));
    imm(12,cycles);
+#if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
+   if (indirect_ic && sh3_dyn_ic_ready) {
+    INT32 rel = (INT32)((char *)sh3_dyn_ic_code - (char *)out);
+    if (rel >= -0x01fffffc && rel <= 0x01fffffc) {
+     emit(0x48000000u | ((UINT32)rel & 0x03fffffcu));
+     return;
+    }
+   }
+#else
+   (void)indirect_ic;
+#endif
    imm(5,1);
-   tail_jump(false);
+   tail_jump(false, link_target, linkable);
    return;
   }
   charge(cycles);
@@ -1281,7 +1417,7 @@ struct Compiler {
      Slot saved[HOST_REGS]; memcpy(saved,slots,sizeof(slots)); const int saved_clock=clock;
      const int branch_cycles=cycles;
      cycles=branch_cycles+2;
-     if (delay_instruction(slot)) finish_delay(false);
+     if (delay_instruction(slot)) finish_delay(false, target, true);
      else { constant(SO(delay),pc+2); finish(pc+2,cycles,1,false); }
      if(cycles>max_taken) max_taken=cycles;
      memcpy(slots,saved,sizeof(slots)); clock=saved_clock;
@@ -1295,7 +1431,7 @@ struct Compiler {
    }
    bool loop=target==block_pc && (!delayed || slot==0x0009);
    folded_slot=loop && delayed;
-   finish(pc+(folded_slot?4:2),cycles+(folded_slot?2:1),1);
+   finish(pc+(folded_slot?4:2),cycles+(folded_slot?2:1),1,true,true);
    patch(taken);
    if(loop) {
     // The original opcode bytes were checked on entry. No native store may
@@ -1319,7 +1455,7 @@ struct Compiler {
     constant(SO(pc),target);
     cycles+=delayed?2:3;
     folded_slot=delayed && delay_instruction(slot);
-    if (folded_slot) finish_delay(target==block_pc);
+    if (folded_slot) finish_delay(target==block_pc, target, target!=block_pc);
     else {
      if (delayed) constant(SO(delay),pc+2);
      finish(pc+2,cycles,1,false);
@@ -1335,14 +1471,15 @@ struct Compiler {
    if ((op&0xffff)==0xaffe) return false;
    unlock();
    bool call=(op&0xf000)==0xb000||(op&0xf0ff)==0x0003||(op&0xf0ff)==0x400b;
-   if (relative) { INT32 disp=(INT32)(op&0xfff); if(disp&0x800)disp-=0x1000; imm(12,pc+4+disp*2); }
+   UINT32 rel_target = 0;
+   if (relative) { INT32 disp=(INT32)(op&0xfff); if(disp&0x800)disp-=0x1000; rel_target = pc+4+disp*2; imm(12,rel_target); }
    else if (op==0x000b) { int pr=reg(G_PR); move(12,pr); }
    else { int a=reg(n); if(regrel) { imm(12,pc+4); add(12,12,a); } else move(12,a); }
    store(12,SO(pc));
    if(call) { int pr=reg(G_PR,false); imm(pr,pc+4); dirty(pr); }
    cycles+=((op&0xf0ff)==0x402b)?1:2;
    folded_slot=delay_instruction(slot);
-   if (folded_slot) finish_delay(false);
+   if (folded_slot) finish_delay(false, rel_target, relative, !relative);
    else { constant(SO(delay),pc+2); finish(pc+2,cycles,1,false); }
    ended=true; return true;
   }
@@ -1417,6 +1554,9 @@ static bool allocate()
 #if SALVIA_CV1K_STAMP_PROBE
  sh3_ppc_state.code_stamp=code_stamp;
 #endif
+#if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
+ sh3_link_init();
+#endif
  return true;
 }
 
@@ -1446,6 +1586,12 @@ static void arena_reuse_sector(unsigned sector)
  // every shadow record that named code in it stops answering from here.
 #if SALVIA_CV1K_SHADOW
  if(sector < (unsigned)SECTOR_COUNT) ++sector_epoch[sector];
+#endif
+#if defined(__PS3__) && defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3
+ sh3_fastmem_invalidate_sector((uint8_t)sector);
+#endif
+#if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
+ sh3_link_invalidate_sector((UINT8)sector);
 #endif
  unsigned cleared=0;
  for(unsigned i=0;i<TABLE_SIZE;i++) {
@@ -1564,7 +1710,7 @@ static void compile(Block &block, UINT32 pc, const UINT16 *source)
  for(int i=0;i<c.exit_count;i++)
   if(c.exits[i].cycles>max_cycles)max_cycles=c.exits[i].cycles;
  if(c.max_taken>max_cycles)max_cycles=c.max_taken;
- if(!c.ended)c.finish(pc+count*2,c.cycles,1);
+ if(!c.ended)c.finish(pc+count*2,c.cycles,1,true,true);
  c.emit_exits();
  if(count) {
   ++sh3_gen_blocks;
@@ -1604,6 +1750,27 @@ static void compile(Block &block, UINT32 pc, const UINT16 *source)
    }
   }
   sync_code(code+used,c.out);
+#if defined(__PS3__) && defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3
+  bool patched_overflow = false;
+  for (int i = 0; i < c.pending_fm_count; ++i) {
+   const Compiler::PendingFmSite &fs = c.pending_fm[i];
+   uint32_t fpc = (uint32_t)(uintptr_t)fs.insn;
+   uint32_t cpc = c.exit_addr[fs.exit_idx];
+   if (!sh3_fastmem_register_site(fpc, cpc, fs.guest_pc, (uint8_t)sector)) {
+    /* Fail-safe: never leave an unregistered fastmem insn in .text! */
+    int32_t rel = (int32_t)(cpc - fpc);
+    *fs.insn = 0x48000000u | ((uint32_t)rel & 0x03fffffcu);
+    patched_overflow = true;
+   }
+  }
+  if (patched_overflow) sync_code(code + used, c.out);
+#endif
+#if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
+  for (int i = 0; i < c.pending_link_count; ++i) {
+   const Compiler::PendingLink &pl = c.pending_links[i];
+   sh3_link_register_exit(code + used, pl.target_pc, pl.patch_site, (UINT8)sector, pl.set_pc);
+  }
+#endif
   used=(unsigned)(c.out-code+3)&~3u; // 16-byte block alignment
   if(used>sh3_drc_work.arena_peak)sh3_drc_work.arena_peak=used;
  }
@@ -1621,6 +1788,7 @@ static void sh3_drc_invalidate_ram()
  if(Sh3Ppc::ram_window.base) {
   Sh3Ppc::ram_window.base=NULL;
   sh3_ppc_state.ram_base=NULL;
+  sh3_ppc_state.fastmem_base=NULL;
   Sh3Ppc::rebuild_page_tables();
   sh3_drc_reset();
  }
@@ -1679,6 +1847,11 @@ INT32 Sh3SetDrcRam(UINT8* ram, UINT32 start, UINT32 span, UINT32 backing_size)
  }
  ram_window.base=ram; ram_window.start=start; ram_window.span=span;
  sh3_ppc_state.ram_base=ram;
+#if defined(__PS3__) && defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3
+ sh3_ppc_state.fastmem_base = (g_sh3_fm.ready && ram == g_sh3_fm.ram_ptr) ? (UINT8*)(uintptr_t)g_sh3_fm.win : NULL;
+#else
+ sh3_ppc_state.fastmem_base = NULL;
+#endif
  ram_window.mask=backing_size-1; ram_window.watch=watch;
  ram_window.span_bits=ram_window.backing_bits=0;
  while((1u<<ram_window.span_bits)<span)ram_window.span_bits++;
@@ -1703,10 +1876,13 @@ static void sh3_drc_reset()
  memset(&Sh3Ppc::sector_epoch[0],0,sizeof(Sh3Ppc::sector_epoch));
 #endif
 #if SALVIA_CV1K_STAMP_PROBE
- // Every record is gone, so nothing can be skipped on a stamp; clearing the
- // table here is the conservative direction and keeps a reloaded state from
- // inheriting the stamps of the bytes it replaced.
  if(Sh3Ppc::code_stamp)memset(Sh3Ppc::code_stamp,0,Sh3Ppc::STAMP_LINES);
+#endif
+#if defined(__PS3__) && defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3
+ sh3_fastmem_clear_sites();
+#endif
+#if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
+ Sh3Ppc::sh3_link_reset();
 #endif
 #if SALVIA_CV1K_LINK_PROBE
  memset(&Sh3Ppc::lookup_touched[0],0,sizeof(Sh3Ppc::lookup_touched));
@@ -1749,6 +1925,19 @@ static void sh3_drc_exit()
  Sh3SetDrcReadMirror(NULL,0,0,0);
 }
 #include "sh3_drc_dispatch.h"
+
+#if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
+extern "C" void sh3_drc_link_get_stats(uint32_t *links_created, uint32_t *links_unlinked,
+                                       uint32_t *stamp_clean, uint32_t *stamp_dirty,
+                                       uint32_t *dyn_ic_fills)
+{
+ if (links_created)  *links_created  = Sh3Ppc::sh3_stat_links_created;
+ if (links_unlinked) *links_unlinked = Sh3Ppc::sh3_stat_links_unlinked;
+ if (stamp_clean)    *stamp_clean    = Sh3Ppc::sh3_stat_stamp_clean;
+ if (stamp_dirty)    *stamp_dirty    = Sh3Ppc::sh3_stat_stamp_dirty;
+ if (dyn_ic_fills)   *dyn_ic_fills   = Sh3Ppc::sh3_stat_dyn_ic_fills;
+}
+#endif
 
 // Preserve the one-block entry for the existing instruction differential tests.
 static bool sh3_drc_run() { return sh3_drc_dispatch<false>(); }

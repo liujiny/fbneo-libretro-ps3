@@ -63,6 +63,7 @@ def main() -> None:
     shutil.copy2(SPU_YMZ_DIR / "ymz770_spu_image.h", OUT_DIR / "ymz770_spu_image.h")
 
     fresh_tus = [
+        "src/burn/drv/cave/d_cv1k.cpp:d_cv1k.o",
         "src/burn/devices/epic12.cpp:epic12.o",
         "src/burn/snd/ymz770.cpp:ymz770.o",
         "src/burn/snd/mpeg_audio.cpp:mpeg_audio.o",
@@ -119,6 +120,8 @@ def main() -> None:
         "-DEPIC12_SPU_BELL=1",
         "-DYMZ770_SPU_OFFLOAD=1",
         "-DYMZ770_SPU_ASYNC_FRAME=1",
+        "-DCV1K_FPS_STATS=1",
+        "-DCV1K_FPS_TAG=mmpork_aot_spu5_bell",
         "-DEPIC12_FIXED_REVERSE_ALPHA=1", "-DEPIC12_FIXED_ADDITIVE=1",
         "-DCV1K_FLASH_NATIVE_READ=1",
         "-DCV1K_FLASH_RSX_CACHE=1", "-DCV1K_FLASH_RSX_WINDOW=1",
@@ -130,7 +133,7 @@ def main() -> None:
         "-fno-asynchronous-unwind-tables", "-fno-unwind-tables",
     ])
 
-    print("=== [1/6] Compiling epic12.o (BELL=1) + ymz770.o (5th SPU) + mpeg_audio.o ===")
+    print("=== [1/6] Compiling d_cv1k.o (FPS stats) + epic12.o (BELL=1) + ymz770.o (5th SPU) + mpeg_audio.o ===")
     env = dict(os.environ, OUT=str(rel_out), INC=inc, DEF=defines, JOBS=str(os.cpu_count()), SKIP_EXISTING="0")
     subprocess.run(["bash", "tools/ps3_parallel_cc.sh"] + fresh_tus, cwd=ROOT, env=env, check=True)
 
@@ -143,7 +146,7 @@ def main() -> None:
     subprocess.run(
         ["docker", "run", "--rm", "-v", f"{SDK}:/usr/local/cell:ro",
          "-v", f"{OUT_DIR}:/b", "-w", "/b", IMAGE, "sh", "-c",
-         f"{ppu_ar} r a.a epic12.o ymz770.o mpeg_audio.o && chmod 666 a.a"],
+         f"{ppu_ar} r a.a d_cv1k.o epic12.o ymz770.o mpeg_audio.o && chmod 666 a.a"],
         check=True,
     )
 
@@ -211,6 +214,13 @@ def main() -> None:
     shutil.copy2(self_path, stage_dir / "USRDIR/cores/fbneo_libretro_psl1ght.self")
     shutil.copy2(OUT_DIR / "epic12_spu.elf", stage_dir / "USRDIR/cores/epic12_spu.elf")
     shutil.copy2(OUT_DIR / "epic12_spu.elf", stage_dir / "USRDIR/epic12_spu.elf")
+
+    # Enable on-screen FPS counter in experimental PKG only (production retroarch.cfg untouched)
+    cfg_path = stage_dir / "USRDIR/retroarch.cfg"
+    if cfg_path.exists():
+        cfg_txt = cfg_path.read_text(encoding="utf-8", errors="replace")
+        cfg_txt = cfg_txt.replace('fps_show = "false"', 'fps_show = "true"')
+        cfg_path.write_text(cfg_txt, encoding="utf-8")
 
     pkg_out = ROOT / "packages/MuchiMuchiPork_PS3_spu5_bell_exp.pkg"
     if pkg_out.exists():
