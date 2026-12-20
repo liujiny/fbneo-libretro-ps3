@@ -17,7 +17,7 @@ struct E12SpuJob {
     uint32_t reserved[12];
 } __attribute__((aligned(128)));
 typedef char E12SpuJob_size_check[sizeof(struct E12SpuJob)==128?1:-1];
-/* Fixed additive only, or plain; other blend modes are not accepted yet. */
+/* Fixed additive & extended CV1000 blend modes (0:s0d0, 1:s6d0, 2:s0d1, 3:s0d5, 4:s1d0/3/4/7, 5:s2d0/3/4/7). */
 static inline unsigned e12_spu_channel_mode(unsigned s,unsigned d,unsigned t,
     unsigned sa,unsigned da,unsigned blend,unsigned mode) {
     unsigned tinted=s*t/31;if(tinted>31)tinted=31;
@@ -25,6 +25,9 @@ static inline unsigned e12_spu_channel_mode(unsigned s,unsigned d,unsigned t,
     unsigned out;
     if(mode==1)out=tinted*(31-d)/31+d*da/31;
     else if(mode==2)out=tinted*sa/31+tinted*d/31;
+    else if(mode==3)out=tinted*sa/31+(31-tinted)*d/31;
+    else if(mode==4)out=tinted*tinted/31+d*da/31;
+    else if(mode==5)out=tinted*d/31+d*da/31;
     else out=tinted*sa/31+d*da/31;
     return out>31?31:out;
 }

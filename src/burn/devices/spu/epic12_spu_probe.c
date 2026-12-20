@@ -47,6 +47,7 @@ typedef vector unsigned int V4;
 typedef vector unsigned char V16;
 static void wait_tag(unsigned tag){mfc_write_tag_mask(1u<<tag);mfc_read_tag_status_all();}
 static inline V4 shr(V4 x,int n){return spu_rlmask(x,-n);}
+#if !EPIC12_SPU_MASKED_ROWS || !EPIC12_SPU_LUT
 static inline V4 clamp31(V4 x){return spu_sel(x,spu_splats(31u),spu_cmpgt(x,spu_splats(31u)));}
 static inline V4 mul31(V4 x,V4 a){
  V4 p=spu_mulo((vector unsigned short)x,(vector unsigned short)a);
@@ -66,16 +67,32 @@ static inline V4 shade4(V4 s,V4 d){
  V4 o;
  if((job.flags&E12_SPU_BLEND) && job.reserved[2]){
   V4 tb=mul31(sb,spu_splats(job.tb)),tg=mul31(sg,spu_splats(job.tg)),tr=mul31(sr,spu_splats(job.tr));
-  if(job.reserved[2]==1){
+  const unsigned mode=job.reserved[2];
+  if(mode==1){
    V4 da=spu_splats(job.da);
    o=spu_or(spu_and(s,spu_splats(0x8000u)),clamp31(spu_add(mul31(tb,spu_sub(mask,db)),mul31(db,da))));
    o=spu_or(o,spu_sl(clamp31(spu_add(mul31(tg,spu_sub(mask,dg)),mul31(dg,da))),5u));
    o=spu_or(o,spu_sl(clamp31(spu_add(mul31(tr,spu_sub(mask,dr)),mul31(dr,da))),10u));
-  }else{
+  }else if(mode==2){
    V4 sa=spu_splats(job.sa);
    o=spu_or(spu_and(s,spu_splats(0x8000u)),clamp31(spu_add(mul31(tb,sa),mul31(tb,db))));
    o=spu_or(o,spu_sl(clamp31(spu_add(mul31(tg,sa),mul31(tg,dg))),5u));
    o=spu_or(o,spu_sl(clamp31(spu_add(mul31(tr,sa),mul31(tr,dr))),10u));
+  }else if(mode==3){
+   V4 sa=spu_splats(job.sa);
+   o=spu_or(spu_and(s,spu_splats(0x8000u)),clamp31(spu_add(mul31(tb,sa),mul31(spu_sub(mask,tb),db))));
+   o=spu_or(o,spu_sl(clamp31(spu_add(mul31(tg,sa),mul31(spu_sub(mask,tg),dg))),5u));
+   o=spu_or(o,spu_sl(clamp31(spu_add(mul31(tr,sa),mul31(spu_sub(mask,tr),dr))),10u));
+  }else if(mode==4){
+   V4 da=spu_splats(job.da);
+   o=spu_or(spu_and(s,spu_splats(0x8000u)),clamp31(spu_add(mul31(tb,tb),mul31(db,da))));
+   o=spu_or(o,spu_sl(clamp31(spu_add(mul31(tg,tg),mul31(dg,da))),5u));
+   o=spu_or(o,spu_sl(clamp31(spu_add(mul31(tr,tr),mul31(dr,da))),10u));
+  }else{
+   V4 da=spu_splats(job.da);
+   o=spu_or(spu_and(s,spu_splats(0x8000u)),clamp31(spu_add(mul31(tb,db),mul31(db,da))));
+   o=spu_or(o,spu_sl(clamp31(spu_add(mul31(tg,dg),mul31(dg,da))),5u));
+   o=spu_or(o,spu_sl(clamp31(spu_add(mul31(tr,dr),mul31(dr,da))),10u));
   }
  }else{
   o=spu_or(spu_and(s,spu_splats(0x8000u)),channel(sb,db,job.tb));
@@ -85,6 +102,7 @@ static inline V4 shade4(V4 s,V4 d){
  if(job.flags&E12_SPU_TRANSPARENT)o=spu_sel(o,d,spu_cmpeq(spu_and(s,spu_splats(0x8000u)),spu_splats(0u)));
  return o;
 }
+#endif
 #if EPIC12_SPU_LUT
 #if !EPIC12_SPU_MASKED_ROWS
 #error LUT requires masked row implementation
@@ -131,12 +149,27 @@ static inline V8 channel8(V8 s,V8 d,struct Lut32 l){
 }
 static inline V8 channel8_special(V8 s,V8 d,struct Lut32 l,struct Lut32 tsl,unsigned mode){
  V8 ts=lookup(s,tsl),limit=spu_splats((unsigned short)31);
- V8 term_s=(mode==1)?mul31_v8(ts,spu_sub(limit,d)):lookup(s,l);
- V8 term_d=(mode==1)?lookup(d,ld):mul31_v8(ts,d);
+ V8 term_s,term_d;
+ if(mode==1){
+  term_s=mul31_v8(ts,spu_sub(limit,d));
+  term_d=lookup(d,ld);
+ }else if(mode==2){
+  term_s=lookup(s,l);
+  term_d=mul31_v8(ts,d);
+ }else if(mode==3){
+  term_s=lookup(s,l);
+  term_d=mul31_v8(spu_sub(limit,ts),d);
+ }else if(mode==4){
+  term_s=mul31_v8(ts,ts);
+  term_d=lookup(d,ld);
+ }else{
+  term_s=mul31_v8(ts,d);
+  term_d=lookup(d,ld);
+ }
  V8 sum=spu_add(term_s,term_d);
  return spu_sel(sum,limit,spu_cmpgt(sum,limit));
 }
-static inline V16 shade8_special(V16 a,V16 b,unsigned mode,V8 trans_en){
+static __attribute__((noinline)) V16 shade8_special(V16 a,V16 b,unsigned mode,V8 trans_en){
  V8 s=(V8)a,d=(V8)b,mask=spu_splats((unsigned short)31),alpha=spu_splats((unsigned short)0x8000);
  V8 out=spu_or(spu_and(s,alpha),channel8_special(spu_and(s,mask),spu_and(d,mask),lb,tsb,mode));
  out=spu_or(out,spu_sl(channel8_special(spu_and(spu_rlmask(s,-5),mask),spu_and(spu_rlmask(d,-5),mask),lg,tsg,mode),5));
@@ -248,15 +281,19 @@ static void pixels_plain(unsigned char *source,unsigned char *dest,unsigned ss,u
 }
 #endif
 static void pixels(unsigned char *source,unsigned char *dest,unsigned ss,unsigned ds){
+#if !EPIC12_SPU_MASKED_ROWS || !EPIC12_SPU_LUT
  const V16 hi={128,128,0,1,128,128,2,3,128,128,4,5,128,128,6,7};
  const V16 lo={128,128,8,9,128,128,10,11,128,128,12,13,128,128,14,15};
  const V16 pack={2,3,6,7,10,11,14,15,18,19,22,23,26,27,30,31};
  const V16 zero=spu_splats((unsigned char)0);
+#endif
  const V16 seq={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};
  const unsigned masked_off=((unsigned)(source+job.src_offset)-(unsigned)job.dst_offset)&15u;
  const V16 masked_perm=(V16)spu_add((V4)seq,spu_splats(masked_off*0x01010101u));
+#if !EPIC12_SPU_MASKED_ROWS
  const unsigned raw_off=((unsigned)(source+job.src_offset))&15u;
  const V16 raw_perm=(V16)spu_add((V4)seq,spu_splats(raw_off*0x01010101u));
+#endif
  unsigned y;
 #if EPIC12_SPU_MASKED_ROWS
  if(!(job.flags&E12_SPU_FLIPX)){
@@ -366,6 +403,7 @@ static void pixels(unsigned char *source,unsigned char *dest,unsigned ss,unsigne
   const uint16_t *s=(const uint16_t *)(source+y*ss+job.src_offset);
   uint16_t *d=(uint16_t *)(dest+y*ds+job.dst_offset);
   unsigned x=0;
+#if !EPIC12_SPU_MASKED_ROWS
   if(!(job.flags&E12_SPU_FLIPX)){
    for(;x<job.width && ((unsigned)(d+x)&15u);++x){d[x]=e12_spu_scalar(s[x],d[x],&job);++job.scalar_pixels;}
    for(;x+8<=job.width;x+=8){
@@ -375,6 +413,7 @@ static void pixels(unsigned char *source,unsigned char *dest,unsigned ss,unsigne
     *(V16 *)(d+x)=spu_shuffle((V16)first,(V16)second,pack);job.vector_pixels+=8;
    }
   }
+#endif
   for(;x<job.width;++x){unsigned ix=(job.flags&E12_SPU_FLIPX)?job.width-1-x:x;d[x]=e12_spu_scalar(s[ix],d[x],&job);++job.scalar_pixels;}
  }
 }

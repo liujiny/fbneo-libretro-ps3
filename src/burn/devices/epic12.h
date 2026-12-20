@@ -31,6 +31,24 @@ int cv1k_get_frame_nonzero_pixels(void);
 unsigned epic12_get_blitter_commands(void);
 double cv1k_get_frame_nonzero_ratio(void);
 void cv1k_dump_frame_ppm(const char *path);
+struct Epic12SpuDetail {
+	unsigned flush_reason[10]; /* 0:blend/notrdy 1:geom 2:rows 3:cap 4:bbox 5:union 6:upload 7:staging 8:endlist 9:other */
+	unsigned skip_small;
+	unsigned skip_overlap;
+	unsigned raw_splits;
+	unsigned war_splits;
+	unsigned id_y_saved;
+	unsigned coalesced_singles;
+	unsigned fb_cause[6];      /* 0:blend 1:geom 2:bbox 3:rows 4:union 5:notrdy */
+	unsigned fb_blend_mode[64];/* index = ((smode & 7) << 3) | (dmode & 7) */
+};
+void epic12_spu_get_telemetry(unsigned long long *blit_ticks,
+                              unsigned long long *spu_wait_ticks,
+                              unsigned *batches,
+                              unsigned *multi_batches,
+                              unsigned *segs_single,
+                              unsigned *fallbacks);
+void epic12_spu_get_detail(struct Epic12SpuDetail *out);
 #ifdef __cplusplus
 }
 #endif

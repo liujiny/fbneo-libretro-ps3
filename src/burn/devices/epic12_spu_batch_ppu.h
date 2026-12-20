@@ -135,18 +135,23 @@ struct E12BatchRuntime {
 #endif
  bool image_ok,group_ok,queue_ok,connected,started,ready,replaying;
  unsigned count,sequence,batches,multi_batches,skip_small,skip_overlap,accepted,fallbacks,failed;
+ unsigned flush_reason[10];
+ unsigned fb_cause[6];
+ unsigned fb_blend_mode[64];
  unsigned active_buf,inflight_workers,inflight_seq,inflight_count;
- unsigned long long compared,mismatches,spu_us,vector_pixels,scalar_pixels;
+ unsigned long long compared,mismatches,spu_us,spu_wait_tb,vector_pixels,scalar_pixels;
  unsigned long long batch_full_pixels,batch_blit_delay;
  int x0,y0,x1,y1;
  FILE *log;
  static void fence(){__asm__ __volatile__("sync":::"memory");}
+ static inline unsigned long long tb_now(){unsigned long long v;__asm__ __volatile__("mftb %0":"=r"(v));return v;}
 #if EPIC12_SPU_BELL
  static inline void release_fence(){__asm__ __volatile__("lwsync":::"memory");}
  static inline void acquire_fence(){__asm__ __volatile__("lwsync":::"memory");}
  static inline void ppe_spin_hint(){__asm__ __volatile__("or 1,1,1; or 2,2,2":::"memory");}
  void wait_inflight(){
   if(!inflight_workers)return;
+  const unsigned long long wt0=tb_now();
 #if EPIC12_SPU_PROFILE
   E12ProfileScope wait_scope(3);
 #endif
@@ -166,6 +171,7 @@ struct E12BatchRuntime {
    if(timed_out)break;
   }
   acquire_fence();
+  spu_wait_tb+=tb_now()-wt0;
   bool good=!timed_out;
   if(good){
    if(inflight_workers>1){
@@ -195,6 +201,7 @@ struct E12BatchRuntime {
 #else
  void wait_inflight(){
   if(!inflight_workers)return;
+  const unsigned long long wt0=tb_now();
 #if EPIC12_SPU_PROFILE
   E12ProfileScope wait_scope(3);
 #endif
@@ -205,6 +212,7 @@ struct E12BatchRuntime {
       (event.data2>>32)!=E12_SPU_EVENT_PORT || event.data3!=0){rc=rrc?rrc:-1;}
   }
   fence();
+  spu_wait_tb+=tb_now()-wt0;
   bool good=(!rc);
   if(good){
 #if EPIC12_SPU_MULTI_WORKERS > 1
@@ -389,8 +397,14 @@ struct E12BatchRuntime {
 };
 static E12BatchRuntime e12_runtime;
 static void epic12_spu_batch_flush(unsigned reason=9){
- (void)reason;
- E12BatchRuntime &r=e12_runtime;if(r.replaying || !r.count)return;
+ E12BatchRuntime &r=e12_runtime;if(r.replaying)return;
+ if(!r.count){
+#if EPIC12_SPU_BATCH_REPLACE && !EPIC12_SPU_E13Q
+  if(reason!=3u)r.wait_inflight();
+#endif
+  return;
+ }
+ ++r.flush_reason[reason < 10u ? reason : 9u];
 #if EPIC12_SPU_PROFILE
  E12ProfileScope flush_scope(2);e12_profile_flush(reason,r.count);
 #endif
@@ -706,36 +720,68 @@ static bool epic12_spu_batch_submit(UINT32 address,int flipx,int trans,int blend
  E12ProfileScope prepare_scope(1);
 #endif
  E12SpuJob j;unsigned flags=(trans?1u:0u)|(flipx?2u:0u)|(flipy?4u:0u)|(blend?8u:0u);
- bool blend_supported = !blend || (!smode && !dmode);
-#if defined(EPIC12_SPU_SOURCE_WEIGHT)
- blend_supported = blend_supported || (!smode && dmode == 1);
-#endif
+ unsigned spu_mode = 0u;
+ unsigned eff_da = (unsigned)d_alpha;
+ bool blend_supported = !blend;
+ if (blend) {
+  if (!smode && !dmode) {
+   blend_supported = true;
+   spu_mode = 0u;
+  }
 #if defined(EPIC12_SPU_MODE6)
- blend_supported = blend_supported || (smode == 6 && !dmode);
+  else if (smode == 6 && (!dmode || dmode == 3 || dmode == 4 || dmode == 7)) {
+   blend_supported = true;
+   spu_mode = 1u;
+   if (dmode == 3 || dmode == 7) eff_da = 31u;
+   else if (dmode == 4) eff_da = 31u - eff_da;
+  }
 #endif
+#if defined(EPIC12_SPU_SOURCE_WEIGHT)
+  else if (!smode && dmode == 1) {
+   blend_supported = true;
+   spu_mode = 2u;
+  }
+#endif
+  else if (!smode && dmode == 5) {
+   blend_supported = true;
+   spu_mode = 3u;
+  }
+  else if (smode == 1 && (!dmode || dmode == 3 || dmode == 4 || dmode == 7)) {
+   blend_supported = true;
+   spu_mode = 4u;
+   if (dmode == 3 || dmode == 7) eff_da = 31u;
+   else if (dmode == 4) eff_da = 31u - eff_da;
+  }
+  else if (smode == 2 && (!dmode || dmode == 3 || dmode == 4 || dmode == 7)) {
+   blend_supported = true;
+   spu_mode = 5u;
+   if (dmode == 3 || dmode == 7) eff_da = 31u;
+   else if (dmode == 4) eff_da = 31u - eff_da;
+  }
+ }
  const bool eligible=r.ready && !epic12_gpu_enabled && blend_supported;
  bool supported=eligible &&
   e12_spu_prepare(&j,src_x,src_y,dst_x_start,dst_y_start,dimx,dimy,clip->min_x,clip->min_y,clip->max_x,clip->max_y,
-   flags,s_alpha,d_alpha,tint_clr->r,tint_clr->g,tint_clr->b);
+   flags,s_alpha,eff_da,tint_clr->r,tint_clr->g,tint_clr->b);
 #if defined(EPIC12_SPU_STRIP_DRAW) && EPIC12_SPU_BATCH_REPLACE && EPIC12_SPU_SLAB_ADMISSION
  const bool wide=supported && ((j.dst_offset+2*j.width+15)&~15u)>1024;
  if(eligible && (!supported || wide) &&
     e12_spu_prepare_geometry(&j,src_x,src_y,dst_x_start,dst_y_start,dimx,dimy,
-     clip->min_x,clip->min_y,clip->max_x,clip->max_y,flags,s_alpha,d_alpha,
+     clip->min_x,clip->min_y,clip->max_x,clip->max_y,flags,s_alpha,eff_da,
      tint_clr->r,tint_clr->g,tint_clr->b,0)){
-#if defined(EPIC12_SPU_SOURCE_WEIGHT)
-  if(blend && !smode && dmode==1) j.reserved[2]=2;
-#endif
-#if defined(EPIC12_SPU_MODE6)
-  if(blend && smode==6 && !dmode) j.reserved[2]=1;
-#endif
+  j.reserved[2]=spu_mode;
   if(epic12_spu_batch_strips(j,dimx*dimy))return true;
  }
 #endif
- if(!supported){epic12_spu_batch_flush((!r.ready || epic12_gpu_enabled || !blend_supported)?0:1);++r.fallbacks;return false;}
+ if(!supported){
+  if(!r.ready || epic12_gpu_enabled){epic12_spu_batch_flush(0);++r.fb_cause[5];}
+  else if(!blend_supported){epic12_spu_batch_flush(0);++r.fb_cause[0];++r.fb_blend_mode[((smode&7)<<3)|(dmode&7)];}
+  else{epic12_spu_batch_flush(1);++r.fb_cause[1];}
+  ++r.fallbacks;return false;
+ }
  int x0=j.dst_ea/2,x1=((j.dst_ea+j.dst_offset+2*j.width+15)&~15u)/2-1;
  int y0=j.reserved[1],y1=y0+j.height-1;
- if(x1-x0+1>512 || y1-y0+1>512){epic12_spu_batch_flush(1);++r.fallbacks;return false;}
+ if(x1-x0+1>512 || y1-y0+1>512){epic12_spu_batch_flush(1);++r.fb_cause[2];++r.fallbacks;return false;}
 #if EPIC12_SPU_SLAB_ADMISSION
  E12SlabRows rows;
 #if defined(EPIC12_FULL_SLAB_FAST_PATH) && defined(EPIC12_CACHE_SPU_ROWS) && EPIC12_SPU_BATCH_REPLACE
@@ -744,12 +790,12 @@ static bool epic12_spu_batch_submit(UINT32 address,int flipx,int trans,int blend
 #else
  bool rows_ok=e12_spu_slab_rows_admit(rows,j.reserved[0],y0,j.height);
 #endif
- if(!rows_ok){epic12_spu_batch_flush(2);++r.fallbacks;return false;}
+ if(!rows_ok){epic12_spu_batch_flush(2);++r.fb_cause[3];++r.fallbacks;return false;}
 #else
  for(unsigned y=0;y<j.height;++y){
   UINT16 *src=epic12_get_read_row((j.reserved[0]+y)&4095);
   if(!epic12_slabs[(y0+y)/EPIC12_SLAB_LINES] || ((uintptr_t)src&15u) || ((uintptr_t)epic12_get_read_row(y0+y)&15u)){
-   epic12_spu_batch_flush(2);++r.fallbacks;return false;
+   epic12_spu_batch_flush(2);++r.fb_cause[3];++r.fallbacks;return false;
   }
  }
 #endif
@@ -758,7 +804,7 @@ static bool epic12_spu_batch_submit(UINT32 address,int flipx,int trans,int blend
  else if(r.count && (e12_max(x1,r.x1)-e12_min(x0,r.x0)+1>512 ||
                      e12_max(y1,r.y1)-e12_min(y0,r.y0)+1>512))epic12_spu_batch_flush(4);
 #endif
- if(!r.ready){++r.fallbacks;return false;}
+ if(!r.ready){++r.fb_cause[5];++r.fallbacks;return false;}
  int ny0=r.count?e12_min(y0,r.y0):y0,ny1=r.count?e12_max(y1,r.y1):y1;
 #if EPIC12_SPU_SLAB_ADMISSION
 #if defined(EPIC12_FULL_SLAB_FAST_PATH) && defined(EPIC12_CACHE_SPU_ROWS) && EPIC12_SPU_BATCH_REPLACE
@@ -766,9 +812,9 @@ static bool epic12_spu_batch_submit(UINT32 address,int flipx,int trans,int blend
 #else
  bool union_ok=e12_spu_slab_union_admit(rows,ny0,ny1);
 #endif
- if(!union_ok){epic12_spu_batch_flush(5);++r.fallbacks;return false;}
+ if(!union_ok){epic12_spu_batch_flush(5);++r.fb_cause[4];++r.fallbacks;return false;}
 #else
- for(int y=ny0;y<=ny1;++y)if(!epic12_slabs[y/EPIC12_SLAB_LINES]){epic12_spu_batch_flush(5);++r.fallbacks;return false;}
+ for(int y=ny0;y<=ny1;++y)if(!epic12_slabs[y/EPIC12_SLAB_LINES]){epic12_spu_batch_flush(5);++r.fb_cause[4];++r.fallbacks;return false;}
 #endif
 #if EPIC12_SPU_BATCH_REPLACE && defined(EPIC12_SPU_WIDE_BATCH) && !EPIC12_SPU_TILE_PROFILE
  r.y0=ny0;r.y1=ny1;
@@ -776,12 +822,7 @@ static bool epic12_spu_batch_submit(UINT32 address,int flipx,int trans,int blend
  if(!r.count){r.x0=x0;r.x1=x1;r.y0=y0;r.y1=y1;}
  else{r.x0=e12_min(x0,r.x0);r.x1=e12_max(x1,r.x1);r.y0=ny0;r.y1=ny1;}
 #endif
-#if defined(EPIC12_SPU_SOURCE_WEIGHT)
- if (blend && !smode && dmode == 1) j.reserved[2] = 2;
-#endif
-#if defined(EPIC12_SPU_MODE6)
- if (blend && smode == 6 && !dmode) j.reserved[2] = 1;
-#endif
+ j.reserved[2] = spu_mode;
  e12_jobs[r.count]=j;
 #if EPIC12_SPU_BATCH_REPLACE
  (void)address;

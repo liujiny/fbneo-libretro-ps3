@@ -22,7 +22,7 @@
 #if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
 
 #ifndef SH3_LINK_STUB_BYTES
-#define SH3_LINK_STUB_BYTES (1536 * 1024) /* 1.5 MiB in .text (~20000 live stubs) */
+#define SH3_LINK_STUB_BYTES (3072 * 1024) /* 3.0 MiB in .text (~40000 live stubs) */
 #endif
 #define SH3_LINK_STUB_WORDS (SH3_LINK_STUB_BYTES / 4)
 #define SH3_LINK_SITE_CAP   32768u

@@ -68,10 +68,9 @@ static inline unsigned e12_plan_segments(
 
  for (unsigned i = 0; i < count; ++i) {
   const struct E12SpuJob &j = jobs[i];
-  const unsigned ss = (j.src_offset + 2u * j.width + 15u) & ~15u;
-  const unsigned ds = (j.dst_offset + 2u * j.width + 15u) & ~15u;
-  const unsigned sx_a = j.src_ea, sx_b = sx_a + ss;
-  const unsigned dx_a = j.dst_ea, dx_b = dx_a + ds;
+  /* Pixel-exact byte intervals: Y-disjoint SPU bands never race on 16B RMW padding. */
+  const unsigned sx_a = j.src_ea + j.src_offset, sx_b = sx_a + 2u * j.width;
+  const unsigned dx_a = j.dst_ea + j.dst_offset, dx_b = dx_a + 2u * j.width;
   sx0[i] = (uint16_t)sx_a; sx1[i] = (uint16_t)sx_b;
   dx0[i] = (uint16_t)dx_a; dx1[i] = (uint16_t)dx_b;
   smask[i] = e12_x_mask(sx_a, sx_b);

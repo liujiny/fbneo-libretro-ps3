@@ -271,5 +271,46 @@ int main()
         if (!jobs.empty()) verify_batch(nullptr, jobs, workers, false);
     }
     printf("PASS 200 randomized RAW/WAR/WAW/FlipY/Y-wrap stress batches (2..5 workers, fwd+rev order)\n");
+    /* Test 7: Pixel-exact adjacent 2px narrow columns sharing 16B aligned chunks (zero false-positive splits!) */
+    {
+        std::vector<E12SpuJob> jobs;
+        E12SpuJob j;
+        /* Even columns write x=800, 804, 808...; odd jobs read x=802, 806, 810... (same 16B chunk, different pixels!) */
+        for (int k = 0; k < 20; ++k) {
+            int x_w = 800 + k * 4;
+            int x_r = x_w + 2;
+            assert(make_job(j, 2000 + k * 8, 500, x_w, 100 + k * 4, 2, 32, 0));
+            jobs.push_back(j);
+            assert(make_job(j, x_r, 100 + k * 4, 100 + k * 4, 200 + k * 4, 2, 32, 0));
+            jobs.push_back(j);
+        }
+        E12PlanSeg segs[E12_SPU_BATCH_CAP];
+        E12PlanStats stats = {0, 0, 0, 0};
+        unsigned nsegs = e12_plan_segments(jobs.data(), (unsigned)jobs.size(), 4, segs, &stats);
+        assert(stats.raw_splits == 0 && stats.war_splits == 0 && nsegs == 1 && segs[0].multi == 1);
+        verify_batch("narrow_2px_no_false_pos", jobs, 4, true);
+    }
+
+    /* Test 8: 500 randomized narrow-column (1..4px) stress batches */
+    for (int t = 0; t < 500; ++t) {
+        unsigned n = 12 + (xorshift() % 120);
+        unsigned workers = 2 + (t % 4);
+        std::vector<E12SpuJob> jobs;
+        jobs.reserve(n);
+        for (unsigned k = 0; k < n; ++k) {
+            int sx = 768 + (xorshift() % 32);
+            int dx = 768 + (xorshift() % 32);
+            int sy = (xorshift() % 16 == 0) ? (4084 + (xorshift() % 12)) : (60 + (xorshift() % 120));
+            int dy = 60 + (xorshift() % 120);
+            int w = 1 + (xorshift() % 4);
+            int h = 4 + (xorshift() % 32);
+            unsigned flags = xorshift() & 15u;
+            E12SpuJob j;
+            if (make_job(j, sx, sy, dx, dy, w, h, flags))
+                jobs.push_back(j);
+        }
+        if (!jobs.empty()) verify_batch(nullptr, jobs, workers, false);
+    }
+    printf("PASS 500 randomized narrow-column (1..4px) stress batches (2..5 workers, fwd+rev order)\n");
     return 0;
 }

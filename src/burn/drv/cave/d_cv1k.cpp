@@ -1061,6 +1061,10 @@ static INT32 DrvFrame()
 	// This host barrier must not clear the guest blitter timer when bit 4 is off.
 	epic12_drain_worker();
 #endif
+#ifdef __PS3__
+	cv1k_fps_phase_end(2);   // p2_drain: worker/SPU drain wait
+	cv1k_fps_phase_begin();
+#endif
 
 	if (pBurnDraw) {
 #ifdef __PS3__
@@ -1080,7 +1084,7 @@ static INT32 DrvFrame()
 #endif
 	}
 #ifdef __PS3__
-	cv1k_fps_phase_end(2);
+	cv1k_fps_phase_end(3);   // p2_draw: epic12_draw_screen present copy
 	cv1k_fps_frame_end();
 #endif
 

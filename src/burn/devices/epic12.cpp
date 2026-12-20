@@ -454,6 +454,52 @@ unsigned long long epic12_present_profile[20];
 unsigned long long epic12_blit_skipped, epic12_blit_calls;
 unsigned long long epic12_GetBlitTicks(void) { return epic12_blit_ticks; }
 
+extern "C" void epic12_spu_get_telemetry(unsigned long long *blit_ticks,
+                                         unsigned long long *spu_wait_ticks,
+                                         unsigned *batches,
+                                         unsigned *multi_batches,
+                                         unsigned *segs_single,
+                                         unsigned *fallbacks)
+{
+	if (blit_ticks) *blit_ticks = epic12_blit_ticks;
+#if defined(__PS3__) && defined(EPIC12_SPU_BATCH_RENDER) && EPIC12_SPU_BATCH_RENDER
+	if (spu_wait_ticks) *spu_wait_ticks = e12_runtime.spu_wait_tb;
+	if (batches)        *batches        = e12_runtime.batches;
+	if (multi_batches)  *multi_batches  = e12_runtime.multi_batches;
+#if EPIC12_SPU_MULTI_WORKERS > 1
+	if (segs_single)    *segs_single    = (unsigned)e12_segs_single;
+#else
+	if (segs_single)    *segs_single    = 0u;
+#endif
+	if (fallbacks)      *fallbacks      = e12_runtime.fallbacks;
+#else
+	if (spu_wait_ticks) *spu_wait_ticks = 0ULL;
+	if (batches)        *batches        = 0u;
+	if (multi_batches)  *multi_batches  = 0u;
+	if (segs_single)    *segs_single    = 0u;
+	if (fallbacks)      *fallbacks      = 0u;
+#endif
+}
+
+extern "C" void epic12_spu_get_detail(struct Epic12SpuDetail *out)
+{
+	if (!out) return;
+	memset(out, 0, sizeof(*out));
+#if defined(__PS3__) && defined(EPIC12_SPU_BATCH_RENDER) && EPIC12_SPU_BATCH_RENDER
+	memcpy(out->flush_reason, e12_runtime.flush_reason, sizeof(out->flush_reason));
+	out->skip_small   = e12_runtime.skip_small;
+	out->skip_overlap = e12_runtime.skip_overlap;
+#if EPIC12_SPU_MULTI_WORKERS > 1
+	out->raw_splits        = e12_plan_stats.raw_splits;
+	out->war_splits        = e12_plan_stats.war_splits;
+	out->id_y_saved        = e12_plan_stats.id_y_saved;
+	out->coalesced_singles = e12_plan_stats.coalesced_singles;
+#endif
+	memcpy(out->fb_cause, e12_runtime.fb_cause, sizeof(out->fb_cause));
+	memcpy(out->fb_blend_mode, e12_runtime.fb_blend_mode, sizeof(out->fb_blend_mode));
+#endif
+}
+
 static inline void epic12_wait_for_job(unsigned reason)
 {
 #if defined(EPIC12_OVERLAP_PROFILE) && EPIC12_OVERLAP_PROFILE

@@ -46,6 +46,10 @@ int __wrap_main(int argc, char *argv[])
     static char target_game[256];
     static char *fake_argv[4];
 
+#if defined(CV1K_NO_AUTOBOOT) && CV1K_NO_AUTOBOOT
+    /* Release menu-boot mode: enter RetroArch menu directly without injecting a default ROM. */
+    return __real_main(argc, argv);
+#else
     // Truncate previous boot log
     int lfd = open("/dev_hdd0/tmp/cv1k_boot.log", O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (lfd >= 0) close(lfd);
@@ -101,6 +105,7 @@ int __wrap_main(int argc, char *argv[])
     int ret = __real_main(argc, argv);
     boot_log("[BOOT] __real_main returned %d\n", ret);
     return ret;
+#endif
 }
 
 #ifdef __cplusplus
