@@ -91,9 +91,27 @@ static UINT32 sh3_drc_text_rw[2]
 static const UINT32 sh3_drc_text_probe[2]
  __attribute__((section(".text.sh3probe"), used)) = { 0x38600001u, 0x4e800020u };
 
+#ifndef SALVIA_CV1K_STAMP_PROBE
+#define SALVIA_CV1K_STAMP_PROBE 0
+#endif
+
 static int sh3_ppc_enter(void *code, struct Sh3PpcState *st)
 {
  int ret;
+#if SALVIA_CV1K_STAMP_PROBE
+ void *stamp = st ? (void*)st->code_stamp : NULL;
+ __asm__ __volatile__(
+   "mtctr %1\n\t"
+   "mr 3,%2\n\t"
+   "mr 20,%3\n\t"
+   "bctrl\n\t"
+   "mr %0,3\n\t"
+   : "=&r"(ret)
+   : "r"(code), "r"(st), "r"(stamp)
+   : "r0", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+     "r14", "r15", "r16", "r17", "r18", "r19", "r20", "r21",
+     "lr", "ctr", "cr0", "xer", "memory");
+#else
  __asm__ __volatile__(
    "mtctr %1\n\t"
    "mr 3,%2\n\t"
@@ -102,8 +120,9 @@ static int sh3_ppc_enter(void *code, struct Sh3PpcState *st)
    : "=&r"(ret)
    : "r"(code), "r"(st)
    : "r0", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
-     "r14", "r15", "r16", "r17", "r18", "r19",
+     "r14", "r15", "r16", "r17", "r18", "r19", "r21",
      "lr", "ctr", "cr0", "xer", "memory");
+#endif
  return ret;
 }
 
@@ -111,6 +130,20 @@ static inline int sh3_ppc_call(int (*entry)(struct Sh3PpcState*), struct Sh3PpcS
 {
  int ret;
  void *code = (void*)entry;
+#if SALVIA_CV1K_STAMP_PROBE
+ void *stamp = st ? (void*)st->code_stamp : NULL;
+ __asm__ __volatile__(
+   "mtctr %1\n\t"
+   "mr 3,%2\n\t"
+   "mr 20,%3\n\t"
+   "bctrl\n\t"
+   "mr %0,3\n\t"
+   : "=&r"(ret)
+   : "r"(code), "r"(st), "r"(stamp)
+   : "r0", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+     "r14", "r15", "r16", "r17", "r18", "r19", "r20", "r21",
+     "lr", "ctr", "cr0", "xer", "memory");
+#else
  __asm__ __volatile__(
    "mtctr %1\n\t"
    "mr 3,%2\n\t"
@@ -119,8 +152,9 @@ static inline int sh3_ppc_call(int (*entry)(struct Sh3PpcState*), struct Sh3PpcS
    : "=&r"(ret)
    : "r"(code), "r"(st)
    : "r0", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
-     "r14", "r15", "r16", "r17", "r18", "r19",
+     "r14", "r15", "r16", "r17", "r18", "r19", "r21",
      "lr", "ctr", "cr0", "xer", "memory");
+#endif
  return ret;
 }
 
@@ -206,9 +240,16 @@ enum { SECTOR_WORDS = (SH3_PPC_SECTOR_BYTES >= SH3_PPC_CACHE_BYTES) ? CACHE_WORD
        SECTOR_COUNT = (CACHE_WORDS + SECTOR_WORDS - 1) / SECTOR_WORDS };
 // Host general registers used by the generated code: r3 is the state pointer,
 // r4 keeps the registered RAM window base for the whole block, r5..r10 and r14..r19
-// are the 12 cached guest register slots, r11/r12 and r0 are the address/immediate
-// scratch.
-enum { RAM_BASE_REG = 4 };
+// are the 12 cached guest register slots, r20 holds the resident code_stamp base
+// (preloaded by sh3_ppc_enter/sh3_ppc_call on PS3; preserved by block links and
+// DYN_IC), r21 carries the intra-block JIT T COPY bit across CR0 clobbers, and
+// r11/r12 and r0 are the address/immediate scratch.
+enum { RAM_BASE_REG = 4, STAMP_BASE_REG = 20, T_COPY_REG = 21 };
+// Level 1 COLD SPLIT: 32 KiB bidirectional sub-windows inside each 1 MiB sector.
+// Hot code grows upward from win_start (16 B aligned); cold exits + shared tail
+// grow downward from win_end. 8160 words = 32,640 B < +32,764 B max bc +BD
+// displacement (and 128 B aligned: 255 Cell PPE L1I lines).
+enum { WIN_WORDS = 8160, MAX_COLD_WORDS = 2048 };
 static const int SLOT_REG[HOST_REGS] = { 5, 6, 7, 8, 9, 10, 14, 15, 16, 17, 18, 19 };
 static const signed char REG_TO_SLOT[32] = {
  -1, -1, -1, -1, -1,  0,  1,  2,  3,  4,  5, -1, -1, -1,
@@ -381,6 +422,8 @@ static UINT32 sh3_chain_dirty;
 typedef char PointerAbiMustBe32Bits[(sizeof(void*) == 4) ? 1 : -1];
 static UINT32 *code;
 static unsigned used;
+static unsigned cur_sector;
+static unsigned win_start, win_hot, win_cold, win_end;
 static bool failed;
 #if SALVIA_CV1K_SHADOW
 // The arena sector a compiled entry lives in. Entries always come out of the
@@ -461,7 +504,7 @@ static int reg_offset(int guest)
 // not out of the block; measured static output drops by about a tenth.
 struct Slot { int guest, age; bool locked; };
 struct BlockExit {
- UINT32 *branches[8];
+ UINT16 branches[8];
  int count, cycles;
  UINT32 pc, target;
  bool delay_slot, conditional;
@@ -545,8 +588,15 @@ static bool delay_slot_eligible(UINT16 op)
  return false;
 }
 
+// Static staging buffers for Level 1 COLD SPLIT (kept off PPU thread stack).
+static UINT32 drc_hot_buf[MAX_WORDS];
+static UINT32 drc_cold_buf[MAX_COLD_WORDS];
+
 struct Compiler {
+ UINT32 *hot_buf_ptr, *cold_buf_ptr;
  UINT32 *start, *out;
+ unsigned hot_words_len;
+ bool in_cold, overflowed;
  UINT32 pc, source_begin, block_pc;
  int cat;
  unsigned long long cat_words[CAT_COUNT];
@@ -558,6 +608,7 @@ struct Compiler {
  int max_taken;
  // A watched read may need separate general, service and mirror guards.
  BlockExit exits[MAX_INSNS*3];
+ UINT16 exit_off[MAX_INSNS*3];
  CodeWriteCheck write_checks[MAX_INSNS];
  bool ended, folded_slot, in_delay_slot;
  // Fused fall-through budget: instructions still allowed to be absorbed after
@@ -570,23 +621,35 @@ struct Compiler {
  // result code in r5, all of which are dead once the cached guest registers
  // have been written back. Exits are cold, so the extra branch costs nothing
  // on the hot path; what it removes is a large share of the emitted words.
- UINT32 *tail_pc_jump[MAX_INSNS*3+4], *tail_nopc_jump[MAX_INSNS*3+4];
+ struct BranchRef { UINT16 off; UINT8 in_cold; };
+ BranchRef tail_pc_jump[MAX_INSNS*3+4], tail_nopc_jump[MAX_INSNS*3+4];
  int tail_pc_jumps, tail_nopc_jumps;
+ int tail_pc_off, tail_nopc_off, tail_entry_off;
+ int dyn_ic_off;
  bool fastmem_active;
+ enum TState { T_UNKNOWN = 0, T_ZERO, T_ONE, T_CR0, T_COPY };
+ int t_state, t_cr0_bit;
+ bool t_cr0_set, tcopy_arm;
 #if defined(__PS3__) && defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3
- struct PendingFmSite { UINT32 *insn; int exit_idx; UINT32 guest_pc; };
+ struct PendingFmSite { UINT16 hot_off; int exit_idx; UINT32 guest_pc; };
  PendingFmSite pending_fm[MAX_INSNS * 2];
  int pending_fm_count;
  UINT32 exit_addr[MAX_INSNS * 3];
 #endif
 #if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
- struct PendingLink { UINT32 *patch_site; UINT32 target_pc; UINT8 set_pc; };
+ struct PendingLink { UINT16 patch_off; UINT8 in_cold; UINT8 set_pc; UINT32 target_pc; };
  PendingLink pending_links[MAX_INSNS + 8];
  int pending_link_count;
 #endif
 
- Compiler(UINT32 *dest, UINT32 address, const UINT16 *source)
-  : start(dest), out(dest), pc(address), block_pc(address), clock(0), cycles(0), exit_count(0), write_check_count(0), max_taken(0), ended(false), folded_slot(false), in_delay_slot(false), fuse_active(false), fuse_left(0), tail_pc_jumps(0), tail_nopc_jumps(0), fastmem_active(false)
+ Compiler(UINT32 *hot_dest, UINT32 *cold_dest, UINT32 address, const UINT16 *source)
+  : hot_buf_ptr(hot_dest), cold_buf_ptr(cold_dest), start(hot_dest), out(hot_dest),
+    hot_words_len(0), in_cold(false), overflowed(false),
+    pc(address), block_pc(address), clock(0), cycles(0), exit_count(0), write_check_count(0),
+    max_taken(0), ended(false), folded_slot(false), in_delay_slot(false),
+    fuse_active(false), fuse_left(0),
+    tail_pc_jumps(0), tail_nopc_jumps(0), tail_pc_off(-1), tail_nopc_off(-1), tail_entry_off(-1),
+    dyn_ic_off(-1), fastmem_active(false), t_state(T_UNKNOWN), t_cr0_bit(2), t_cr0_set(true), tcopy_arm(false)
 #if defined(__PS3__) && defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3
   , pending_fm_count(0)
 #endif
@@ -610,9 +673,22 @@ struct Compiler {
 #else
   load(RAM_BASE_REG, SO(ram_base));
 #endif
+#if SALVIA_CV1K_STAMP_PROBE && !defined(__PS3__)
+  load(STAMP_BASE_REG, SO(code_stamp));
+#endif
   cat = CAT_BODY;
  }
- void emit(UINT32 x) { *out++ = x; ++cat_words[cat]; }
+ unsigned hot_used() const { return in_cold ? hot_words_len : (unsigned)(out - hot_buf_ptr); }
+ unsigned cold_used() const { return in_cold ? (unsigned)(out - cold_buf_ptr) : 0u; }
+ void emit(UINT32 x) {
+  if (in_cold) {
+   if (out >= cold_buf_ptr + MAX_COLD_WORDS) { overflowed = true; return; }
+  } else {
+   if (out >= hot_buf_ptr + MAX_WORDS) { overflowed = true; return; }
+  }
+  *out++ = x;
+  ++cat_words[cat];
+ }
  // Attribute every word emitted inside the scope to one phase.
  struct CatGuard {
   Compiler &c; int save;
@@ -643,8 +719,99 @@ struct Compiler {
   emit(((UINT32)(insert ? 20 : 21) << 26) | (src << 21) | (dst << 16) |
        (sh << 11) | (mb << 6) | (me << 1));
  }
- void cmp(int a, int b, bool uns = false) { emit(x(0, a, b, uns ? 32 : 0)); }
- void cmpi(int a, int value, bool uns = false) { emit(d(uns ? 10 : 11, 0, a, value)); }
+ void t_clobber_cr0() { if (t_state == T_CR0) t_state = T_UNKNOWN; }
+ void cmp(int a, int b, bool uns = false) { t_clobber_cr0(); emit(x(0, a, b, uns ? 32 : 0)); }
+ void cmpi(int a, int value, bool uns = false) { t_clobber_cr0(); emit(d(uns ? 10 : 11, 0, a, value)); }
+ static bool mask8_contiguous(UINT32 m, int &mb, int &me) {
+  if (!m || m > 255u) return false;
+  UINT32 lsb = m & (0u - m);
+  UINT32 top = m + lsb;
+  if (top & (top - 1u)) return false;
+  int lo_bit = 0, hi_bit = 0;
+  while (((lsb >> lo_bit) & 1u) == 0u) ++lo_bit;
+  while (((top >> (hi_bit + 1)) & 1u) == 0u) ++hi_bit;
+  mb = 31 - hi_bit;
+  me = 31 - lo_bit;
+  return true;
+ }
+ static bool op_writes_t(UINT16 op) {
+  if ((op & 0xff00) == 0xc800 || (op & 0xff00) == 0x8800) return true; // TST #imm, CMP/EQ #imm
+  switch (op & 0xf00f) {
+   case 0x600a: case 0x3004: case 0x2007: // NEGC, DIV1, DIV0S
+   case 0x300e: // ADDC
+   case 0x2008: case 0x200c: // TST, CMP/STR
+   case 0x3000: case 0x3002: case 0x3003: case 0x3006: case 0x3007: // CMP/*
+    return true;
+   case 0x300a: // SUBC (n == m preserves SR.T)
+    return ((op >> 8) & 15) != ((op >> 4) & 15);
+  }
+  switch (op & 0xf0ff) {
+   case 0x4010: case 0x4011: case 0x4015: // DT, CMP/PZ, CMP/PL
+   case 0x4024: case 0x4025: // ROTCL, ROTCR
+   case 0x4000: case 0x4020: case 0x4001: case 0x4021: case 0x4004: case 0x4005: // SH*/ROT*
+    return true;
+  }
+  return op == 0x0019 || op == 0x0008 || op == 0x0018; // DIV0U, CLRT, SETT
+ }
+ static bool op_preserves_cr0_no_t(UINT16 op) {
+  if ((op & 0xf000) == 0xe000 || (op & 0xf000) == 0x7000) return true; // MOV #imm, ADD #imm
+  if ((op & 0xff00) == 0xc700 || (op & 0xff00) == 0xc900 ||
+      (op & 0xff00) == 0xca00 || (op & 0xff00) == 0xcb00) return true; // MOVA, AND/XOR/OR #imm
+  switch (op & 0xf00f) {
+   case 0x6003: case 0x6007: case 0x600b: case 0x600c: case 0x600d: case 0x600e: case 0x600f:
+   case 0x6008: case 0x6009: case 0x300c: case 0x3008: case 0x2009: case 0x200a: case 0x200b:
+   case 0x200d: case 0x3005: case 0x300d: case 0x0007: case 0x200e: case 0x200f:
+    return true;
+   case 0x300a: // SUBC Rn,Rn emits no cmp
+    return ((op >> 8) & 15) == ((op >> 4) & 15);
+  }
+  switch (op & 0xf0ff) {
+   case 0x0029: case 0x000a: case 0x001a: case 0x002a:
+   case 0x400a: case 0x401a: case 0x402a: case 0x0002: case 0x0012: case 0x401e:
+   case 0x4008: case 0x4018: case 0x4028: case 0x4009: case 0x4019: case 0x4029:
+    return true;
+  }
+  return op == 0x0009 || op == 0x0028; // NOP, CLRMAC
+ }
+ static bool op_sets_cr0_for_t(UINT16 op) {
+  if ((op & 0xff00) == 0xc800) return (op & 255u) != 0u; // TST #0 uses T_ONE
+  if ((op & 0xff00) == 0x8800) return true; // CMP/EQ #imm
+  switch (op & 0xf00f) {
+   case 0x2008: case 0x200c: // TST, CMP/STR
+   case 0x3000: case 0x3002: case 0x3003: case 0x3006: case 0x3007: // CMP/*
+    return true;
+  }
+  switch (op & 0xf0ff) {
+   case 0x4010: case 0x4011: case 0x4015: // DT, CMP/PZ, CMP/PL
+    return true;
+  }
+  return false;
+ }
+ // Returns true if this T-writing op at `idx` feeds a later BT/BF/BT/S/BF/S
+ // whose CR0 path is unavailable (either non-CR0 T producer or a CR0 clobber
+ // intervenes), so copying r0 -> r21 avoids reloading/masking G_SR.
+ static bool need_tcopy_after(const UINT16 *source, int idx, int available) {
+  UINT16 wop = source[idx];
+  if (!op_writes_t(wop)) return false;
+  if (wop == 0x0008 || wop == 0x0018 || wop == 0x0019 || wop == 0xc800) return false; // T_ZERO/T_ONE
+  if ((wop & 0xf00f) == 0x300a && ((wop >> 8) & 15) == ((wop >> 4) & 15)) return false; // SUBC Rn,Rn
+  bool cr0_ok = op_sets_cr0_for_t(wop);
+  for (int i = idx + 1; i < available; ++i) {
+   UINT16 op = source[i];
+   if ((op & 0xff00) == 0x8900 || (op & 0xff00) == 0x8b00 ||
+       (op & 0xff00) == 0x8d00 || (op & 0xff00) == 0x8f00) {
+    return !cr0_ok;
+   }
+   if (op_writes_t(op)) return false;
+   if ((op & 0xf000) == 0xa000 || (op & 0xf000) == 0xb000 ||
+       (op & 0xf0ff) == 0x0023 || (op & 0xf0ff) == 0x0003 ||
+       (op & 0xf0ff) == 0x402b || (op & 0xf0ff) == 0x400b || op == 0x000b) {
+    return false;
+   }
+   if (cr0_ok && !op_preserves_cr0_no_t(op)) cr0_ok = false;
+  }
+  return false;
+ }
  UINT32 *branch(int bit, bool set) {
   UINT32 *p = out; emit(0x40000000 | ((set ? 12 : 4) << 21) | (bit << 16)); return p;
  }
@@ -684,36 +851,48 @@ struct Compiler {
   tail_jump(set_pc, next, linkable && set_pc && result == 1); // the shared tail stores pc/ppc, charges and returns
  }
  void tail_jump(bool set_pc, UINT32 link_target = 0, bool linkable = false) {
-  UINT32 *p = jump();
-  if (set_pc) tail_pc_jump[tail_pc_jumps++] = p;
-  else tail_nopc_jump[tail_nopc_jumps++] = p;
+  BranchRef ref;
+  ref.off = (UINT16)(in_cold ? (out - cold_buf_ptr) : (out - hot_buf_ptr));
+  ref.in_cold = in_cold ? 1u : 0u;
+  jump();
+  if (set_pc) {
+   if (tail_pc_jumps < MAX_INSNS*3+4) tail_pc_jump[tail_pc_jumps++] = ref;
+   else overflowed = true;
+  } else {
+   if (tail_nopc_jumps < MAX_INSNS*3+4) tail_nopc_jump[tail_nopc_jumps++] = ref;
+   else overflowed = true;
+  }
 #if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
   if (linkable && pending_link_count < (MAX_INSNS + 8)) {
    PendingLink &pl = pending_links[pending_link_count++];
-   pl.patch_site = p;
-   pl.target_pc  = link_target;
-   pl.set_pc     = set_pc ? 1u : 0u;
+   pl.patch_off = ref.off;
+   pl.in_cold   = ref.in_cold;
+   pl.set_pc    = set_pc ? 1u : 0u;
+   pl.target_pc = link_target;
   }
 #else
   (void)link_target; (void)linkable;
 #endif
  }
  // One per block, shared by every guard exit and by the block's completion.
- // Emitted last and reached only by an unconditional branch, so it never
- // falls through from the exit it follows.
+ // Emitted into cold_buf; finalize() patches all hot/cold tail jumps and the
+ // 2-word hot_va literal for last_block_entry once the window slot is chosen.
  void emit_tail() {
   if (!tail_pc_jumps && !tail_nopc_jumps) return;
   CatGuard catScope(*this, CAT_EXIT);
   if (tail_pc_jumps) {
-   for (int i = 0; i < tail_pc_jumps; i++) patch(tail_pc_jump[i]);
+   tail_pc_off = (int)(out - cold_buf_ptr);
    store(0, SO(pc));
   }
-  for (int i = 0; i < tail_nopc_jumps; i++) patch(tail_nopc_jump[i]);
+  tail_nopc_off = (int)(out - cold_buf_ptr);
   store(0, SO(ppc));
 #if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
   // Cold exit back to dispatcher: record which block actually exited so chains
   // A -> B -> ... -> K can patch K's unlinked static exit cleanly!
-  imm(11, (UINT32)(uintptr_t)start);
+  // Fixed 2-word lis+ori placeholder, patched with exact hot_va in finalize().
+  tail_entry_off = (int)(out - cold_buf_ptr);
+  emit(d(15, 11, 0, 0));
+  emit(d(24, 11, 11, 0));
   store(11, SO(last_block_entry));
 #endif
   load(11, SO(total)); load(6, SO(icount));
@@ -738,7 +917,7 @@ struct Compiler {
   CatGuard catScope(*this, CAT_MEMGUARD);
   int idx = ensure_exit(service_opcode);
   BlockExit &e = exits[idx];
-  e.branches[e.count++] = branch(bit, !set);
+  e.branches[e.count++] = (UINT16)(branch(bit, !set) - hot_buf_ptr);
  }
  // A distinct taken edge encodes the validated MOV.L in its return value.
  // Generated functions stay leaf functions; the dispatcher calls RL safely
@@ -746,14 +925,16 @@ struct Compiler {
  void guard_watch(unsigned opcode) {
   guard(2,false,opcode); // equality with the watched longword
  }
- void emit_exits() {
+ bool emit_exits() {
+  if (in_cold) return !overflowed;
+  hot_words_len = (unsigned)(out - hot_buf_ptr);
+  in_cold = true;
+  out = cold_buf_ptr;
   CatGuard catScope(*this, CAT_EXIT);
   for (int i = 0; i < exit_count; i++) {
+   if (out - cold_buf_ptr + 16 > MAX_COLD_WORDS) { overflowed = true; return false; }
    BlockExit &e = exits[i];
-#if defined(__PS3__) && defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3
-   exit_addr[i] = (UINT32)(uintptr_t)out;
-#endif
-   for (int j = 0; j < e.count; j++) patch(e.branches[j]);
+   exit_off[i] = (UINT16)(out - cold_buf_ptr);
    if (e.conditional) {
     // pc and ea carry the taken target, ppc keeps the fall-through address.
     // ppc is the only value the shared tail can publish here, because pc and
@@ -773,7 +954,78 @@ struct Compiler {
    imm(5,e.service_opcode ? (int)(2u|(e.service_opcode<<2)) : 0);
    tail_jump(!e.delay_slot);
   }
+  if (out - cold_buf_ptr + 16 > MAX_COLD_WORDS) { overflowed = true; return false; }
   emit_tail();
+  return !overflowed;
+ }
+ // Relocate staged hot_buf/cold_buf into [hot_dst, hot_dst+hot_words) and
+ // [cold_dst, cold_dst+cold_words), validating every cross-buffer bc (±32 KiB)
+ // and unconditional b (±32 MiB) displacement before copying.
+ bool finalize(UINT32 *hot_dst, UINT32 *cold_dst, UINT32 hot_va, UINT32 cold_va) {
+  if (overflowed) return false;
+  unsigned hwords = hot_used();
+  unsigned cwords = cold_used();
+  if (hwords > MAX_WORDS || cwords > MAX_COLD_WORDS) return false;
+  if (tail_entry_off >= 0) {
+   cold_buf_ptr[tail_entry_off]     = d(15, 11, 0, hot_va >> 16);
+   cold_buf_ptr[tail_entry_off + 1] = d(24, 11, 11, hot_va & 0xffffu);
+  }
+#if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
+  if (dyn_ic_off >= 0) {
+   if (!sh3_dyn_ic_ready) return false;
+   UINT32 site_va = hot_va + (UINT32)dyn_ic_off * 4u;
+   INT64 rel = (INT64)(uintptr_t)sh3_dyn_ic_code - (INT64)site_va;
+   if (rel < -0x01fffffcLL || rel > 0x01fffffcLL || (rel & 3)) return false;
+   hot_buf_ptr[dyn_ic_off] = 0x48000000u | ((UINT32)rel & 0x03fffffcu);
+  }
+#endif
+  for (int i = 0; i < exit_count; ++i) {
+   BlockExit &e = exits[i];
+   if (exit_off[i] >= cwords) return false;
+   UINT32 tgt_va = cold_va + (UINT32)exit_off[i] * 4u;
+#if defined(__PS3__) && defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3
+   exit_addr[i] = tgt_va;
+#endif
+   for (int j = 0; j < e.count; ++j) {
+    UINT16 hoff = e.branches[j];
+    if (hoff >= hwords) return false;
+    UINT32 site_va = hot_va + (UINT32)hoff * 4u;
+    INT64 disp = (INT64)tgt_va - (INT64)site_va;
+    if (disp < -32768LL || disp > 32764LL || (disp & 3)) return false;
+    hot_buf_ptr[hoff] = (hot_buf_ptr[hoff] & ~0xfffcu) | ((UINT32)disp & 0xfffcu);
+   }
+  }
+  if (tail_pc_jumps) {
+   if (tail_pc_off < 0 || (unsigned)tail_pc_off >= cwords) return false;
+   UINT32 tgt_va = cold_va + (UINT32)tail_pc_off * 4u;
+   for (int i = 0; i < tail_pc_jumps; ++i) {
+    BranchRef ref = tail_pc_jump[i];
+    UINT32 *buf_ptr = ref.in_cold ? cold_buf_ptr : hot_buf_ptr;
+    unsigned lim = ref.in_cold ? cwords : hwords;
+    if (ref.off >= lim) return false;
+    UINT32 site_va = (ref.in_cold ? cold_va : hot_va) + (UINT32)ref.off * 4u;
+    INT64 disp = (INT64)tgt_va - (INT64)site_va;
+    if (disp < -0x01fffffcLL || disp > 0x01fffffcLL || (disp & 3)) return false;
+    buf_ptr[ref.off] = (buf_ptr[ref.off] & ~0x03fffffcu) | ((UINT32)disp & 0x03fffffcu);
+   }
+  }
+  if (tail_nopc_jumps) {
+   if (tail_nopc_off < 0 || (unsigned)tail_nopc_off >= cwords) return false;
+   UINT32 tgt_va = cold_va + (UINT32)tail_nopc_off * 4u;
+   for (int i = 0; i < tail_nopc_jumps; ++i) {
+    BranchRef ref = tail_nopc_jump[i];
+    UINT32 *buf_ptr = ref.in_cold ? cold_buf_ptr : hot_buf_ptr;
+    unsigned lim = ref.in_cold ? cwords : hwords;
+    if (ref.off >= lim) return false;
+    UINT32 site_va = (ref.in_cold ? cold_va : hot_va) + (UINT32)ref.off * 4u;
+    INT64 disp = (INT64)tgt_va - (INT64)site_va;
+    if (disp < -0x01fffffcLL || disp > 0x01fffffcLL || (disp & 3)) return false;
+    buf_ptr[ref.off] = (buf_ptr[ref.off] & ~0x03fffffcu) | ((UINT32)disp & 0x03fffffcu);
+   }
+  }
+  if (hwords && hot_dst) memcpy(hot_dst, hot_buf_ptr, (size_t)hwords * 4u);
+  if (cwords && cold_dst) memcpy(cold_dst, cold_buf_ptr, (size_t)cwords * 4u);
+  return true;
  }
  void protect_code(int words) {
   for (int i=0;i<write_check_count;i++) {
@@ -783,21 +1035,38 @@ struct Compiler {
    *w.compare |= end-begin;
   }
  }
- void set_t(int value) {
+ void commit_t_from_r0(int sr, bool from_cr0) {
+  rotate(sr, 0, 0, 31, 31, true); // rlwimi sr,r0,0,31,31
+  if (tcopy_arm) {
+   move(T_COPY_REG, 0);
+   t_state = T_COPY;
+  } else if (!from_cr0) {
+   t_state = T_UNKNOWN;
+  }
+  dirty(sr);
+ }
+ void set_t(int value, bool from_cr0 = false) {
   int sr = reg(G_SR);
   // T is the low bit of G_SR. From r0 (a 0/1 produced by compare_t or a shift)
   // one rlwimi replaces the clear-then-OR pair; setting T outright is a single
   // OR; only clearing needs the masked move.
-  if (value < 0) rotate(sr, 0, 0, 31, 31, true); // rlwimi sr,r0,0,31,31
-  else if (value) emit(d(24, sr, sr, 1));        // ori sr,sr,1
-  else rotate(sr, sr, 0, 0, 30);                 // clear T, keep the rest
+  if (value < 0) {
+   commit_t_from_r0(sr, from_cr0);
+   return;
+  }
+  if (value) { emit(d(24, sr, sr, 1)); t_state = T_ONE; }   // ori sr,sr,1
+  else { rotate(sr, sr, 0, 0, 30); t_state = T_ZERO; }      // clear T, keep the rest
   dirty(sr);
  }
+ void mfocrf_cr0(int rt) { emit(0x7c180026u | ((UINT32)rt << 21)); } // mfocrf rD,0x80
  void compare_t(int bit, bool set) {
-  emit(0x7c000026); // mfcr r0
+  mfocrf_cr0(0);
   rotate(0, 0, bit + 1, 31, 31);
   if (!set) emit(d(26, 0, 0, 1)); // xori
-  set_t(-1);
+  t_state = T_CR0;
+  t_cr0_bit = bit;
+  t_cr0_set = set;
+  set_t(-1, true);
  }
 
  // Effective guest address -> r11. Special base -1 = constant, -2 = G_GBR.
@@ -843,9 +1112,8 @@ struct Compiler {
    sub(0, 12, 0);                                             // r0 = window offset
    rotate(0, 0, 32 - STAMP_SHIFT, 32 - STAMP_INDEX_BITS, 31);  // r0 = line index
   }
-  load(12, SO(code_stamp));
   imm(11, 1);
-  emit(x(11, 12, 0, 215));                                   // stbx r11,r12,r0
+  emit(x(11, STAMP_BASE_REG, 0, 215));                       // stbx r11,r20,r0
  }
 #endif
  bool memory(bool write, int size, int value, int base, int index, int disp,
@@ -886,8 +1154,9 @@ struct Compiler {
    }
    rotate(12, 11, 0, 3, 31); // r12 = phys = r11 & 0x1fffffff
    if (write) {
-    // Protect ROM (phys < 0x00400000) from guest writes: rlwinm. r0,r11,10,25,31; beq guard
-    emit((21u << 26) | (11u << 21) | (0u << 16) | (10u << 11) | (25u << 6) | (31u << 1) | 1u);
+    // Protect ROM (phys < 0x00400000) from guest writes without microcoded Rc=1 rlwinm.
+    rotate(0, 11, 10, 25, 31); // rlwinm r0,r11,10,25,31
+    cmpi(0, 0);                // cmpwi r0,0
     guard(2, false, 0);
     add(12, 12, RAM_BASE_REG); // r12 = fastmem_base + phys
     UINT32 src = source_begin & ~((UINT32)size - 1);
@@ -900,10 +1169,10 @@ struct Compiler {
     {
      CatGuard accessScope(*this, CAT_MEMACCESS);
      int fm_exit = ensure_exit(0);
-     UINT32 *fault_insn = out;
+     UINT16 fault_off = (UINT16)(out - hot_buf_ptr);
      emit(d(size == 1 ? 38 : size == 2 ? 44 : 36, data, 12, 0));
      PendingFmSite &fs = pending_fm[pending_fm_count++];
-     fs.insn = fault_insn; fs.exit_idx = fm_exit; fs.guest_pc = pc;
+     fs.hot_off = fault_off; fs.exit_idx = fm_exit; fs.guest_pc = pc;
 #if SALVIA_CV1K_STAMP_PROBE
      if (ram_base_registered()) mark_store();
 #endif
@@ -918,11 +1187,11 @@ struct Compiler {
     {
      CatGuard accessScope(*this, CAT_MEMACCESS);
      int fm_exit = ensure_exit(device_opcode);
-     UINT32 *fault_insn = out;
+     UINT16 fault_off = (UINT16)(out - hot_buf_ptr);
      if (size == 2) emit(d(42, data, 12, 0));
      else emit(d(size == 1 ? 34 : 32, data, 12, 0));
      PendingFmSite &fs = pending_fm[pending_fm_count++];
-     fs.insn = fault_insn; fs.exit_idx = fm_exit; fs.guest_pc = pc;
+     fs.hot_off = fault_off; fs.exit_idx = fm_exit; fs.guest_pc = pc;
      if (size == 1) emit(x(data, data, 0, 954));
      dirty(data);
     }
@@ -1021,7 +1290,7 @@ struct Compiler {
    address(base, index, disp, absolute);
    // All address arithmetic is explicitly reduced to 32 bits for Xenon.
    rotate(11, 11, 0, 0, 31);
-   if (size > 1) { emit(d(28, 11, 0, size - 1)); guard(2, true,device_opcode); }
+   if (size > 1) { rotate(0, 11, 0, size == 2 ? 31 : 30, 31); cmpi(0, 0); guard(2, true, device_opcode); }
    rotate(0, 11, 16, 16, 31); // r0 = (r11 >> 16) & 0xffff
    cmpi(0, 0xe000, true);
    UINT32 *not_p4 = branch(0, true); // if r0 < 0xe000, P0..P3
@@ -1144,8 +1413,27 @@ struct Compiler {
   if ((op & 0xff00) >= 0xc800 && (op & 0xff00) <= 0xcb00) {
    dst=reg(0);
    switch (n) {
-    case 8: emit(d(28,dst,0,op&255)); compare_t(2,true); break;
-    case 9: emit(d(28,dst,dst,op&255)); dirty(dst); break;
+    case 8: {
+     UINT32 mask = op & 255u;
+     int mb = 0, me = 0;
+     if (!mask) { set_t(1); }
+     else {
+      if (mask8_contiguous(mask, mb, me)) rotate(0, dst, 0, mb, me);
+      else { imm(0, mask); logic(0, dst, 0, 28); }
+      cmpi(0, 0);
+      compare_t(2, true);
+     }
+     break;
+    }
+    case 9: {
+     UINT32 mask = op & 255u;
+     int mb = 0, me = 0;
+     if (!mask) imm(dst, 0);
+     else if (mask8_contiguous(mask, mb, me)) rotate(dst, dst, 0, mb, me);
+     else { imm(0, mask); logic(dst, dst, 0, 28); }
+     dirty(dst);
+     break;
+    }
     case 10: emit(d(26,dst,dst,op&255)); dirty(dst); break;
     case 11: emit(d(24,dst,dst,op&255)); dirty(dst); cycles+=2; break;
    }
@@ -1160,14 +1448,15 @@ struct Compiler {
     a=reg(m); dst=reg(n,false); int sr=reg(G_SR);
     rotate(11,sr,0,31,31);
     cmpi(a,0);
-    emit(0x7c000026);
+    mfocrf_cr0(0);
     rotate(0,0,3,31,31);
     emit(d(26,0,0,1));
     logic(0,0,11,444);
     emit(x(12,a,0,104));
     sub(dst,12,11);
-    rotate(sr,0,0,31,31,true);
-    dirty(dst); dirty(sr); return true;
+    dirty(dst);
+    commit_t_from_r0(sr, false);
+    return true;
    }
    case 0x600b: a=reg(m); dst=reg(n,false); emit(x(dst,a,0,104)); dirty(dst); return true;
    case 0x600c: case 0x600d: case 0x600e: case 0x600f:
@@ -1188,20 +1477,24 @@ struct Compiler {
     rotate(0,sr,0,31,31); rotate(a,a,1,0,30); logic(a,a,0,444);
     move(0,a); // shifted value, before the add/sub (also handles n == m)
     UINT32 *do_add=branch(2,false);
-    sub(a,a,b); cmp(a,0,true); emit(0x7c000026); rotate(0,0,2,31,31); // borrow
+    sub(a,a,b); cmp(a,0,true); mfocrf_cr0(0); rotate(0,0,2,31,31); // borrow
     UINT32 *done=jump(); patch(do_add);
-    add(a,a,b); cmp(a,0,true); emit(0x7c000026); rotate(0,0,1,31,31); // carry
+    add(a,a,b); cmp(a,0,true); mfocrf_cr0(0); rotate(0,0,1,31,31); // carry
     patch(done);
     logic(11,11,0,316); // sign xor carry/borrow
     rotate(0,sr,23,31,31); logic(0,0,11,316); rotate(sr,0,8,23,23,true); // Q
-    emit(d(26,11,0,1)); rotate(sr,0,0,31,31,true); // T = Q == M
-    dirty(a); dirty(sr); return true;
+    emit(d(26,11,0,1));
+    dirty(a);
+    commit_t_from_r0(sr, false); // T = Q == M
+    return true;
    }
    case 0x2007: { // DIV0S
     a=reg(n); b=reg(m); int sr=reg(G_SR);
     rotate(11,a,1,31,31); rotate(12,b,1,31,31);
     rotate(sr,11,8,23,23,true); rotate(sr,12,9,22,22,true);
-    logic(0,11,12,316); rotate(sr,0,0,31,31,true); dirty(sr); return true;
+    logic(0,11,12,316);
+    commit_t_from_r0(sr, false);
+    return true;
    }
    case 0x300a: case 0x300e: { // SUBC / ADDC: explicit 32-bit borrow/carry
     if(lo==10 && n==m) {
@@ -1216,14 +1509,16 @@ struct Compiler {
     if(lo==14)add(a,a,b);else sub(a,a,b);
     // cmplw compares only the low word, including when Xenon's add/sub
     // leaves a nonzero upper half. Do not use its 64-bit XER CA flag.
-    cmp(a,12,true); emit(0x7c000026);
+    cmp(a,12,true); mfocrf_cr0(0);
     rotate(0,0,lo==14?1:2,31,31); // first carry (LT) / borrow (GT)
     move(12,a); // intermediate word, before applying incoming T
     if(lo==14)add(a,a,11);else sub(a,a,11);
-    cmp(a,12,true); emit(0x7c000026u|(11u<<21)); // mfcr r11
+    cmp(a,12,true); mfocrf_cr0(11); // mfocrf r11,0x80
     rotate(11,11,lo==14?1:2,31,31);
-    logic(0,0,11,444); rotate(sr,0,0,31,31,true);
-    dirty(a); dirty(sr); return true;
+    logic(0,0,11,444);
+    dirty(a);
+    commit_t_from_r0(sr, false);
+    return true;
    }
    case 0x300c: case 0x3008:
     a=reg(n); b=reg(m); if (lo==12) add(a,a,b); else sub(a,a,b); dirty(a); return true;
@@ -1308,7 +1603,9 @@ struct Compiler {
      rotate(0,a,0,31,31); rotate(11,sr,31,0,0);
      rotate(a,a,31,1,31); logic(a,a,11,444);
     }
-    rotate(sr,0,0,31,31,true); dirty(sr); dirty(a); return true;
+    dirty(a);
+    commit_t_from_r0(sr, false);
+    return true;
    }
    case 0x4000: case 0x4020: case 0x4001: case 0x4021: case 0x4004: case 0x4005:
     a=reg(n); rotate(0,a,(lo==0||lo==4)?1:0,31,31); set_t(-1);
@@ -1320,7 +1617,7 @@ struct Compiler {
   }
   switch (op) {
    case 0x0009: return true;
-   case 0x0019: a=reg(G_SR); imm(0,~(UINT32)(M|Q|T)); logic(a,a,0,28); dirty(a); return true;
+   case 0x0019: a=reg(G_SR); imm(0,~(UINT32)(M|Q|T)); logic(a,a,0,28); dirty(a); t_state=T_ZERO; return true;
    case 0x0008: set_t(0); return true;
    case 0x0018: set_t(1); return true;
    case 0x0028: a=reg(G_MACH,false); imm(a,0); dirty(a); b=reg(G_MACL,false); imm(b,0); dirty(b); return true;
@@ -1351,10 +1648,14 @@ struct Compiler {
    load(0,SO(pc));
    imm(12,cycles);
 #if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
-   if (indirect_ic && sh3_dyn_ic_ready) {
-    INT32 rel = (INT32)((char *)sh3_dyn_ic_code - (char *)out);
-    if (rel >= -0x01fffffc && rel <= 0x01fffffc) {
-     emit(0x48000000u | ((UINT32)rel & 0x03fffffcu));
+   if (indirect_ic && sh3_dyn_ic_ready && code) {
+    INT64 d0 = (INT64)(uintptr_t)sh3_dyn_ic_code - (INT64)(uintptr_t)code;
+    INT64 d1 = (INT64)(uintptr_t)sh3_dyn_ic_code - (INT64)(uintptr_t)(code + CACHE_WORDS);
+    if (d0 >= -0x01fffffcLL && d0 <= 0x01fffffcLL &&
+        d1 >= -0x01fffffcLL && d1 <= 0x01fffffcLL) {
+     // Placeholder resolved against exact hot_va in finalize().
+     dyn_ic_off = (int)(out - hot_buf_ptr);
+     emit(0x48000000u);
      return;
     }
    }
@@ -1380,18 +1681,58 @@ struct Compiler {
   int n=(op>>8)&15;
   if ((op&0xff00)==0x8900 || (op&0xff00)==0x8b00 ||
       (op&0xff00)==0x8d00 || (op&0xff00)==0x8f00) {
-   unlock(); int sr=reg(G_SR); emit(d(28,sr,0,1));
+   unlock();
    bool delayed=(op&0x400)!=0, on_t=(op&0x200)==0;
-   UINT32 *taken=branch(2,!on_t);
    UINT32 target=pc+4+(INT8)op*2;
+   bool is_known = (t_state == T_ZERO || t_state == T_ONE);
+   bool will_take = is_known && ((t_state == T_ONE) == on_t);
+   if (is_known && !will_take) {
+    if (!delayed && target != block_pc) {
+     cycles++;
+     return true;
+    }
+    if (delayed && target != block_pc) {
+     cycles++;
+     fuse_active = true; fuse_left = SALVIA_CV1K_FUSE_CAP;
+     return true;
+    }
+    bool loop = target == block_pc && (!delayed || slot == 0x0009);
+    folded_slot = loop && delayed;
+    finish(pc + (folded_slot ? 4 : 2), cycles + (folded_slot ? 2 : 1), 1, true, true);
+    ended = true;
+    return true;
+   }
+   UINT32 *taken = NULL;
+   if (is_known && will_take) {
+    if (delayed && target != block_pc) {
+     constant(SO(pc), target);
+     cycles += 2;
+     tcopy_arm = false; t_state = on_t ? T_ONE : T_ZERO;
+     folded_slot = delay_instruction(slot);
+     if (folded_slot) finish_delay(false, target, true);
+     else { constant(SO(delay), pc + 2); finish(pc + 2, cycles, 1, false); }
+     ended = true;
+     return true;
+    }
+    if (!(target == block_pc && (!delayed || slot == 0x0009))) taken = jump();
+   } else if (t_state == T_CR0) {
+    taken = branch(t_cr0_bit, on_t == t_cr0_set);
+   } else if (t_state == T_COPY) {
+    cmpi(T_COPY_REG, 0);
+    taken = branch(2, !on_t);
+   } else {
+    int sr=reg(G_SR); rotate(0,sr,0,31,31); cmpi(0,0);
+    taken = branch(2, !on_t);
+   }
    if (!delayed && target!=block_pc) {
     // Continue the not-taken path in this block. Only the taken edge needs
     // a register snapshot and an exit; no dispatcher round trip is needed
     // for the common fallthrough case. Both paths keep their exact costs.
     BlockExit &e=exits[exit_count++];
-    e.branches[0]=taken; e.count=1; e.pc=pc+2; e.target=target;
+    e.branches[0]=(UINT16)(taken - hot_buf_ptr); e.count=1; e.pc=pc+2; e.target=target;
     e.cycles=cycles+3; e.delay_slot=false; e.conditional=true; e.service_opcode=0;
     cycles++;
+    tcopy_arm = false; t_state = on_t ? T_ZERO : T_ONE;
     return true;
    }
    if (delayed && target!=block_pc) {
@@ -1417,6 +1758,7 @@ struct Compiler {
      Slot saved[HOST_REGS]; memcpy(saved,slots,sizeof(slots)); const int saved_clock=clock;
      const int branch_cycles=cycles;
      cycles=branch_cycles+2;
+     tcopy_arm = false; t_state = on_t ? T_ONE : T_ZERO;
      if (delay_instruction(slot)) finish_delay(false, target, true);
      else { constant(SO(delay),pc+2); finish(pc+2,cycles,1,false); }
      if(cycles>max_taken) max_taken=cycles;
@@ -1424,6 +1766,7 @@ struct Compiler {
      cycles=branch_cycles+1;
     }
     patch(not_taken);
+    tcopy_arm = false; t_state = on_t ? T_ZERO : T_ONE;
     // Continue for at most SALVIA_CV1K_FUSE_CAP more instructions, starting
     // with the delay instruction itself.
     fuse_active=true; fuse_left=SALVIA_CV1K_FUSE_CAP;
@@ -1431,8 +1774,9 @@ struct Compiler {
    }
    bool loop=target==block_pc && (!delayed || slot==0x0009);
    folded_slot=loop && delayed;
-   finish(pc+(folded_slot?4:2),cycles+(folded_slot?2:1),1,true,true);
-   patch(taken);
+   if (!(is_known && will_take && loop))
+    finish(pc+(folded_slot?4:2),cycles+(folded_slot?2:1),1,true,true);
+   if (taken) patch(taken);
    if(loop) {
     // The original opcode bytes were checked on entry. No native store may
     // touch this block's code bytes, and devices/timers run outside it.
@@ -1454,6 +1798,7 @@ struct Compiler {
    } else {
     constant(SO(pc),target);
     cycles+=delayed?2:3;
+    tcopy_arm = false; t_state = on_t ? T_ONE : T_ZERO;
     folded_slot=delayed && delay_instruction(slot);
     if (folded_slot) finish_delay(target==block_pc, target, target!=block_pc);
     else {
@@ -1488,6 +1833,7 @@ struct Compiler {
 };
 
 static bool allocate();
+static inline void arena_reset_state();
 
 // Allocate the block cache now. On PS3 it has to happen before the driver takes
 // its big buffers (VRAM), otherwise calloc fails and the DRC silently degrades to
@@ -1547,7 +1893,7 @@ static bool allocate()
 #endif
   code=NULL; failed=true; return false;
  }
- used=0;
+ arena_reset_state();
  sh3_ppc_state.read_map=MemMapR;
  sh3_ppc_state.write_map=MemMapW;
  rebuild_page_tables();
@@ -1620,27 +1966,74 @@ static void arena_note_slot(unsigned slot,const Block &block)
  if(slot_stores) slot_stores[slot]=(UINT8)(sh3_block_stores>255?255:sh3_block_stores);
 }
 
+static inline unsigned sector_end_of(unsigned sector)
+{
+ unsigned base = sector * (unsigned)SECTOR_WORDS;
+ unsigned lim = base + (unsigned)SECTOR_WORDS;
+ return (lim < (unsigned)CACHE_WORDS) ? lim : (unsigned)CACHE_WORDS;
+}
+
+static inline void arena_open_window(unsigned sector, unsigned start_word)
+{
+ unsigned send = sector_end_of(sector);
+ unsigned wend = start_word + WIN_WORDS;
+ if (wend > send) wend = send;
+ cur_sector = sector;
+ win_start = start_word;
+ win_hot = start_word;
+ win_end = wend;
+ win_cold = wend;
+}
+
+static inline void arena_reset_state()
+{
+ used = 0;
+ arena_open_window(0, 0);
+}
+
+static bool arena_alloc_block(unsigned hot_words, unsigned cold_words,
+                              unsigned &hot_off, unsigned &cold_off)
+{
+ unsigned hot_aligned = (hot_words + 3u) & ~3u; // 16-byte hot block alignment
+ unsigned need = hot_aligned + cold_words;
+ if (win_cold >= win_hot && need <= (win_cold - win_hot)) {
+  hot_off = win_hot;
+  cold_off = win_cold - cold_words;
+  win_hot += hot_aligned;
+  win_cold = cold_off;
+  used = win_hot;
+  return true;
+ }
+ unsigned send = sector_end_of(cur_sector);
+ if (win_end + need <= send) {
+  arena_open_window(cur_sector, win_end);
+  hot_off = win_hot;
+  cold_off = win_cold - cold_words;
+  win_hot += hot_aligned;
+  win_cold = cold_off;
+  used = win_hot;
+  return true;
+ }
+ unsigned next_sector = (cur_sector + 1u) % (unsigned)SECTOR_COUNT;
+ arena_reuse_sector(next_sector);
+ arena_open_window(next_sector, next_sector * SECTOR_WORDS);
+ if (win_cold >= win_hot && need <= (win_cold - win_hot)) {
+  hot_off = win_hot;
+  cold_off = win_cold - cold_words;
+  win_hot += hot_aligned;
+  win_cold = cold_off;
+  used = win_hot;
+  return true;
+ }
+ return false;
+}
+
 static void compile(Block &block, UINT32 pc, const UINT16 *source)
 {
 # if defined(__PS3__)
  ++sh3_dbg_compiles;
 # endif
- // The arena is a ring of sectors and a block never straddles a sector
- // boundary, so the slots recorded for a sector fully describe the code that
- // has to be dropped before that sector's space can be handed out again. This
- // replaces the old all-or-nothing overflow guard: a full cache is now reused
- // one sector at a time, at a bounded cost, instead of discarding every
- // compiled block and making the guest rebuild its whole working set through
- // the interpreter.
- unsigned sector=used/SECTOR_WORDS;
- unsigned base=sector*SECTOR_WORDS, limit=CACHE_WORDS-base;
- if(limit>SECTOR_WORDS)limit=SECTOR_WORDS;
- if(used-base+MAX_WORDS>limit) {
-  sector=(sector+1)%SECTOR_COUNT;
-  arena_reuse_sector(sector);
-  used=sector*SECTOR_WORDS;
- }
- Compiler c(code+used,pc,source);
+ Compiler c(drc_hot_buf, drc_cold_buf, pc, source);
  int available=(int)((4096-((uintptr_t)source&4095))/2);
  int guest_available=(int)((SH3_PAGE_SIZE-(pc&SH3_PAGEM))/2);
  if(available>guest_available)available=guest_available;
@@ -1652,7 +2045,7 @@ static void compile(Block &block, UINT32 pc, const UINT16 *source)
   // this PC. Everything past the cap is compiled once as its own block instead
   // of being duplicated into every predecessor.
   if(c.fuse_active && c.fuse_left==0) { sh3_block_end_reason=END_WINDOW; break; }
-  if(c.exit_count>MAX_INSNS*3-3 || c.write_check_count>=MAX_INSNS-1 || c.out-c.start+c.exit_count*32>MAX_WORDS-256) { sh3_block_end_reason=END_WINDOW; break; } // reserve the largest instruction and exit
+  if(c.exit_count>MAX_INSNS*3-3 || c.write_check_count>=MAX_INSNS-1 || c.hot_used()>MAX_WORDS-256 || c.exit_count*10+32>MAX_COLD_WORDS) { sh3_block_end_reason=END_WINDOW; break; } // reserve the largest instruction and exit
   UINT16 op=source[count];
   if((op&0xf0ff)==0x4010) {
    // DT reads the following opcode for the existing busy-loop hack. Do not
@@ -1699,6 +2092,7 @@ static void compile(Block &block, UINT32 pc, const UINT16 *source)
    }
    continue;
   }
+  c.tcopy_arm = Compiler::need_tcopy_after(source, count, available);
   if(!c.instruction(op)) { sh3_block_end_reason=END_UNSUPPORTED; break; }
   c.cycles++;
   if(c.fuse_active && c.fuse_left>0) --c.fuse_left;
@@ -1711,12 +2105,6 @@ static void compile(Block &block, UINT32 pc, const UINT16 *source)
   if(c.exits[i].cycles>max_cycles)max_cycles=c.exits[i].cycles;
  if(c.max_taken>max_cycles)max_cycles=c.max_taken;
  if(!c.ended)c.finish(pc+count*2,c.cycles,1,true,true);
- c.emit_exits();
- if(count) {
-  ++sh3_gen_blocks;
-  for(int i=0;i<CAT_COUNT;i++)sh3_gen_words[i]+=c.cat_words[i];
- }
- if(count) sh3_dump_block(pc, code + used, c.out - (code + used));
  block.pc=pc; block.source=source;
  block.words=(UINT16)(validate>count?validate:count);
  // Keep unsupported first opcodes in the lookup table without generating
@@ -1726,53 +2114,74 @@ static void compile(Block &block, UINT32 pc, const UINT16 *source)
  sh3_block_stores=(unsigned)c.write_check_count;
  memcpy(block.original,source,block.words*2);
  block.cycles=(UINT16)max_cycles; block.check_read_map=check_read;
- block.entry=count?(int (*)(Sh3PpcState*))(code+used):NULL;
+ block.entry=NULL;
  if(count) {
-  if (sh3_drc_trace_on()) sh3_drc_log("compile pc=%08x words=%u off=%u", pc, (unsigned)block.words, used);
-  {
-   static int first_block = 1;
-   if (first_block)
-   {
-    unsigned k, n = (unsigned)(c.out - (code + used));
-    int fd;
-    first_block = 0;
-    fd = open("/dev_hdd0/tmp/fbneo-drc-words.txt", O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    if (fd >= 0)
+  bool emit_ok = c.emit_exits();
+  unsigned hot_words = c.hot_used();
+  unsigned cold_words = c.cold_used();
+  unsigned hot_off = 0, cold_off = 0;
+  unsigned saved_sector = cur_sector, saved_start = win_start, saved_hot = win_hot, saved_cold = win_cold, saved_end = win_end;
+  if(emit_ok && arena_alloc_block(hot_words, cold_words, hot_off, cold_off)) {
+   UINT32 *hot_va = code + hot_off;
+   UINT32 *cold_va = code + cold_off;
+   if(c.finalize(hot_va, cold_va, (UINT32)(uintptr_t)hot_va, (UINT32)(uintptr_t)cold_va)) {
+    ++sh3_gen_blocks;
+    for(int i=0;i<CAT_COUNT;i++)sh3_gen_words[i]+=c.cat_words[i];
+    sh3_dump_block(pc, hot_va, (int)hot_words);
+    block.entry=(int (*)(Sh3PpcState*))hot_va;
+    if (sh3_drc_trace_on())
+     sh3_drc_log("compile pc=%08x words=%u sec=%u hot=%u@%u cold=%u@%u",
+                 pc, (unsigned)block.words, cur_sector, hot_words, hot_off, cold_words, cold_off);
     {
-     char line[16];
-     for (k = 0; k < n && k < 600u; k++)
+     static int first_block = 1;
+     if (first_block)
      {
-      int len = snprintf(line, sizeof(line), "%08x\n", (unsigned)((UINT32*)(code + used))[k]);
-      if (len > 0 && write(fd, line, (size_t)len) < 0) break;
+      unsigned k;
+      int fd;
+      first_block = 0;
+      fd = open("/dev_hdd0/tmp/fbneo-drc-words.txt", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+      if (fd >= 0)
+      {
+       char line[16];
+       for (k = 0; k < hot_words && k < 600u; k++)
+       {
+        int len = snprintf(line, sizeof(line), "%08x\n", (unsigned)hot_va[k]);
+        if (len > 0 && write(fd, line, (size_t)len) < 0) break;
+       }
+       close(fd);
+      }
      }
-     close(fd);
     }
-   }
-  }
-  sync_code(code+used,c.out);
+    sync_code(hot_va, hot_va + hot_words);
+    if (cold_words) sync_code(cold_va, cold_va + cold_words);
 #if defined(__PS3__) && defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3
-  bool patched_overflow = false;
-  for (int i = 0; i < c.pending_fm_count; ++i) {
-   const Compiler::PendingFmSite &fs = c.pending_fm[i];
-   uint32_t fpc = (uint32_t)(uintptr_t)fs.insn;
-   uint32_t cpc = c.exit_addr[fs.exit_idx];
-   if (!sh3_fastmem_register_site(fpc, cpc, fs.guest_pc, (uint8_t)sector)) {
-    /* Fail-safe: never leave an unregistered fastmem insn in .text! */
-    int32_t rel = (int32_t)(cpc - fpc);
-    *fs.insn = 0x48000000u | ((uint32_t)rel & 0x03fffffcu);
-    patched_overflow = true;
-   }
-  }
-  if (patched_overflow) sync_code(code + used, c.out);
+    bool patched_overflow = false;
+    for (int i = 0; i < c.pending_fm_count; ++i) {
+     const Compiler::PendingFmSite &fs = c.pending_fm[i];
+     UINT32 *insn_ptr = hot_va + fs.hot_off;
+     uint32_t fpc = (uint32_t)(uintptr_t)insn_ptr;
+     uint32_t cpc = c.exit_addr[fs.exit_idx];
+     if (!sh3_fastmem_register_site(fpc, cpc, fs.guest_pc, (uint8_t)cur_sector)) {
+      /* Fail-safe: never leave an unregistered fastmem insn in .text! */
+      int32_t rel = (int32_t)(cpc - fpc);
+      *insn_ptr = 0x48000000u | ((uint32_t)rel & 0x03fffffcu);
+      patched_overflow = true;
+     }
+    }
+    if (patched_overflow) sync_code(hot_va, hot_va + hot_words);
 #endif
 #if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
-  for (int i = 0; i < c.pending_link_count; ++i) {
-   const Compiler::PendingLink &pl = c.pending_links[i];
-   sh3_link_register_exit(code + used, pl.target_pc, pl.patch_site, (UINT8)sector, pl.set_pc);
-  }
+    for (int i = 0; i < c.pending_link_count; ++i) {
+     const Compiler::PendingLink &pl = c.pending_links[i];
+     UINT32 *psite = (pl.in_cold ? cold_va : hot_va) + pl.patch_off;
+     sh3_link_register_exit(hot_va, pl.target_pc, psite, (UINT8)cur_sector, pl.set_pc);
+    }
 #endif
-  used=(unsigned)(c.out-code+3)&~3u; // 16-byte block alignment
-  if(used>sh3_drc_work.arena_peak)sh3_drc_work.arena_peak=used;
+    if (win_end > sh3_drc_work.arena_peak) sh3_drc_work.arena_peak = win_end;
+   } else if (cur_sector == saved_sector && win_start == saved_start) {
+    win_hot = saved_hot; win_cold = saved_cold; win_end = saved_end; used = saved_hot;
+   }
+  }
  }
 }
 #undef SO
@@ -1897,7 +2306,7 @@ static void sh3_drc_reset()
  memset(&Sh3Ppc::lp_rec_line[0],0,sizeof(Sh3Ppc::lp_rec_line));
  memset(&Sh3Ppc::lp_src_line[0],0,sizeof(Sh3Ppc::lp_src_line));
 #endif
- Sh3Ppc::used=0;
+ Sh3Ppc::arena_reset_state();
 }
 static void sh3_drc_exit()
 {
@@ -1919,7 +2328,7 @@ static void sh3_drc_exit()
  if(Sh3Ppc::code)munmap(Sh3Ppc::code,Sh3Ppc::CACHE_BYTES);
 #endif
 #endif
- Sh3Ppc::code=NULL; Sh3Ppc::used=0; Sh3Ppc::failed=false;
+ Sh3Ppc::code=NULL; Sh3Ppc::arena_reset_state(); Sh3Ppc::failed=false;
  sh3_drc_enabled=true;
  memset(sh3_device_reads,0,sizeof(sh3_device_reads));
  Sh3SetDrcReadMirror(NULL,0,0,0);
