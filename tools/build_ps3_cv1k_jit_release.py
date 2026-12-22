@@ -40,11 +40,132 @@ SALAMANDER_ELF = RETROARCH_ORIG / "retroarch-salamander_ps3.elf"
 
 CRT_GEOM_DIR = ROOT / "crt_geom_ps3_lite_20260921/deploy/shaders_cg"
 CRT_EASY_DIR = ROOT / "crt_easymode_ps3_ggfpIt"
+LITE_ASSETS_DIR = ROOT / "build-ps3-xmb-lite-assets"
 
 TITLE_ID = "CAVE00099"
 CONTENT_ID = f"UP0001-{TITLE_ID}_00-0000000000000001"
 PKG_NAME = "CV1K_Universal_JIT_Release_PS3.pkg"
 PS3_HOST = os.environ.get("PS3_HOST", "")
+
+# Source/header dependencies used to validate cached .o freshness before reuse
+OBJ_DEPS = {
+    "burn.o": ["src/burn/burn.cpp", "src/burn/burnint.h"],
+    "sh4.o": ["src/cpu/sh4/sh4.cpp", "src/cpu/sh4/*.h"],
+    "epic12.o": [
+        "src/burn/devices/epic12.cpp",
+        "src/burn/devices/epic12*.h",
+        "src/burn/devices/epic12*.inc",
+        "src/burn/devices/e12_*.h",
+        "build-epic12-spu-bell/epic12_spu_image.h",
+    ],
+    "ymz770.o": [
+        "src/burn/snd/ymz770.cpp",
+        "src/burn/snd/ymz770*.h",
+        "build-ymz770-spu/ymz770_spu_image.h",
+    ],
+    "mpeg_audio.o": ["src/burn/snd/mpeg_audio.cpp", "src/burn/snd/mpeg_audio.h"],
+    "ps3_benchmark.o": ["src/burner/libretro/ps3_benchmark.cpp", "src/burner/libretro/ps3_bench*.h"],
+    "libretro.o": ["src/burner/libretro/libretro.cpp", "src/burner/libretro/*.h"],
+}
+
+
+def latest_dep_mtime(patterns: list[str]) -> float:
+    latest = 0.0
+    for pat in patterns:
+        if any(ch in pat for ch in "*?[]"):
+            for p in ROOT.glob(pat):
+                if p.is_file():
+                    latest = max(latest, p.stat().st_mtime)
+        else:
+            p = ROOT / pat
+            if p.is_file():
+                latest = max(latest, p.stat().st_mtime)
+    return latest
+
+
+def sync_reusable_objs(clean: bool) -> None:
+    """Sync up-to-date .o files from EXP_DIR into OUT_DIR and invalidate any stale .o."""
+    reusable_objs = list(OBJ_DEPS.keys())
+    if clean:
+        for obj in reusable_objs:
+            p = OUT_DIR / obj
+            if p.exists():
+                p.unlink()
+        return
+
+    for obj in reusable_objs:
+        src_o = EXP_DIR / obj
+        dst_o = OUT_DIR / obj
+        dep_mtime = latest_dep_mtime(OBJ_DEPS[obj])
+
+        src_valid = src_o.exists() and src_o.stat().st_mtime >= dep_mtime
+        dst_valid = dst_o.exists() and dst_o.stat().st_mtime >= dep_mtime
+
+        if src_valid:
+            need_copy = (
+                not dst_valid
+                or src_o.stat().st_mtime > dst_o.stat().st_mtime
+                or src_o.stat().st_size != dst_o.stat().st_size
+            )
+            if need_copy:
+                shutil.copy2(src_o, dst_o)
+                print(f"  [SYNC] {obj} <- EXP_DIR ({dst_o.stat().st_size:,} B)")
+        elif dst_o.exists() and not dst_valid:
+            dst_o.unlink()
+            print(f"  [STALE] Removed outdated {obj} (older than source/headers) -> will recompile")
+
+
+def apply_release_retroarch_cfg(
+    ra_cfg: str,
+    title_id: str,
+    menu_driver: str = "rgui",
+    user_language: str | None = None,
+) -> str:
+    """Normalize retroarch.cfg paths and enforce PS3 low-memory XMB + CHS + thumbnail settings."""
+    ra_cfg = ra_cfg.replace("/dev_hdd0/game/CAVE00002/", f"/dev_hdd0/game/{title_id}/")
+    ra_cfg = ra_cfg.replace("/dev_hdd0/game/ARCD00001/USRDIR/thumbnail", f"/dev_hdd0/game/{title_id}/USRDIR/thumbnails")
+
+    overrides = {
+        "assets_directory": f'"/dev_hdd0/game/{title_id}/USRDIR/assets"',
+        "thumbnails_directory": f'"/dev_hdd0/game/{title_id}/USRDIR/thumbnails"',
+        "menu_driver": f'"{menu_driver}"',
+        "menu_thumbnails": '"1"',
+        "menu_left_thumbnails": '"2"',
+        "rgui_inline_thumbnails": '"true"',
+        # Low-memory XMB + Simplified Chinese safeguards (prevent RSX VRAM / XDR OOM)
+        "menu_shader_pipeline": '"0"',
+        "menu_scale_factor": '"0.950000"',
+        "menu_enable_widgets": '"false"',
+        "video_font_size": '"24.000000"',
+        "xmb_shadows_enable": '"false"',
+        "menu_dynamic_wallpaper_enable": '"false"',
+        "xmb_font": '""',
+        "video_font_path": f'"/dev_hdd0/game/{title_id}/USRDIR/assets/pkg/chinese-fallback-font.ttf"',
+        # Video / CRT shader defaults
+        "video_shader_enable": '"true"',
+        "video_smooth": '"false"',
+    }
+    if user_language is not None:
+        overrides["user_language"] = f'"{user_language}"'
+
+    seen = set()
+    out_lines = []
+    for line in ra_cfg.splitlines():
+        replaced = False
+        for key, val in overrides.items():
+            if re.match(rf"^\s*{re.escape(key)}\s*=", line):
+                out_lines.append(f"{key} = {val}")
+                seen.add(key)
+                replaced = True
+                break
+        if not replaced:
+            out_lines.append(line)
+
+    for key, val in overrides.items():
+        if key not in seen:
+            out_lines.append(f"{key} = {val}")
+
+    return "\n".join(out_lines) + "\n"
 
 
 def hash_file(p: Path, algo: str) -> str:
@@ -136,6 +257,10 @@ def main() -> None:
     parser.add_argument("--no-upload", action="store_true")
     parser.add_argument("--host", default=PS3_HOST, help="Optional PS3 FTP host/IP (or set PS3_HOST env var)")
     parser.add_argument("--clean", action="store_true", help="Recompile all 8 core TUs instead of reusing unchanged .o")
+    parser.add_argument("--menu-driver", choices=("rgui", "xmb"), default="xmb",
+                        help="Default menu driver in bundled retroarch.cfg (default: xmb)")
+    parser.add_argument("--lang", choices=("en", "chs"), default="chs",
+                        help="Default user_language in bundled retroarch.cfg (en=0, chs=12, default: chs)")
     args = parser.parse_args()
 
     os.chdir(ROOT)
@@ -159,17 +284,8 @@ def main() -> None:
     shutil.copy2(SPU_YMZ_DIR / "ymz770_spu.elf", OUT_DIR / "ymz770_spu.elf")
     shutil.copy2(SPU_YMZ_DIR / "ymz770_spu_image.h", OUT_DIR / "ymz770_spu_image.h")
 
-    # Seed unchanged .o files from EXP_DIR for incremental build; always recompile d_cv1k.o & ps3_wrap_main.o
-    reusable_objs = [
-        "burn.o", "sh4.o", "epic12.o", "ymz770.o",
-        "mpeg_audio.o", "ps3_benchmark.o", "libretro.o",
-    ]
-    if not args.clean:
-        for obj in reusable_objs:
-            src_o = EXP_DIR / obj
-            dst_o = OUT_DIR / obj
-            if src_o.exists() and not dst_o.exists():
-                shutil.copy2(src_o, dst_o)
+    # Sync up-to-date .o files from EXP_DIR (checks mtime/size vs sources); always recompile d_cv1k.o & ps3_wrap_main.o
+    sync_reusable_objs(clean=args.clean)
     for force_o in ("d_cv1k.o", "ps3_wrap_main.o"):
         p = OUT_DIR / force_o
         if p.exists():
@@ -336,7 +452,7 @@ def main() -> None:
     ehdr = eboot_path.read_bytes()[:16].hex()
     assert ehdr.startswith("534345000000000200010001"), f"Unexpected NPDRM EBOOT header: {ehdr}"
 
-    print(f"=== [6/7] Staging {TITLE_ID} Release PKG (configs + CRT shaders) ===")
+    print(f"=== [6/7] Staging {TITLE_ID} Release PKG (configs + lite XMB/CHS assets + CRT shaders) ===")
     stage = OUT_DIR / "pkg_stage"
     if stage.exists():
         shutil.rmtree(stage)
@@ -345,7 +461,8 @@ def main() -> None:
     info_dir = usrdir / "info"
     cfg_core_dir = usrdir / "config" / "FinalBurn Neo"
     shaders_dir = usrdir / "shaders_cg"
-    for d in (cores_dir, info_dir, cfg_core_dir, shaders_dir):
+    assets_dir = usrdir / "assets"
+    for d in (cores_dir, info_dir, cfg_core_dir, shaders_dir, assets_dir):
         d.mkdir(parents=True, exist_ok=True)
 
     sfo_xml = OUT_DIR / "sfo.xml"
@@ -387,19 +504,33 @@ def main() -> None:
         encoding="utf-8",
     )
 
-    # Bundle verified PS3 retroarch.cfg & FinalBurn Neo.opt
+    # Bundle verified PS3 retroarch.cfg & FinalBurn Neo.opt with low-memory XMB/CHS & thumbnail fixes
     ps3_cfg = OUT_DIR / "ps3_retroarch.cfg"
     if ps3_cfg.exists():
         ra_cfg = ps3_cfg.read_text(encoding="utf-8", errors="replace")
     else:
         ra_cfg = (ROOT / "packages/mmpork/USRDIR/retroarch.cfg").read_text(encoding="utf-8", errors="replace")
-        ra_cfg = ra_cfg.replace("/dev_hdd0/game/CAVE00002/", f"/dev_hdd0/game/{TITLE_ID}/")
-        ra_cfg = ra_cfg.replace('video_shader_enable = "false"', 'video_shader_enable = "true"')
+    lang_map = {"en": "0", "chs": "12"}
+    ra_cfg = apply_release_retroarch_cfg(
+        ra_cfg,
+        TITLE_ID,
+        menu_driver=args.menu_driver,
+        user_language=lang_map.get(args.lang),
+    )
     (usrdir / "retroarch.cfg").write_text(ra_cfg, encoding="utf-8")
 
     ps3_opt = OUT_DIR / "ps3_fbneo.opt"
     if ps3_opt.exists():
         shutil.copy2(ps3_opt, cfg_core_dir / "FinalBurn Neo.opt")
+
+    # Bundle ultra-low-memory XMB + Simplified Chinese assets (auto-generate if missing)
+    if not (LITE_ASSETS_DIR / "pkg/chinese-fallback-font.ttf").exists():
+        subprocess.run(
+            ["python3", str(ROOT / "tools/build_ps3_lite_xmb_assets.py"),
+             "--out", str(LITE_ASSETS_DIR), "--icon-size", "64"],
+            check=True,
+        )
+    shutil.copytree(LITE_ASSETS_DIR, assets_dir, dirs_exist_ok=True)
 
     # Bundle both CRT shader packs (crt-geom-ps3-lite + recursive includes, and crt-easymode-ps3)
     shutil.copytree(CRT_GEOM_DIR, shaders_dir, dirs_exist_ok=True)
