@@ -236,9 +236,10 @@ else ifneq (,$(filter $(platform), ps3 psl1ght))
 	# Windows CreateProcess has a short command-line limit.  Archive the very
 	# large FBNeo object list in bounded batches instead of one ar invocation.
 	SPLIT_UP_LINK = 1
+	EXCLUDE_CV1000 ?= 1
 	PS3_MEMORY_DIAGNOSTIC ?= 0
-	PS3_MEMORY_POOL_SIZE_MB ?= 64
-	PS3_NATIVE_MEMORY ?= 0
+	PS3_MEMORY_POOL_SIZE_MB ?= 8
+	PS3_NATIVE_MEMORY ?= 1
 	PS3_PGM_VRAM_CACHE ?= 1
 	PS3_PGM_MASK_FILE_CACHE ?= 0
     PS3_PGM_COLOR_FILE_CACHE ?= 0
