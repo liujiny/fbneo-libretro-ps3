@@ -35,6 +35,7 @@ extern UINT8 *PGMSPRMaskROM;
 
 extern UINT8 *PGMSPRMaskPageCache;
 extern INT32 PGMSPRMaskPageTag[PGM_PS3_MASK_CACHE_PAGES];
+extern UINT8 g_ps3_mask_set_rr[PGM_PS3_MASK_CACHE_SETS];
 extern INT32 nPGMSPRMaskFileCacheActive;
 
 UINT8 *pgm_ps3_mask_cache_miss(UINT32 page);
@@ -53,8 +54,10 @@ static inline UINT8 pgm_ps3_mask_read(UINT32 offset)
 	UINT32 slot;
 
 	if (PGMSPRMaskPageTag[way0] == (INT32)page) {
+		g_ps3_mask_set_rr[set] = 1;
 		slot = way0;
 	} else if (PGMSPRMaskPageTag[way0 | 1] == (INT32)page) {
+		g_ps3_mask_set_rr[set] = 0;
 		slot = way0 | 1;
 	} else {
 		const UINT8 *p = pgm_ps3_mask_cache_miss(page);
@@ -78,9 +81,11 @@ static inline const UINT8 *pgm_ps3_mask_page_ptr(UINT32 offset, UINT32 *out_page
 	UINT32 set = page & PGM_PS3_MASK_CACHE_MASK;
 	UINT32 way0 = set << 1;
 	if (PGMSPRMaskPageTag[way0] == (INT32)page) {
+		g_ps3_mask_set_rr[set] = 1;
 		return PGMSPRMaskPageCache + (way0 << PGM_PS3_MASK_PAGE_SHIFT);
 	}
 	if (PGMSPRMaskPageTag[way0 | 1] == (INT32)page) {
+		g_ps3_mask_set_rr[set] = 0;
 		return PGMSPRMaskPageCache + ((way0 | 1) << PGM_PS3_MASK_PAGE_SHIFT);
 	}
 	return pgm_ps3_mask_cache_miss(page);
@@ -106,7 +111,15 @@ static inline const UINT8 *pgm_ps3_mask_cache_span(UINT32 offset, UINT32 bytes)
 
 extern UINT8 *PGMSPRColPageCache;
 extern INT32 PGMSPRColPageTag[PGM_PS3_COLOR_CACHE_PAGES];
+extern UINT8 g_ps3_color_set_rr[PGM_PS3_COLOR_CACHE_SETS];
 extern INT32 nPGMSPRColFileCacheActive;
+
+#if defined(__PSL1GHT__)
+extern int g_kov2_prof_active;
+extern UINT64 g_kov2_prof_spr_tb;
+extern UINT64 g_kov2_prof_bg_tb;
+extern UINT64 g_kov2_prof_conv_tb;
+#endif
 
 UINT8 *pgm_ps3_color_cache_miss(UINT32 page);
 
@@ -127,11 +140,14 @@ static inline const UINT8 *pgm_ps3_color_cache_span(UINT32 offset, UINT32 bytes)
     }
 
     UINT32 page = offset >> PGM_PS3_COLOR_PAGE_SHIFT;
-    UINT32 base_slot = (page & PGM_PS3_COLOR_CACHE_MASK) << 1;
+    UINT32 set = page & PGM_PS3_COLOR_CACHE_MASK;
+    UINT32 base_slot = set << 1;
     UINT32 slot;
     if (PGMSPRColPageTag[base_slot] == (INT32)page) {
+        g_ps3_color_set_rr[set] = 1;
         slot = base_slot;
     } else if (PGMSPRColPageTag[base_slot + 1] == (INT32)page) {
+        g_ps3_color_set_rr[set] = 0;
         slot = base_slot + 1;
     } else {
         return pgm_ps3_color_cache_miss(page) + in_page;
@@ -151,11 +167,14 @@ static inline UINT16 pgm_ps3_color_read_pair(UINT32 pair)
     }
 
     UINT32 page = offset >> PGM_PS3_COLOR_PAGE_SHIFT;
-    UINT32 base_slot = (page & PGM_PS3_COLOR_CACHE_MASK) << 1;
+    UINT32 set = page & PGM_PS3_COLOR_CACHE_MASK;
+    UINT32 base_slot = set << 1;
     UINT32 slot;
     if (PGMSPRColPageTag[base_slot] == (INT32)page) {
+        g_ps3_color_set_rr[set] = 1;
         slot = base_slot;
     } else if (PGMSPRColPageTag[base_slot + 1] == (INT32)page) {
+        g_ps3_color_set_rr[set] = 0;
         slot = base_slot + 1;
     } else {
         const UINT8 *miss_page = pgm_ps3_color_cache_miss(page);
@@ -178,11 +197,14 @@ static inline const UINT8 *pgm_ps3_color_page_ptr(UINT32 offset, UINT32 *out_pag
     if (!nPGMSPRColFileCacheActive) {
         return PGMSPRColROM + (page << PGM_PS3_COLOR_PAGE_SHIFT);
     }
-    UINT32 base_slot = (page & PGM_PS3_COLOR_CACHE_MASK) << 1;
+    UINT32 set = page & PGM_PS3_COLOR_CACHE_MASK;
+    UINT32 base_slot = set << 1;
     if (PGMSPRColPageTag[base_slot] == (INT32)page) {
+        g_ps3_color_set_rr[set] = 1;
         return PGMSPRColPageCache + (base_slot << PGM_PS3_COLOR_PAGE_SHIFT);
     }
     if (PGMSPRColPageTag[base_slot + 1] == (INT32)page) {
+        g_ps3_color_set_rr[set] = 0;
         return PGMSPRColPageCache + ((base_slot + 1) << PGM_PS3_COLOR_PAGE_SHIFT);
     }
     return pgm_ps3_color_cache_miss(page);

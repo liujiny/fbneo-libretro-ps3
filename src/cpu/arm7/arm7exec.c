@@ -1248,83 +1248,50 @@
             }
 #endif
 
-            /* process condition codes for this instruction */
-            switch (insn >> INSN_COND_SHIFT)
+            /* process condition codes for this instruction (branchless LUT + AL fast path) */
             {
-            case COND_EQ:
-                if (Z_IS_CLEAR(GET_CPSR))
-                    goto L_Next;
-                break;
-            case COND_NE:
-                if (Z_IS_SET(GET_CPSR))
-                    goto L_Next;
-                break;
-            case COND_CS:
-                if (C_IS_CLEAR(GET_CPSR))
-                    goto L_Next;
-                break;
-            case COND_CC:
-                if (C_IS_SET(GET_CPSR))
-                    goto L_Next;
-                break;
-            case COND_MI:
-                if (N_IS_CLEAR(GET_CPSR))
-                    goto L_Next;
-                break;
-            case COND_PL:
-                if (N_IS_SET(GET_CPSR))
-                    goto L_Next;
-                break;
-            case COND_VS:
-                if (V_IS_CLEAR(GET_CPSR))
-                    goto L_Next;
-                break;
-            case COND_VC:
-                if (V_IS_SET(GET_CPSR))
-                    goto L_Next;
-                break;
-            case COND_HI:
-                if (C_IS_CLEAR(GET_CPSR) || Z_IS_SET(GET_CPSR))
-                    goto L_Next;
-                break;
-            case COND_LS:
-                if (C_IS_SET(GET_CPSR) && Z_IS_CLEAR(GET_CPSR))
-                    goto L_Next;
-                break;
-            case COND_GE:
-                if (!(GET_CPSR & N_MASK) != !(GET_CPSR & V_MASK)) /* Use x ^ (x >> ...) method */
-                    goto L_Next;
-                break;
-            case COND_LT:
-                if (!(GET_CPSR & N_MASK) == !(GET_CPSR & V_MASK))
-                    goto L_Next;
-                break;
-            case COND_GT:
-                if (Z_IS_SET(GET_CPSR) || (!(GET_CPSR & N_MASK) != !(GET_CPSR & V_MASK)))
-                    goto L_Next;
-                break;
-            case COND_LE:
-                if (Z_IS_CLEAR(GET_CPSR) && (!(GET_CPSR & N_MASK) == !(GET_CPSR & V_MASK)))
-                  goto L_Next;
-                break;
-            case COND_NV:
+                static const UINT16 arm_cond_lut[16] = {
+                    0xF0F0u, /* EQ: Z==1 */
+                    0x0F0Fu, /* NE: Z==0 */
+                    0xCCCCu, /* CS: C==1 */
+                    0x3333u, /* CC: C==0 */
+                    0xFF00u, /* MI: N==1 */
+                    0x00FFu, /* PL: N==0 */
+                    0xAAAAu, /* VS: V==1 */
+                    0x5555u, /* VC: V==0 */
+                    0x0C0Cu, /* HI: C==1 && Z==0 */
+                    0xF3F3u, /* LS: C==0 || Z==1 */
+                    0xAA55u, /* GE: N==V */
+                    0x55AAu, /* LT: N!=V */
+                    0x0A05u, /* GT: Z==0 && N==V */
+                    0xF5FAu, /* LE: Z==1 || N!=V */
+                    0xFFFFu, /* AL: always */
+                    0x0000u  /* NV: never (ARMv5 handled below) */
+                };
+                UINT32 cond = insn >> INSN_COND_SHIFT;
+                if (__builtin_expect(cond != COND_AL, 0))
+                {
 #if ARM9_MODE
-                /* ARMv5: condition 0xF encodes unconditional instructions */
-                /* BLX (immediate): 1111 101H offset_24 */
-                if ((insn & 0x0E000000) == 0x0A000000) {
-                    /* H bit (bit 24) adds 2 to target for Thumb halfword alignment */
-                    INT32 off = (INT32)(insn << 8) >> 6;  /* sign-extend 24-bit offset, x4 */
-                    if (insn & 0x01000000) off |= 2;      /* H bit */
-                    SET_REGISTER(14, (R15 + 4));           /* LR = return address */
-                    R15 = (R15 + 8 + off);                 /* target = PC+8+offset */
-                    SET_CPSR(GET_CPSR | T_MASK);           /* switch to Thumb mode */
-                } else {
-                    /* PLD, CDP2, MCR2, MRC2, STC2, LDC2: treat as NOP */
-                }
-                goto L_Next;
-#else
-                goto L_Next;
+                    if (__builtin_expect(cond == COND_NV, 0))
+                    {
+                        /* ARMv5: condition 0xF encodes unconditional instructions */
+                        /* BLX (immediate): 1111 101H offset_24 */
+                        if ((insn & 0x0E000000) == 0x0A000000) {
+                            /* H bit (bit 24) adds 2 to target for Thumb halfword alignment */
+                            INT32 off = (INT32)(insn << 8) >> 6;  /* sign-extend 24-bit offset, x4 */
+                            if (insn & 0x01000000) off |= 2;      /* H bit */
+                            SET_REGISTER(14, (R15 + 4));           /* LR = return address */
+                            R15 = (R15 + 8 + off);                 /* target = PC+8+offset */
+                            SET_CPSR(GET_CPSR | T_MASK);           /* switch to Thumb mode */
+                        } else {
+                            /* PLD, CDP2, MCR2, MRC2, STC2, LDC2: treat as NOP */
+                        }
+                        goto L_Next;
+                    }
 #endif
+                    if (!((arm_cond_lut[cond] >> (GET_CPSR >> 28)) & 1u))
+                        goto L_Next;
+                }
             }
             /*******************************************************************/
             /* If we got here - condition satisfied, so decode the instruction */

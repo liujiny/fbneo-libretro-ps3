@@ -253,7 +253,7 @@ else ifneq (,$(filter $(platform), ps3 psl1ght))
 		-DPS3_PGM_MASK_FILE_CACHE=$(PS3_PGM_MASK_FILE_CACHE) \
             -DPS3_PGM_COLOR_FILE_CACHE=$(PS3_PGM_COLOR_FILE_CACHE)
 	# Cell PPU release tuning; appended after generic rules below.
-	PS3_PERF_FLAGS := -O3 -maltivec -mabi=altivec -fstrict-aliasing \
+	PS3_PERF_FLAGS := -O3 -mcpu=cell -mtune=cell -maltivec -mabi=altivec -fstrict-aliasing \
 		-fomit-frame-pointer -ffast-math
 	ifeq ($(platform), psl1ght)
        PLATFORM_DEFINES += -D__PSL1GHT__ \

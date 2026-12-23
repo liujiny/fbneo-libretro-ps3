@@ -8,6 +8,13 @@
 #include <stdio.h>
 #ifdef __PSL1GHT__
 #include <rsx/rsx.h>
+#include <rsx/gcm_sys.h>
+#include <rsx/nv40.h>
+#include <malloc.h>
+#include <fcntl.h>
+#include <unistd.h>
+extern "C" gcmContextData *ps3_rsx_ensure_context(void);
+extern "C" s32 rsxContextCallback(gcmContextData *context, u32 count);
 #endif
 #endif
 #ifdef __PS3__
@@ -102,7 +109,76 @@ static UINT8 *g_ps3_mask_vram_backing = NULL;
 static UINT32 g_ps3_mask_cache_misses = 0;
 static UINT32 g_ps3_mask_cache_errors = 0;
 
-static UINT8 g_ps3_mask_set_rr[PGM_PS3_MASK_CACHE_SETS];
+UINT8 g_ps3_mask_set_rr[PGM_PS3_MASK_CACHE_SETS];
+
+#if PS3_PGM_VRAM_CACHE && defined(__PSL1GHT__)
+static u32 g_ps3_mask_vram_offset = 0;
+static u32 g_ps3_mask_cache_io_offset = 0;
+static bool g_ps3_mask_cache_dma_ready = false;
+
+static u32 g_ps3_color_vram_offset = 0;
+static u32 g_ps3_color_cache_io_offset = 0;
+static bool g_ps3_color_cache_dma_ready = false;
+
+static UINT32 g_ps3_pgm_dma_ok = 0;
+static UINT32 g_ps3_pgm_dma_fail = 0;
+
+static void pgm_ps3_flush_dcache_range(const void *base, size_t len)
+{
+    uintptr_t p = (uintptr_t)base & ~(uintptr_t)127u;
+    uintptr_t end = (uintptr_t)base + len;
+    for (; p < end; p += 128u) {
+        __asm__ __volatile__("dcbst 0,%0" :: "r"(p) : "memory");
+    }
+    __asm__ __volatile__("sync" ::: "memory");
+}
+
+/* Clean 9-word M2MF DMA (VRAM -> mapped XDR cache slot), matching CV1000.
+ * Uses backend label 241 to stay disjoint from CV1000 (240) and rsx_gfx (255). */
+static bool pgm_ps3_rsx_dma_page(u32 local_off, u32 host_off, u32 bytes)
+{
+    gcmContextData *ctx = ps3_rsx_ensure_context();
+    if (!ctx) return false;
+    static u32 pgm_dma_seq = 1u;
+    const u32 seq = ++pgm_dma_seq;
+    volatile u32 *lbl = (volatile u32 *)gcmGetLabelAddress(241);
+    if (!lbl) return false;
+
+    rsxSetTransferDataMode(ctx, GCM_TRANSFER_LOCAL_TO_MAIN);
+    if (((uintptr_t)ctx->current + 9u * sizeof(u32)) > (uintptr_t)ctx->end) {
+        if (rsxContextCallback(ctx, 9u) != 0) {
+            g_ps3_pgm_dma_fail++;
+            return false;
+        }
+    }
+    u32 *cmd = (u32 *)(uintptr_t)ctx->current;
+    cmd[0] = (8u << 18) | (1u << 13) | NV_MEMORY_TO_MEMORY_FORMAT_OFFSET_IN;
+    cmd[1] = local_off;
+    cmd[2] = host_off;
+    cmd[3] = 0u;
+    cmd[4] = 0u;
+    cmd[5] = bytes;
+    cmd[6] = 1u;
+    cmd[7] = (1u << 8) | 1u;
+    cmd[8] = 0u;
+    ctx->current = cmd + 9;
+    rsxSetWriteBackendLabel(ctx, 241, seq);
+    rsxFlushBuffer(ctx);
+
+    for (unsigned spin = 0; spin < 2000000u; ++spin) {
+        if (*lbl == seq) {
+            __asm__ __volatile__("or 2,2,2" ::: "memory");
+            __asm__ __volatile__("lwsync" ::: "memory");
+            g_ps3_pgm_dma_ok++;
+            return true;
+        }
+        __asm__ __volatile__("or 1,1,1" ::: "memory");
+    }
+    __asm__ __volatile__("or 2,2,2" ::: "memory");
+    g_ps3_pgm_dma_fail++;
+    return false;
+}
+#endif
 
 static void pgm_ps3_copy_vram_page(UINT8 *dst, const UINT8 *vram_base,
     INT32 total_len, UINT32 offset, UINT32 page_size)
@@ -146,6 +222,25 @@ UINT8 *pgm_ps3_mask_cache_miss(UINT32 page)
     g_ps3_mask_cache_misses++;
 
     if (g_ps3_mask_vram_backing != NULL) {
+#if PS3_PGM_VRAM_CACHE && defined(__PSL1GHT__)
+        if (g_ps3_mask_cache_dma_ready && (INT32)byte_offset < nPGMSPRMaskROMLen) {
+            UINT32 avail = (UINT32)(nPGMSPRMaskROMLen - (INT32)byte_offset);
+            UINT32 copy_len = (avail < PGM_PS3_MASK_PAGE_SIZE) ? avail : PGM_PS3_MASK_PAGE_SIZE;
+            if (pgm_ps3_rsx_dma_page(
+                    g_ps3_mask_vram_offset + byte_offset,
+                    g_ps3_mask_cache_io_offset + (slot << PGM_PS3_MASK_PAGE_SHIFT),
+                    copy_len)) {
+                if (copy_len < PGM_PS3_MASK_PAGE_SIZE) {
+                    memset(dst + copy_len, 0, PGM_PS3_MASK_PAGE_SIZE - copy_len);
+                    pgm_ps3_flush_dcache_range(dst + copy_len, PGM_PS3_MASK_PAGE_SIZE - copy_len);
+                }
+                PGMSPRMaskPageTag[slot] = (INT32)page;
+                return dst;
+            }
+            /* Disable DMA on failure and cleanly fall back to PPU copy */
+            g_ps3_mask_cache_dma_ready = false;
+        }
+#endif
         pgm_ps3_copy_vram_page(
             dst, g_ps3_mask_vram_backing, nPGMSPRMaskROMLen,
             byte_offset, PGM_PS3_MASK_PAGE_SIZE);
@@ -322,9 +417,31 @@ static INT32 pgm_ps3_mask_cache_build()
 
     PS3_PGM_MEM_LABEL("PGMMaskPageCache");
 
-    PGMSPRMaskPageCache = (UINT8*)BurnMalloc(
+    const UINT32 mask_cache_bytes =
         PGM_PS3_MASK_CACHE_PAGES *
-        PGM_PS3_MASK_PAGE_SIZE);
+        PGM_PS3_MASK_PAGE_SIZE;
+
+#if PS3_PGM_VRAM_CACHE && defined(__PSL1GHT__)
+    g_ps3_mask_cache_dma_ready = false;
+    g_ps3_mask_vram_offset = 0;
+    g_ps3_mask_cache_io_offset = 0;
+    if (using_vram && ps3_rsx_ensure_context() != NULL &&
+        gcmAddressToOffset(g_ps3_mask_vram_backing, &g_ps3_mask_vram_offset) == 0) {
+        void *mbuf = memalign(1024u * 1024u, mask_cache_bytes);
+        if (mbuf != NULL) {
+            if (gcmMapMainMemory(mbuf, mask_cache_bytes, &g_ps3_mask_cache_io_offset) == 0) {
+                PGMSPRMaskPageCache = (UINT8 *)mbuf;
+                g_ps3_mask_cache_dma_ready = true;
+            } else {
+                free(mbuf);
+            }
+        }
+    }
+    if (PGMSPRMaskPageCache == NULL)
+#endif
+    {
+        PGMSPRMaskPageCache = (UINT8*)BurnMalloc(mask_cache_bytes);
+    }
 
     if (PGMSPRMaskPageCache == NULL) {
         bprintf(PRINT_IMPORTANT,
@@ -333,11 +450,12 @@ static INT32 pgm_ps3_mask_cache_build()
         return pgm_ps3_mask_cache_restore_full();
     }
 
-    memset(
-        PGMSPRMaskPageCache,
-        0,
-        PGM_PS3_MASK_CACHE_PAGES *
-        PGM_PS3_MASK_PAGE_SIZE);
+    memset(PGMSPRMaskPageCache, 0, mask_cache_bytes);
+#if PS3_PGM_VRAM_CACHE && defined(__PSL1GHT__)
+    if (g_ps3_mask_cache_dma_ready) {
+        pgm_ps3_flush_dcache_range(PGMSPRMaskPageCache, mask_cache_bytes);
+    }
+#endif
 
     for (INT32 i = 0;
          i < PGM_PS3_MASK_CACHE_PAGES;
@@ -378,8 +496,21 @@ static void pgm_ps3_mask_cache_exit()
     nPGMSPRMaskFileCacheActive = 0;
 
     if (PGMSPRMaskPageCache != NULL) {
-        BurnFree(PGMSPRMaskPageCache);
-        PGMSPRMaskPageCache = NULL;
+#if PS3_PGM_VRAM_CACHE && defined(__PSL1GHT__)
+        if (g_ps3_mask_cache_io_offset != 0 || g_ps3_mask_cache_dma_ready) {
+            g_ps3_mask_cache_dma_ready = false;
+            if (gcmUnmapIoAddress(g_ps3_mask_cache_io_offset) == 0) {
+                free(PGMSPRMaskPageCache);
+            }
+            g_ps3_mask_cache_io_offset = 0;
+            g_ps3_mask_vram_offset = 0;
+            PGMSPRMaskPageCache = NULL;
+        } else
+#endif
+        {
+            BurnFree(PGMSPRMaskPageCache);
+            PGMSPRMaskPageCache = NULL;
+        }
     }
 
     for (INT32 i = 0;
@@ -409,7 +540,96 @@ static UINT8 *g_ps3_color_vram_backing = NULL;
 UINT32 g_ps3_color_cache_misses = 0;
 static UINT32 g_ps3_color_cache_errors = 0;
 
-static UINT8 g_ps3_color_set_rr[PGM_PS3_COLOR_CACHE_SETS];
+UINT8 g_ps3_color_set_rr[PGM_PS3_COLOR_CACHE_SETS];
+
+#if defined(__PSL1GHT__)
+int g_kov2_prof_active = 0;
+UINT64 g_kov2_prof_spr_tb = 0;
+UINT64 g_kov2_prof_bg_tb = 0;
+UINT64 g_kov2_prof_conv_tb = 0;
+static UINT64 s_kov2_prof_m68k_tb = 0;
+static UINT64 s_kov2_prof_arm7_tb = 0;
+static UINT64 s_kov2_prof_snd_tb = 0;
+static UINT64 s_kov2_prof_total_tb = 0;
+static UINT64 s_kov2_prof_max_frame_tb = 0;
+static UINT32 s_kov2_prof_frames = 0;
+static UINT32 s_kov2_prof_lines = 0;
+static UINT32 s_kov2_prof_prev_mmiss = 0;
+static UINT32 s_kov2_prof_prev_cmiss = 0;
+static UINT32 s_kov2_prof_total_frames = 0;
+
+static inline UINT64 kov2_tb_now(void)
+{
+    UINT64 v;
+    __asm__ __volatile__("mftb %0" : "=r"(v));
+    return v;
+}
+
+static void kov2_prof_reset(int active)
+{
+    g_kov2_prof_active = active;
+    g_kov2_prof_spr_tb = g_kov2_prof_bg_tb = g_kov2_prof_conv_tb = 0;
+    s_kov2_prof_m68k_tb = s_kov2_prof_arm7_tb = s_kov2_prof_snd_tb = 0;
+    s_kov2_prof_total_tb = s_kov2_prof_max_frame_tb = 0;
+    s_kov2_prof_frames = s_kov2_prof_lines = s_kov2_prof_total_frames = 0;
+    s_kov2_prof_prev_mmiss = g_ps3_mask_cache_misses;
+    s_kov2_prof_prev_cmiss = g_ps3_color_cache_misses;
+    if (active) {
+        int fd = open("/dev_hdd0/tmp/kov2_profile.log", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        if (fd >= 0) {
+            char hdr[192];
+            int n = snprintf(hdr, sizeof(hdr),
+                "# kov2_profile mask_dma=%u col_dma=%u\n# frame tot_ms max_ms m68k_ms arm7_ms snd_ms spr_ms bg_ms conv_ms mm cm dma_ok dma_fail\n",
+                (unsigned)g_ps3_mask_cache_dma_ready,
+                (unsigned)g_ps3_color_cache_dma_ready);
+            if (n > 0) { if (write(fd, hdr, (size_t)n) < 0) {} }
+            close(fd);
+        }
+    }
+}
+
+static void kov2_prof_frame_end(UINT64 frame_tb)
+{
+    if (!g_kov2_prof_active) return;
+    s_kov2_prof_total_tb += frame_tb;
+    if (frame_tb > s_kov2_prof_max_frame_tb) s_kov2_prof_max_frame_tb = frame_tb;
+    s_kov2_prof_total_frames++;
+    if (++s_kov2_prof_frames >= 60u) {
+        if (s_kov2_prof_lines < 120u) {
+            char buf[224];
+            /* Cell timebase = 79.8 MHz -> 1 ms = 79800 ticks; 60 frames avg = ticks / 4788000.0 */
+            UINT32 mm = g_ps3_mask_cache_misses - s_kov2_prof_prev_mmiss;
+            UINT32 cm = g_ps3_color_cache_misses - s_kov2_prof_prev_cmiss;
+            int n = snprintf(buf, sizeof(buf),
+                "f=%u tot=%.2f max=%.2f m68k=%.2f arm7=%.2f snd=%.2f spr=%.2f bg=%.2f conv=%.2f mm=%u cm=%u dma=%u/%u\n",
+                s_kov2_prof_total_frames,
+                (double)s_kov2_prof_total_tb / 4788000.0,
+                (double)s_kov2_prof_max_frame_tb / 79800.0,
+                (double)s_kov2_prof_m68k_tb / 4788000.0,
+                (double)s_kov2_prof_arm7_tb / 4788000.0,
+                (double)s_kov2_prof_snd_tb / 4788000.0,
+                (double)g_kov2_prof_spr_tb / 4788000.0,
+                (double)g_kov2_prof_bg_tb / 4788000.0,
+                (double)g_kov2_prof_conv_tb / 4788000.0,
+                mm, cm, g_ps3_pgm_dma_ok, g_ps3_pgm_dma_fail);
+            if (n > 0) {
+                int fd = open("/dev_hdd0/tmp/kov2_profile.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
+                if (fd >= 0) {
+                    if (write(fd, buf, (size_t)n) < 0) {}
+                    close(fd);
+                }
+            }
+            s_kov2_prof_lines++;
+        }
+        g_kov2_prof_spr_tb = g_kov2_prof_bg_tb = g_kov2_prof_conv_tb = 0;
+        s_kov2_prof_m68k_tb = s_kov2_prof_arm7_tb = s_kov2_prof_snd_tb = 0;
+        s_kov2_prof_total_tb = s_kov2_prof_max_frame_tb = 0;
+        s_kov2_prof_frames = 0;
+        s_kov2_prof_prev_mmiss = g_ps3_mask_cache_misses;
+        s_kov2_prof_prev_cmiss = g_ps3_color_cache_misses;
+    }
+}
+#endif
 
 UINT8 *pgm_ps3_color_cache_miss(UINT32 page)
 {
@@ -427,6 +647,25 @@ UINT8 *pgm_ps3_color_cache_miss(UINT32 page)
     g_ps3_color_cache_misses++;
 
     if (g_ps3_color_vram_backing != NULL) {
+#if PS3_PGM_VRAM_CACHE && defined(__PSL1GHT__)
+        if (g_ps3_color_cache_dma_ready && (INT32)byte_offset < nPGMSPRColROMLen) {
+            UINT32 avail = (UINT32)(nPGMSPRColROMLen - (INT32)byte_offset);
+            UINT32 copy_len = (avail < PGM_PS3_COLOR_PAGE_SIZE) ? avail : PGM_PS3_COLOR_PAGE_SIZE;
+            if (pgm_ps3_rsx_dma_page(
+                    g_ps3_color_vram_offset + byte_offset,
+                    g_ps3_color_cache_io_offset + (slot << PGM_PS3_COLOR_PAGE_SHIFT),
+                    copy_len)) {
+                if (copy_len < PGM_PS3_COLOR_PAGE_SIZE) {
+                    memset(dst + copy_len, 0, PGM_PS3_COLOR_PAGE_SIZE - copy_len);
+                    pgm_ps3_flush_dcache_range(dst + copy_len, PGM_PS3_COLOR_PAGE_SIZE - copy_len);
+                }
+                PGMSPRColPageTag[slot] = (INT32)page;
+                return dst;
+            }
+            /* Disable DMA on failure and cleanly fall back to PPU copy */
+            g_ps3_color_cache_dma_ready = false;
+        }
+#endif
         pgm_ps3_copy_vram_page(
             dst, g_ps3_color_vram_backing, nPGMSPRColROMLen,
             byte_offset, PGM_PS3_COLOR_PAGE_SIZE);
@@ -631,8 +870,28 @@ static INT32 pgm_ps3_color_cache_build()
 
     PS3_PGM_MEM_LABEL("PGMColorPageCache");
 
-    PGMSPRColPageCache =
-        (UINT8*)BurnMalloc(cache_bytes);
+#if PS3_PGM_VRAM_CACHE && defined(__PSL1GHT__)
+    g_ps3_color_cache_dma_ready = false;
+    g_ps3_color_vram_offset = 0;
+    g_ps3_color_cache_io_offset = 0;
+    if (using_vram && ps3_rsx_ensure_context() != NULL &&
+        gcmAddressToOffset(g_ps3_color_vram_backing, &g_ps3_color_vram_offset) == 0) {
+        void *mbuf = memalign(1024u * 1024u, cache_bytes);
+        if (mbuf != NULL) {
+            if (gcmMapMainMemory(mbuf, cache_bytes, &g_ps3_color_cache_io_offset) == 0) {
+                PGMSPRColPageCache = (UINT8 *)mbuf;
+                g_ps3_color_cache_dma_ready = true;
+            } else {
+                free(mbuf);
+            }
+        }
+    }
+    if (PGMSPRColPageCache == NULL)
+#endif
+    {
+        PGMSPRColPageCache =
+            (UINT8*)BurnMalloc(cache_bytes);
+    }
 
     if (PGMSPRColPageCache == NULL) {
         bprintf(
@@ -646,12 +905,18 @@ static INT32 pgm_ps3_color_cache_build()
         PGMSPRColPageCache,
         0,
         cache_bytes);
+#if PS3_PGM_VRAM_CACHE && defined(__PSL1GHT__)
+    if (g_ps3_color_cache_dma_ready) {
+        pgm_ps3_flush_dcache_range(PGMSPRColPageCache, cache_bytes);
+    }
+#endif
 
     for (INT32 i = 0;
          i < PGM_PS3_COLOR_CACHE_PAGES;
          i++) {
         PGMSPRColPageTag[i] = -1;
     }
+    memset(g_ps3_color_set_rr, 0, sizeof(g_ps3_color_set_rr));
 
     g_ps3_color_cache_misses = 0;
     g_ps3_color_cache_errors = 0;
@@ -685,8 +950,21 @@ static void pgm_ps3_color_cache_exit()
     nPGMSPRColFileCacheActive = 0;
 
     if (PGMSPRColPageCache != NULL) {
-        BurnFree(PGMSPRColPageCache);
-        PGMSPRColPageCache = NULL;
+#if PS3_PGM_VRAM_CACHE && defined(__PSL1GHT__)
+        if (g_ps3_color_cache_io_offset != 0 || g_ps3_color_cache_dma_ready) {
+            g_ps3_color_cache_dma_ready = false;
+            if (gcmUnmapIoAddress(g_ps3_color_cache_io_offset) == 0) {
+                free(PGMSPRColPageCache);
+            }
+            g_ps3_color_cache_io_offset = 0;
+            g_ps3_color_vram_offset = 0;
+            PGMSPRColPageCache = NULL;
+        } else
+#endif
+        {
+            BurnFree(PGMSPRColPageCache);
+            PGMSPRColPageCache = NULL;
+        }
     }
 
     for (INT32 i = 0;
@@ -694,6 +972,7 @@ static void pgm_ps3_color_cache_exit()
          i++) {
         PGMSPRColPageTag[i] = -1;
     }
+    memset(g_ps3_color_set_rr, 0, sizeof(g_ps3_color_set_rr));
 
     pgm_ps3_color_cache_free_vram();
     pgm_ps3_color_cache_close_file();
@@ -1741,11 +2020,20 @@ INT32 pgmInit()
 	PgmDoReset();
 	bprintf(PRINT_IMPORTANT, _T("[FBNeo] PGM initialization complete\n"));
 
+#if defined(__PSL1GHT__)
+	g_ps3_pgm_dma_ok = 0;
+	g_ps3_pgm_dma_fail = 0;
+	kov2_prof_reset(strcmp(BurnDrvGetTextA(DRV_NAME), "kov2") == 0 ? 1 : 0);
+#endif
+
 	return 0;
 }
 
 INT32 pgmExit()
 {
+#if defined(__PSL1GHT__)
+	g_kov2_prof_active = 0;
+#endif
 	pgmExitDraw();
 
 #ifdef __PS3__
@@ -1928,18 +2216,66 @@ INT32 pgmFrame()
 #endif
 		nCyclesTotal[2] = ARM7_CYCS_PER_FRAME;
 
-		for (INT32 i = 0; i < nInterleave; i++)
-		{
-			if (i == 56) {
-				SekSetIRQLine(6, CPU_IRQSTATUS_AUTO); // vblank - cart-controlled!
-				pgm_sprite_buffer();
-			}
-			if (i == 54 && !nPGMDisableIRQ4) SekSetIRQLine(4, CPU_IRQSTATUS_AUTO); // verified on Dragon World II cart - Cart-controlled! 
+#if defined(__PSL1GHT__)
+		UINT64 f_t0 = g_kov2_prof_active ? kov2_tb_now() : 0;
+		if (g_kov2_prof_active) {
+			for (INT32 i = 0; i < nInterleave; i++)
+			{
+				if (i == 56) {
+					SekSetIRQLine(6, CPU_IRQSTATUS_AUTO); // vblank - cart-controlled!
+					pgm_sprite_buffer();
+				}
+				if (i == 54 && !nPGMDisableIRQ4) SekSetIRQLine(4, CPU_IRQSTATUS_AUTO);
 
-			CPU_RUN(0, Sek);
-		//	CPU_IDLE_SYNCINT(1, Zet); // sync'd on reads and writes and at the end of the frame
-			if (nEnableArm7) CPU_RUN_SYNCINT(2, Arm7);
+				UINT64 t0 = kov2_tb_now();
+				CPU_RUN(0, Sek);
+				UINT64 t1 = kov2_tb_now();
+				s_kov2_prof_m68k_tb += (t1 - t0);
+				if (nEnableArm7) {
+					CPU_RUN_SYNCINT(2, Arm7);
+					s_kov2_prof_arm7_tb += (kov2_tb_now() - t1);
+				}
+			}
+		} else
+#endif
+		{
+			for (INT32 i = 0; i < nInterleave; i++)
+			{
+				if (i == 56) {
+					SekSetIRQLine(6, CPU_IRQSTATUS_AUTO); // vblank - cart-controlled!
+					pgm_sprite_buffer();
+				}
+				if (i == 54 && !nPGMDisableIRQ4) SekSetIRQLine(4, CPU_IRQSTATUS_AUTO); // verified on Dragon World II cart - Cart-controlled! 
+
+				CPU_RUN(0, Sek);
+			//	CPU_IDLE_SYNCINT(1, Zet); // sync'd on reads and writes and at the end of the frame
+				if (nEnableArm7) CPU_RUN_SYNCINT(2, Arm7);
+			}
 		}
+#if defined(__PSL1GHT__)
+		UINT64 s_t0 = g_kov2_prof_active ? kov2_tb_now() : 0;
+		BurnTimerEndFrame(nCyclesTotal[1]);
+		ics2115_update(nBurnSoundLen);
+		if (g_kov2_prof_active) s_kov2_prof_snd_tb += (kov2_tb_now() - s_t0);
+
+		nCyclesDone[0]			= SekTotalCycles() - nCyclesTotal[0];
+		nCyclesDone[1]			= ZetTotalCycles() - nCyclesTotal[1];
+
+		if (nEnableArm7) {
+			nCyclesDone[2]	= Arm7TotalCycles() - nCyclesTotal[2];
+			Arm7Close();
+		}
+		ZetClose();
+		SekClose();
+
+		if (pBurnDraw) {
+			BurnDrvRedraw();
+		}
+		if (g_kov2_prof_active) {
+			kov2_prof_frame_end(kov2_tb_now() - f_t0);
+		}
+		return 0;
+#endif
 	}
 
 	BurnTimerEndFrame(nCyclesTotal[1]);

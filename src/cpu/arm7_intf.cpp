@@ -22,8 +22,15 @@
 #define L1_COUNT	(PAGE_COUNT >> L2_SHIFT)
 
 static UINT8 **membase_l1[3][L1_COUNT]; // 0 read, 1 write, 2 opcode
+#if defined(__PS3__)
+UINT32 g_arm7_tlb_tag[3] = { 0xffffffffu, 0xffffffffu, 0xffffffffu };
+UINT8 *g_arm7_tlb_ptr[3] = { NULL, NULL, NULL };
+#define s_last_page_tag g_arm7_tlb_tag
+#define s_last_page_ptr g_arm7_tlb_ptr
+#else
 static UINT32 s_last_page_tag[3] = { 0xffffffffu, 0xffffffffu, 0xffffffffu };
 static UINT8 *s_last_page_ptr[3] = { NULL, NULL, NULL };
+#endif
 
 static inline void arm7_tlb_invalidate(void)
 {
@@ -56,7 +63,12 @@ static UINT16 (*pReadWordHandler)(UINT32) = NULL;
 static UINT32 (*pReadLongHandler)(UINT32) = NULL;
 static UINT8  (*pReadByteHandler)(UINT32) = NULL;
 
+#if defined(__PS3__)
+UINT32 g_arm7_idle_loop = ~0u;
+#define Arm7IdleLoop g_arm7_idle_loop
+#else
 static UINT32 Arm7IdleLoop = ~0;
+#endif
 
 extern void arm7_set_irq_line(INT32 irqline, INT32 state);
 
@@ -233,7 +245,11 @@ void Arm7WriteWord(UINT32 addr, UINT16 data)
 
 	UINT8 *page = arm7_get_page(WRITE, addr);
 	if (page != NULL) {
+#if defined(__PS3__)
+		arm7_ppc_st16(page, addr & PAGE_WORD_AND, data);
+#else
 		*((UINT16*)(page + (addr & PAGE_WORD_AND))) = BURN_ENDIAN_SWAP_INT16(data);
+#endif
 		return;
 	}
 
@@ -256,7 +272,11 @@ void Arm7WriteLong(UINT32 addr, UINT32 data)
 
 	UINT8 *page = arm7_get_page(WRITE, addr);
 	if (page != NULL) {
+#if defined(__PS3__)
+		arm7_ppc_st32(page, addr & PAGE_LONG_AND, data);
+#else
 		*((UINT32*)(page + (addr & PAGE_LONG_AND))) = BURN_ENDIAN_SWAP_INT32(data);
+#endif
 		return;
 	}
 
@@ -304,7 +324,11 @@ UINT16 Arm7ReadWord(UINT32 addr)
 
 	UINT8 *page = arm7_get_page(READ, addr);
 	if (page != NULL) {
+#if defined(__PS3__)
+		return arm7_ppc_ld16(page, addr & PAGE_WORD_AND);
+#else
 		return BURN_ENDIAN_SWAP_INT16(*((UINT16*)(page + (addr & PAGE_WORD_AND))));
+#endif
 	}
 
 	if (pReadWordHandler) {
@@ -328,7 +352,11 @@ UINT32 Arm7ReadLong(UINT32 addr)
 
 	UINT8 *page = arm7_get_page(READ, addr);
 	if (page != NULL) {
+#if defined(__PS3__)
+		return arm7_ppc_ld32(page, addr & PAGE_LONG_AND);
+#else
 		return BURN_ENDIAN_SWAP_INT32(*((UINT32*)(page + (addr & PAGE_LONG_AND))));
+#endif
 	}
 
 	if (pReadLongHandler) {
@@ -357,7 +385,11 @@ UINT16 Arm7FetchWord(UINT32 addr)
 
 	UINT8 *page = arm7_get_page(FETCH, addr);
 	if (page != NULL) {
+#if defined(__PS3__)
+		return arm7_ppc_ld16(page, addr & PAGE_WORD_AND);
+#else
 		return BURN_ENDIAN_SWAP_INT16(*((UINT16*)(page + (addr & PAGE_WORD_AND))));
+#endif
 	}
 
 	// good enough for now...
@@ -387,7 +419,11 @@ UINT32 Arm7FetchLong(UINT32 addr)
 
 	UINT8 *page = arm7_get_page(FETCH, addr);
 	if (page != NULL) {
+#if defined(__PS3__)
+		return arm7_ppc_ld32(page, addr & PAGE_LONG_AND);
+#else
 		return BURN_ENDIAN_SWAP_INT32(*((UINT32*)(page + (addr & PAGE_LONG_AND))));
+#endif
 	}
 
 	// good enough for now...

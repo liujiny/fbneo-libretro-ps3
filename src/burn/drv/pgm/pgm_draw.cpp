@@ -54,9 +54,15 @@ static inline UINT8 pgm_sprite_color(UINT32 pixel)
 
 static inline void pgm_sprite_colors8_unpack_span(const UINT8 *span, UINT32 phase, UINT8 *out)
 {
+#if defined(__PS3__) && defined(WORDS_BIGENDIAN)
+	UINT32 w0 = arm7_ppc_ld16(span, 0);
+	UINT32 w1 = arm7_ppc_ld16(span, 2);
+	UINT32 w2 = arm7_ppc_ld16(span, 4);
+#else
 	UINT32 w0 = span[0] | (span[1] << 8);
 	UINT32 w1 = span[2] | (span[3] << 8);
 	UINT32 w2 = span[4] | (span[5] << 8);
+#endif
 
 	if (phase == 0)
 	{
@@ -82,7 +88,11 @@ static inline void pgm_sprite_colors8_unpack_span(const UINT8 *span, UINT32 phas
 	}
 	else
 	{
+#if defined(__PS3__) && defined(WORDS_BIGENDIAN)
+		UINT32 w3 = arm7_ppc_ld16(span, 6);
+#else
 		UINT32 w3 = span[6] | (span[7] << 8);
+#endif
 		out[0] = (w0 >> 10) & 0x1f;
 		out[1] = w1 & 0x1f;
 		out[2] = (w1 >> 5) & 0x1f;
@@ -101,30 +111,24 @@ static inline void pgm_sprite_colors8(UINT32 pixel, UINT8 *out)
 	UINT32 actual = (nPGMSPRColROMLen / 2) * 3;
 	if (nPGMSPRColPacked && pixel + 7 < actual && pixel + 7 <= (UINT32)nPGMSPRColMaskLen) {
 		UINT32 pair = (UINT32)(((UINT64)pixel * 0xAAAAAAABULL) >> 33);
-		INT32 phase = (INT32)(pixel - pair * 3);
+		UINT32 phase = pixel - pair * 3;
 		UINT32 offset = pair << 1;
 		UINT32 page_off = offset & (PGM_PS3_COLOR_PAGE_SIZE - 1);
 		if (nPGMSPRColFileCacheActive && page_off <= PGM_PS3_COLOR_PAGE_SIZE - 8) {
 			UINT32 page = offset >> PGM_PS3_COLOR_PAGE_SHIFT;
-			UINT32 base_slot = (page & PGM_PS3_COLOR_CACHE_MASK) << 1;
+			UINT32 set = page & PGM_PS3_COLOR_CACHE_MASK;
+			UINT32 base_slot = set << 1;
 			const UINT8 *pg;
 			if (PGMSPRColPageTag[base_slot] == (INT32)page) {
+				g_ps3_color_set_rr[set] = 1;
 				pg = PGMSPRColPageCache + (base_slot << PGM_PS3_COLOR_PAGE_SHIFT);
 			} else if (PGMSPRColPageTag[base_slot + 1] == (INT32)page) {
+				g_ps3_color_set_rr[set] = 0;
 				pg = PGMSPRColPageCache + ((base_slot + 1) << PGM_PS3_COLOR_PAGE_SHIFT);
 			} else {
 				pg = pgm_ps3_color_cache_miss(page);
 			}
-			const UINT8 *src = pg + page_off;
-			UINT16 packed = (UINT16)(src[0] | (src[1] << 8));
-			for (INT32 i = 0; i < 8; i++) {
-				out[i] = (packed >> (phase * 5)) & 0x1f;
-				if (++phase == 3 && i != 7) {
-					phase = 0;
-					src += 2;
-					packed = (UINT16)(src[0] | (src[1] << 8));
-				}
-			}
+			pgm_sprite_colors8_unpack_span(pg + page_off, phase, out);
 			return;
 		}
 		UINT16 packed = pgm_ps3_color_read_pair(pair);
@@ -141,6 +145,27 @@ static inline void pgm_sprite_colors8(UINT32 pixel, UINT8 *out)
 #endif
 	for (INT32 i = 0; i < 8; i++) out[i] = pgm_sprite_color(pixel + i);
 }
+
+#ifdef __PS3__
+static inline void pgm_unpack8_cached(UINT32 aoffset, UINT32 &col_cur_page, const UINT8 *&col_page_ptr, UINT8 *out)
+{
+	UINT32 pixel = aoffset & (UINT32)nPGMSPRColMaskLen;
+	UINT32 pair = (UINT32)(((UINT64)pixel * 0xAAAAAAABULL) >> 33);
+	UINT32 phase = pixel - pair * 3;
+	UINT32 offset = pair << 1;
+	UINT32 in_page = offset & (PGM_PS3_COLOR_PAGE_SIZE - 1);
+	if (__builtin_expect(nPGMSPRColPacked && in_page <= PGM_PS3_COLOR_PAGE_SIZE - 8 &&
+		pixel + 7 < ((UINT32)nPGMSPRColROMLen >> 1) * 3u && pixel + 7 <= (UINT32)nPGMSPRColMaskLen, 1)) {
+		UINT32 page = offset >> PGM_PS3_COLOR_PAGE_SHIFT;
+		if (__builtin_expect(page != col_cur_page, 0)) {
+			col_page_ptr = pgm_ps3_color_page_ptr(offset, &col_cur_page);
+		}
+		pgm_sprite_colors8_unpack_span(col_page_ptr + in_page, phase, out);
+		return;
+	}
+	pgm_sprite_colors8(aoffset, out);
+}
+#endif
 
 static INT32   nTileMask = 0;
 static UINT8   sprmsktab[0x100];
@@ -324,24 +349,29 @@ static void pgm_prepare_sprite(INT32 wide, INT32 high, INT32 palt, INT32 boffset
 
 	boffset += 4;
 
+#ifdef __PS3__
+	UINT32 mask_cur_page = 0xffffffffu;
+	const UINT8 *mask_page_ptr = NULL;
+	UINT32 col_cur_page = 0xffffffffu;
+	const UINT8 *col_page_ptr = NULL;
+	#define PGM_PREP_MASK_BYTE(off) \
+		(((((off) & (UINT32)nPGMSPRMaskMaskLen) >> PGM_PS3_MASK_PAGE_SHIFT) == mask_cur_page) \
+			? mask_page_ptr[((off) & (UINT32)nPGMSPRMaskMaskLen) & (PGM_PS3_MASK_PAGE_SIZE - 1)] \
+			: (mask_page_ptr = pgm_ps3_mask_page_ptr((off), &mask_cur_page))[((off) & (UINT32)nPGMSPRMaskMaskLen) & (PGM_PS3_MASK_PAGE_SIZE - 1)])
+#endif
 	for (INT32 ycnt = 0; ycnt < high; ycnt++)
 	{
 		for (INT32 xcnt = 0; xcnt < wide; xcnt+=8)
 		{
 			#ifdef __PS3__
-			UINT8 mask = pgm_mask_byte(boffset);
+			UINT8 mask = PGM_PREP_MASK_BYTE(boffset);
 			if (mask == 0xff) {
-				dest[xcnt + 0] = 0x8000;
-				dest[xcnt + 1] = 0x8000;
-				dest[xcnt + 2] = 0x8000;
-				dest[xcnt + 3] = 0x8000;
-				dest[xcnt + 4] = 0x8000;
-				dest[xcnt + 5] = 0x8000;
-				dest[xcnt + 6] = 0x8000;
-				dest[xcnt + 7] = 0x8000;
+				UINT64 *d64 = (UINT64 *)(dest + xcnt);
+				d64[0] = 0x8000800080008000ULL;
+				d64[1] = 0x8000800080008000ULL;
 			} else {
 				UINT8 colors[8];
-				pgm_sprite_colors8(aoffset, colors);
+				pgm_unpack8_cached(aoffset, col_cur_page, col_page_ptr, colors);
 				if (mask == 0x00) {
 					dest[xcnt + 0] = colors[0] + palt;
 					dest[xcnt + 1] = colors[1] + palt;
@@ -365,6 +395,9 @@ static void pgm_prepare_sprite(INT32 wide, INT32 high, INT32 palt, INT32 boffset
 
 		dest += wide;
 	}
+#ifdef __PS3__
+	#undef PGM_PREP_MASK_BYTE
+#endif
 }
 
 template<INT32 FLIP, INT32 XGROW, bool CLIP>
@@ -509,40 +542,30 @@ static void pgm_draw_sprite_nozoom(INT32 wide, INT32 high, INT32 palt, INT32 bof
 				#ifdef __PS3__
 				UINT8 mask = PGM_FAST_MASK_BYTE(boffset);
 				if (mask != 0xff) {
-					if (mask == 0x00 && !flipx) {
-						UINT32 pixel = aoffset & (UINT32)nPGMSPRColMaskLen;
-						UINT32 pair = (UINT32)(((UINT64)pixel * 0xAAAAAAABULL) >> 33);
-						UINT32 phase = pixel - pair * 3;
-						UINT32 offset = pair << 1;
-						UINT32 in_page = offset & (PGM_PS3_COLOR_PAGE_SIZE - 1);
-						if (in_page <= PGM_PS3_COLOR_PAGE_SIZE - 8) {
-							UINT32 page = offset >> PGM_PS3_COLOR_PAGE_SHIFT;
-							if (page != col_cur_page) {
-								col_page_ptr = pgm_ps3_color_page_ptr(offset, &col_cur_page);
-							}
-							const UINT8 *csrc = col_page_ptr + in_page;
-							UINT16 packed = (UINT16)(csrc[0] | (csrc[1] << 8));
-							for (INT32 i = 0; i < 8; i++) {
-								dest[xoff + i] = ((packed >> (phase * 5)) & 0x1f) + palt;
-								pdest[xoff + i] = prio;
-								if (++phase == 3 && i != 7) {
-									phase = 0;
-									csrc += 2;
-									packed = (UINT16)(csrc[0] | (csrc[1] << 8));
-								}
-							}
+					UINT8 colors[8];
+					pgm_unpack8_cached(aoffset, col_cur_page, col_page_ptr, colors);
+					if (mask == 0x00) {
+						if (!flipx) {
+							dest[xoff + 0] = colors[0] + palt; pdest[xoff + 0] = prio;
+							dest[xoff + 1] = colors[1] + palt; pdest[xoff + 1] = prio;
+							dest[xoff + 2] = colors[2] + palt; pdest[xoff + 2] = prio;
+							dest[xoff + 3] = colors[3] + palt; pdest[xoff + 3] = prio;
+							dest[xoff + 4] = colors[4] + palt; pdest[xoff + 4] = prio;
+							dest[xoff + 5] = colors[5] + palt; pdest[xoff + 5] = prio;
+							dest[xoff + 6] = colors[6] + palt; pdest[xoff + 6] = prio;
+							dest[xoff + 7] = colors[7] + palt; pdest[xoff + 7] = prio;
 						} else {
-							UINT8 colors[8];
-							pgm_sprite_colors8(aoffset, colors);
-							for (INT32 i = 0; i < 8; i++) {
-								dest[xoff + i] = colors[i] + palt;
-								pdest[xoff + i] = prio;
-							}
+							dest[xoff + 7] = colors[0] + palt; pdest[xoff + 7] = prio;
+							dest[xoff + 6] = colors[1] + palt; pdest[xoff + 6] = prio;
+							dest[xoff + 5] = colors[2] + palt; pdest[xoff + 5] = prio;
+							dest[xoff + 4] = colors[3] + palt; pdest[xoff + 4] = prio;
+							dest[xoff + 3] = colors[4] + palt; pdest[xoff + 3] = prio;
+							dest[xoff + 2] = colors[5] + palt; pdest[xoff + 2] = prio;
+							dest[xoff + 1] = colors[6] + palt; pdest[xoff + 1] = prio;
+							dest[xoff + 0] = colors[7] + palt; pdest[xoff + 0] = prio;
 						}
 						aoffset += 8;
 					} else {
-						UINT8 colors[8];
-						pgm_sprite_colors8(aoffset, colors);
 						aoffset += drawsprite[mask](dest + xoff, pdest + xoff, colors, palt, prio);
 					}
 				}
@@ -573,10 +596,26 @@ static void pgm_draw_sprite_nozoom(INT32 wide, INT32 high, INT32 palt, INT32 bof
 					}
 
 					UINT8 colors[8];
+#ifdef __PS3__
+					pgm_unpack8_cached(aoffset, col_cur_page, col_page_ptr, colors);
+#else
 					pgm_sprite_colors8(aoffset, colors);
+#endif
 					if (xoff >= 7 && xoff < nScreenWidth) {
 						INT32 xleft = xoff - 7;
-						aoffset += drawsprite[msk ^ 0xff](dest + xleft, pdest + xleft, colors, palt, prio);
+						if (msk == 0xff) {
+							dest[xleft + 7] = colors[0] + palt; pdest[xleft + 7] = prio;
+							dest[xleft + 6] = colors[1] + palt; pdest[xleft + 6] = prio;
+							dest[xleft + 5] = colors[2] + palt; pdest[xleft + 5] = prio;
+							dest[xleft + 4] = colors[3] + palt; pdest[xleft + 4] = prio;
+							dest[xleft + 3] = colors[4] + palt; pdest[xleft + 3] = prio;
+							dest[xleft + 2] = colors[5] + palt; pdest[xleft + 2] = prio;
+							dest[xleft + 1] = colors[6] + palt; pdest[xleft + 1] = prio;
+							dest[xleft + 0] = colors[7] + palt; pdest[xleft + 0] = prio;
+							aoffset += 8;
+						} else {
+							aoffset += drawsprite[msk ^ 0xff](dest + xleft, pdest + xleft, colors, palt, prio);
+						}
 						continue;
 					}
 					UINT32 ci = 0;
@@ -605,46 +644,33 @@ static void pgm_draw_sprite_nozoom(INT32 wide, INT32 high, INT32 palt, INT32 bof
 					}
 
 					if (xoff >= 0 && xoff + 8 <= nScreenWidth) {
+						UINT8 colors[8];
+#ifdef __PS3__
+						pgm_unpack8_cached(aoffset, col_cur_page, col_page_ptr, colors);
+#else
+						pgm_sprite_colors8(aoffset, colors);
+#endif
 						if (msk == 0xff) {
-							UINT32 pixel = aoffset & (UINT32)nPGMSPRColMaskLen;
-							UINT32 pair = (UINT32)(((UINT64)pixel * 0xAAAAAAABULL) >> 33);
-							UINT32 phase = pixel - pair * 3;
-							UINT32 offset = pair << 1;
-							UINT32 in_page = offset & (PGM_PS3_COLOR_PAGE_SIZE - 1);
-							if (in_page <= PGM_PS3_COLOR_PAGE_SIZE - 8) {
-								UINT32 page = offset >> PGM_PS3_COLOR_PAGE_SHIFT;
-								if (page != col_cur_page) {
-									col_page_ptr = pgm_ps3_color_page_ptr(offset, &col_cur_page);
-								}
-								const UINT8 *csrc = col_page_ptr + in_page;
-								UINT16 packed = (UINT16)(csrc[0] | (csrc[1] << 8));
-								for (INT32 i = 0; i < 8; i++) {
-									dest[xoff + i] = ((packed >> (phase * 5)) & 0x1f) + palt;
-									pdest[xoff + i] = prio;
-									if (++phase == 3 && i != 7) {
-										phase = 0;
-										csrc += 2;
-										packed = (UINT16)(csrc[0] | (csrc[1] << 8));
-									}
-								}
-							} else {
-								UINT8 colors[8];
-								pgm_sprite_colors8(aoffset, colors);
-								for (INT32 i = 0; i < 8; i++) {
-									dest[xoff + i] = colors[i] + palt;
-									pdest[xoff + i] = prio;
-								}
-							}
+							dest[xoff + 0] = colors[0] + palt; pdest[xoff + 0] = prio;
+							dest[xoff + 1] = colors[1] + palt; pdest[xoff + 1] = prio;
+							dest[xoff + 2] = colors[2] + palt; pdest[xoff + 2] = prio;
+							dest[xoff + 3] = colors[3] + palt; pdest[xoff + 3] = prio;
+							dest[xoff + 4] = colors[4] + palt; pdest[xoff + 4] = prio;
+							dest[xoff + 5] = colors[5] + palt; pdest[xoff + 5] = prio;
+							dest[xoff + 6] = colors[6] + palt; pdest[xoff + 6] = prio;
+							dest[xoff + 7] = colors[7] + palt; pdest[xoff + 7] = prio;
 							aoffset += 8;
 						} else {
-							UINT8 colors[8];
-							pgm_sprite_colors8(aoffset, colors);
 							aoffset += drawsprite[msk ^ 0xff](dest + xoff, pdest + xoff, colors, palt, prio);
 						}
 						continue;
 					}
 					UINT8 colors[8];
+#ifdef __PS3__
+					pgm_unpack8_cached(aoffset, col_cur_page, col_page_ptr, colors);
+#else
 					pgm_sprite_colors8(aoffset, colors);
+#endif
 					UINT32 ci = 0;
 					for (INT32 x = 0; x < 8; x++, xoff++)
 					{
@@ -1367,11 +1393,32 @@ static void draw_background()
 				UINT16 *dst = pTransDraw + (y * nScreenWidth);
 
 				if (sx >= 0 && sx <= 415) {
-					for (INT32 xx = 0; xx < 32; xx++, sx++) {
-						INT32 pxl = src[xx^flipx];
-		
-						if (pxl != 0x1f) {
-							dst[sx] = pxl | color;
+					UINT16 *d = dst + sx;
+					if (tiletrans[code] & 2) { // fully opaque tile: branchless copy
+						if (!flipx) {
+							for (INT32 xx = 0; xx < 32; xx += 4) {
+								d[xx + 0] = src[xx + 0] | color;
+								d[xx + 1] = src[xx + 1] | color;
+								d[xx + 2] = src[xx + 2] | color;
+								d[xx + 3] = src[xx + 3] | color;
+							}
+						} else {
+							for (INT32 xx = 0; xx < 32; xx += 4) {
+								d[xx + 0] = src[31 - (xx + 0)] | color;
+								d[xx + 1] = src[31 - (xx + 1)] | color;
+								d[xx + 2] = src[31 - (xx + 2)] | color;
+								d[xx + 3] = src[31 - (xx + 3)] | color;
+							}
+						}
+					} else if (!flipx) {
+						for (INT32 xx = 0; xx < 32; xx++) {
+							UINT8 pxl = src[xx];
+							if (pxl != 0x1f) d[xx] = pxl | color;
+						}
+					} else {
+						for (INT32 xx = 0; xx < 32; xx++) {
+							UINT8 pxl = src[31 - xx];
+							if (pxl != 0x1f) d[xx] = pxl | color;
 						}
 					}
 				} else {
@@ -1415,6 +1462,7 @@ INT32 pgmDraw()
 			bprintf(PRINT_ERROR, _T("[FBNeo] PGM lazy draw-buffer allocation failed: draw=%p prio=%p screen=%p\n"), (void*)pTempDraw, (void*)SpritePrio, (void*)pTempScreen);
 			return 1;
 		}
+		memset(pTempScreen, 0, nScreenWidth * nScreenHeight * sizeof(UINT16));
 #ifdef __PS3__
 		bprintf(PRINT_IMPORTANT, _T("[FBNeo] PGM lazy draw buffers ready: draw=%p prio=%p screen=%p\n"), pTempDraw, SpritePrio, pTempScreen);
 #endif
@@ -1445,12 +1493,33 @@ INT32 pgmDraw()
 			UINT32 fill32 = RamCurPal[nTemp];
 			for (INT32 i = 0; i < total_px; i++) pTempDraw32[i] = fill32;
 		}
-		for (INT32 i = 0; i < total_px; i++) pTransDraw[i] = nTemp;
-		memset(pTempScreen, 0, total_px * sizeof(UINT16));
+#if defined(__PSL1GHT__) && defined(WORDS_BIGENDIAN)
+		if ((((uintptr_t)pTransDraw) & 7) == 0 && (total_px & 3) == 0) {
+			UINT64 fill64 = (UINT64)(UINT16)nTemp;
+			fill64 |= (fill64 << 16);
+			fill64 |= (fill64 << 32);
+			UINT64 *td64 = (UINT64 *)pTransDraw;
+			INT32 q = total_px >> 2;
+			for (INT32 i = 0; i < q; i++) td64[i] = fill64;
+		} else
+#endif
+		{
+			for (INT32 i = 0; i < total_px; i++) pTransDraw[i] = nTemp;
+		}
+		/* pTempScreen pixels are only read when SpritePrio[i] == prio (0 or 1);
+		 * clearing SpritePrio to 0xff invalidates all sprite pixels without a
+		 * redundant 200 KiB memset(pTempScreen, 0) every frame. */
 		memset(SpritePrio, 0xff, total_px);
 	}
 
+#if defined(__PSL1GHT__)
+	UINT64 tb_draw0 = 0, tb_draw1 = 0, tb_draw2 = 0;
+	if (g_kov2_prof_active) { __asm__ __volatile__("mftb %0" : "=r"(tb_draw0)); }
+#endif
 	pgm_drawsprites();
+#if defined(__PSL1GHT__)
+	if (g_kov2_prof_active) { __asm__ __volatile__("mftb %0" : "=r"(tb_draw1)); g_kov2_prof_spr_tb += (tb_draw1 - tb_draw0); }
+#endif
 
 	if (nSpriteEnable & 1) copy_sprite_priority(1);
 
@@ -1488,6 +1557,9 @@ INT32 pgmDraw()
 				draw_text();
 		} else {draw_text();}
 	}
+#if defined(__PSL1GHT__)
+	if (g_kov2_prof_active) { __asm__ __volatile__("mftb %0" : "=r"(tb_draw2)); g_kov2_prof_bg_tb += (tb_draw2 - tb_draw1); }
+#endif
 
 	if (enable_blending) {
 		pgmBlendCopy();
@@ -1512,6 +1584,9 @@ INT32 pgmDraw()
 			BurnTransferCopy(RamCurPal);
 		}
 	}
+#if defined(__PSL1GHT__)
+	if (g_kov2_prof_active) { UINT64 tb_draw3; __asm__ __volatile__("mftb %0" : "=r"(tb_draw3)); g_kov2_prof_conv_tb += (tb_draw3 - tb_draw2); }
+#endif
 
 	return 0;
 }
