@@ -91,6 +91,17 @@ BURN_BLACKLIST += $(FBNEO_CPU_DIR)/mips3_intf.cpp \
 	$(MIDWAY_DIR)/d_kinst.cpp \
 	$(MIDWAY_DIR)/ide.cpp
 
+# Optional non-CV1000 build (e.g. PS3 PSL1GHT general arcade core paired with standalone Cell SDK CV1000 build).
+# Keeps ymz770.cpp and mpeg_audio.cpp because PGM2 depends on them.
+ifeq ($(EXCLUDE_CV1000), 1)
+	FBNEO_DEFINES += -DEXCLUDE_CV1000
+	BURN_BLACKLIST += $(CAVE_DIR)/d_cv1k.cpp \
+		$(FBNEO_BURN_DEVICES_DIR)/epic12.cpp \
+		$(FBNEO_BURN_DEVICES_DIR)/serflash.cpp \
+		$(FBNEO_BURN_DEVICES_DIR)/rtc9701.cpp \
+		$(SH4_CPU_DIR)/sh4.cpp
+endif
+
 ifeq ($(USE_CYCLONE), 1)
 	FBNEO_DEFINES		+= -DUSE_CYCLONE
 	INCLUDE_DIRS	+= $(FBNEO_CPU_DIR)/cyclone

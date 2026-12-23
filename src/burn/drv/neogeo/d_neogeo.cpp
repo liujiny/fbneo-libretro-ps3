@@ -2218,6 +2218,58 @@ static void PCM2DecryptV2(const PCM2DecryptV2Info* const pInfo)
 
 		BurnFree(pTemp);
 	}
+#if defined(__PS3__)
+	else {
+		/*
+		 * PS3 low-memory in-place PCM2 V2 decrypt fallback (from 4dec038).
+		 * If the 16 MiB temp copy fails late in Neo Geo init, apply the
+		 * permutation in-place via a 2 MiB visited bitmap instead of
+		 * silently leaving V-ROM encrypted (noise in mslug5, etc.).
+		 */
+		const UINT32 nSize = 0x01000000;
+		const UINT32 nMask = nSize - 1;
+		UINT8* pVisited = (UINT8*)BurnMalloc(nSize >> 3);
+
+		if (pVisited) {
+			UINT8* pRom = YM2610ADPCMAROM[nNeoActiveSlot];
+			memset(pVisited, 0, nSize >> 3);
+
+			for (UINT32 nStart = 0; nStart < nSize; nStart++) {
+				const UINT8 nVisitedMask = (UINT8)(1U << (nStart & 7));
+
+				if (pVisited[nStart >> 3] & nVisitedMask) {
+					continue;
+				}
+
+				UINT32 nCurrent = nStart;
+				UINT8 nCarry = pRom[nCurrent];
+
+				do {
+					const UINT32 i =
+						(nCurrent - (UINT32)pInfo->nAddressXor) & nMask;
+					const UINT32 nAddress =
+						(((i & 0x00FEFFFE) |
+						  ((i & 0x00010000) >> 16) |
+						  ((i & 0x00000001) << 16)) ^
+						 (UINT32)pInfo->nAddressOffset) & nMask;
+
+					const UINT8 nNextCarry = pRom[nAddress];
+
+					pRom[nAddress] =
+						nCarry ^ pInfo->nDataXor[nAddress & 0x07];
+
+					pVisited[nCurrent >> 3] |=
+						(UINT8)(1U << (nCurrent & 7));
+
+					nCurrent = nAddress;
+					nCarry = nNextCarry;
+				} while (nCurrent != nStart);
+			}
+
+			BurnFree(pVisited);
+		}
+	}
+#endif
 }
 
 static void PCM2DecryptP2(const PCM2DecryptP2Info* const pInfo)

@@ -96,11 +96,19 @@ extern "C" { int sh3_static_profile_active = 0; }
 #if EPIC12_RSX_PHASE_PROFILE
 extern "C" { extern int epic12_rsx_phase_active; extern unsigned epic12_rsx_phase_frames; }
 #endif
+#ifdef EXCLUDE_CV1000
+static inline int cv1k_get_frame_nonzero_pixels(void) { return 0; }
+static inline unsigned epic12_get_blitter_commands(void) { return 0; }
+static inline double cv1k_get_frame_nonzero_ratio(void) { return 0.0; }
+static inline void cv1k_dump_frame_ppm(const char *) {}
+static inline unsigned long long epic12_GetBlitTicks(void) { return 0; }
+#else
 extern "C" int cv1k_get_frame_nonzero_pixels(void);
 extern "C" unsigned epic12_get_blitter_commands(void);
 extern "C" double cv1k_get_frame_nonzero_ratio(void);
 extern "C" void cv1k_dump_frame_ppm(const char *path);
 extern unsigned long long epic12_GetBlitTicks(void);
+#endif
 #if defined(EPIC12_PRESENT_PROFILE) && EPIC12_PRESENT_PROFILE
 extern int epic12_present_profile_active;
 extern unsigned long long epic12_present_profile[20];
