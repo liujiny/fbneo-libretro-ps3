@@ -46,6 +46,8 @@ SALAMANDER_ELF = RETROARCH_ORIG / "retroarch-salamander_ps3.elf"
 CRT_GEOM_DIR = ROOT / "crt_geom_ps3_lite_20260921/deploy/shaders_cg"
 CRT_EASY_DIR = ROOT / "crt_easymode_ps3_ggfpIt"
 LITE_ASSETS_DIR = ROOT / "build-ps3-xmb-lite-assets"
+CV1K_THUMBS_DIR = ROOT / "build-ps3-cv1k-thumbs"
+CV1K_ICON_PATH = ROOT / "tools/assets/cv1k_icon0.png"
 
 TITLE_ID = "CAVE00099"
 CONTENT_ID = f"UP0001-{TITLE_ID}_00-0000000000000001"
@@ -483,18 +485,31 @@ def apply_release_retroarch_cfg(
     title_id: str,
     menu_driver: str = "rgui",
     user_language: str | None = None,
+    rom_dir: str = "/dev_hdd0/ROMS",
 ) -> str:
     """Normalize retroarch.cfg paths and enforce PS3 low-memory XMB + CHS + thumbnail settings."""
     ra_cfg = ra_cfg.replace("/dev_hdd0/game/CAVE00002/", f"/dev_hdd0/game/{title_id}/")
     ra_cfg = ra_cfg.replace("/dev_hdd0/game/ARCD00001/USRDIR/thumbnail", f"/dev_hdd0/game/{title_id}/USRDIR/thumbnails")
 
+    usr = f"/dev_hdd0/game/{title_id}/USRDIR"
     overrides = {
-        "assets_directory": f'"/dev_hdd0/game/{title_id}/USRDIR/assets"',
-        "thumbnails_directory": f'"/dev_hdd0/game/{title_id}/USRDIR/thumbnails"',
+        "assets_directory": f'"{usr}/assets"',
+        "libretro_directory": f'"{usr}/cores"',
+        "libretro_info_path": f'"{usr}/info"',
+        "playlist_directory": f'"{usr}/playlists"',
+        "thumbnails_directory": f'"{usr}/thumbnails"',
+        "savestate_directory": f'"{usr}/savestates"',
+        "savefile_directory": f'"{usr}/savefiles"',
+        "system_directory": f'"{usr}/system"',
+        "rgui_config_directory": f'"{usr}/config"',
+        "video_shader_dir": f'"{usr}/shaders_cg"',
+        "rgui_browser_directory": f'"{rom_dir}"',
         "menu_driver": f'"{menu_driver}"',
         "menu_thumbnails": '"1"',
         "menu_left_thumbnails": '"2"',
         "rgui_inline_thumbnails": '"true"',
+        "network_on_demand_thumbnails": '"false"',
+        "playlist_show_inline_core_name": '"0"',
         # Low-memory XMB + Simplified Chinese safeguards (prevent RSX VRAM / XDR OOM)
         "menu_shader_pipeline": '"0"',
         "menu_scale_factor": '"0.950000"',
@@ -503,10 +518,39 @@ def apply_release_retroarch_cfg(
         "xmb_shadows_enable": '"false"',
         "menu_dynamic_wallpaper_enable": '"false"',
         "xmb_font": '""',
-        "video_font_path": f'"/dev_hdd0/game/{title_id}/USRDIR/assets/pkg/chinese-fallback-font.ttf"',
-        # Video / CRT shader defaults
+        "video_font_path": f'"{usr}/assets/pkg/chinese-fallback-font.ttf"',
+        # Audio optimization (matches CellAudio 48kHz + dedicated griffin_cv1k 256ms-capable FIFO):
+        # - "cc" fixes legacy invalid "linear" value (which silently fell back to heavy 8-tap sinc)
+        # - 96 ms (18 hardware blocks) cuts lag from 256 ms while keeping ~5.4 frames of JIT burst cushion
+        # - audio_sync=true + video_vsync=false + audio_rate_control=false avoids PSGL VSync blocking
+        #   RSX 960 KiB Flash DMA while locking speed to exact 100% real time without pitch skew
+        "audio_driver": '"ps3"',
+        "audio_out_rate": '"48000"',
+        "audio_resampler": '"cc"',
+        "audio_resampler_quality": '"1"',
+        "audio_latency": '"96"',
+        "audio_sync": '"true"',
+        "audio_rate_control": '"false"',
+        "audio_enable_menu": '"false"',
+        "audio_enable_menu_bgm": '"false"',
+        # Video / CRT shader & aspect defaults
+        "video_driver": '"gl"',
+        "video_vsync": '"false"',
+        "aspect_ratio_index": '"22"',  # ASPECT_RATIO_CORE (Core Provided)
         "video_shader_enable": '"true"',
         "video_smooth": '"false"',
+        # Savestate, memory safety & clean single-core PS3 menu defaults
+        "rewind_enable": '"false"',
+        "run_ahead_enabled": '"false"',
+        "menu_savestate_resume": '"true"',
+        "savestate_file_compression": '"false"',
+        "savestate_thumbnail_enable": '"false"',
+        "cheevos_enable": '"false"',
+        "cheevos_hardcore_mode_enable": '"false"',
+        "menu_show_core_updater": '"false"',
+        "menu_show_online_updater": '"false"',
+        "content_show_netplay": '"false"',
+        "content_runtime_log": '"false"',
     }
     if user_language is not None:
         overrides["user_language"] = f'"{user_language}"'
@@ -629,6 +673,8 @@ def main() -> None:
                         help="Default menu driver in bundled retroarch.cfg (default: xmb)")
     parser.add_argument("--lang", choices=("en", "chs"), default="chs",
                         help="Default user_language in bundled retroarch.cfg (en=0, chs=12, default: chs)")
+    parser.add_argument("--rom-dir", default="/dev_hdd0/ROMS",
+                        help="PS3 ROM directory used in bundled playlist & browser (default: /dev_hdd0/ROMS)")
     args = parser.parse_args()
 
     clean_hot = args.clean or args.clean_all
@@ -895,7 +941,7 @@ def main() -> None:
     ehdr = eboot_path.read_bytes()[:16].hex()
     assert ehdr.startswith("534345000000000200010001"), f"Unexpected NPDRM EBOOT header: {ehdr}"
 
-    print(f"=== [6/7] Staging {TITLE_ID} Release PKG (configs + lite XMB/CHS assets + CRT shaders) ===")
+    print(f"=== [6/7] Staging {TITLE_ID} Release PKG (icon + configs + playlist + 96 thumbnails + lite XMB/CHS assets + CRT shaders) ===")
     stage = OUT_DIR / "pkg_stage"
     if stage.exists():
         shutil.rmtree(stage)
@@ -905,8 +951,14 @@ def main() -> None:
     cfg_core_dir = usrdir / "config" / "FinalBurn Neo"
     shaders_dir = usrdir / "shaders_cg"
     assets_dir = usrdir / "assets"
-    for d in (cores_dir, info_dir, cfg_core_dir, shaders_dir, assets_dir):
+    playlists_dir = usrdir / "playlists"
+    thumbs_dir = usrdir / "thumbnails"
+    for d in (cores_dir, info_dir, cfg_core_dir, shaders_dir, assets_dir, playlists_dir, thumbs_dir):
         d.mkdir(parents=True, exist_ok=True)
+    for runtime_sub in ("savestates", "savefiles", "system", "remaps", "logs"):
+        rdir = usrdir / runtime_sub
+        rdir.mkdir(parents=True, exist_ok=True)
+        (rdir / ".keep").write_text("", encoding="utf-8")
 
     sfo_xml = OUT_DIR / "sfo.xml"
     sfo_xml.write_text(
@@ -932,7 +984,9 @@ def main() -> None:
         [str(ROOT / "psl1ght-current-src/tools/sfo_pkg/sfo"), "-f", str(sfo_xml), str(stage / "PARAM.SFO")],
         check=True,
     )
-    shutil.copy2(ROOT / "packages/mmpork/ICON0.PNG", stage / "ICON0.PNG")
+    if not CV1K_ICON_PATH.exists():
+        subprocess.run(["python3", str(ROOT / "tools/gen_cv1k_icon.py")], check=True)
+    shutil.copy2(CV1K_ICON_PATH, stage / "ICON0.PNG")
     shutil.copy2(eboot_path, usrdir / "EBOOT.BIN")
     shutil.copy2(self_path, cores_dir / CORE_SELF_NAME)
     shutil.copy2(OUT_DIR / "epic12_spu.elf", cores_dir / "epic12_spu.elf")
@@ -959,6 +1013,7 @@ def main() -> None:
         TITLE_ID,
         menu_driver=args.menu_driver,
         user_language=lang_map.get(args.lang),
+        rom_dir=args.rom_dir,
     )
     (usrdir / "retroarch.cfg").write_text(ra_cfg, encoding="utf-8")
 
@@ -974,6 +1029,20 @@ def main() -> None:
             check=True,
         )
     shutil.copytree(LITE_ASSETS_DIR, assets_dir, dirs_exist_ok=True)
+
+    # Bundle CV1000 playlist (32 drivers) & PS3 low-memory thumbnails (Snaps/Titles/Boxarts, <=320px)
+    subprocess.run(
+        [
+            "python3", str(ROOT / "tools/build_cv1k_playlist_and_thumbs.py"),
+            "--out", str(CV1K_THUMBS_DIR),
+            "--title-id", TITLE_ID,
+            "--core-self", CORE_SELF_NAME,
+            "--rom-dir", args.rom_dir,
+        ],
+        check=True,
+    )
+    shutil.copytree(CV1K_THUMBS_DIR / "playlists", playlists_dir, dirs_exist_ok=True)
+    shutil.copytree(CV1K_THUMBS_DIR / "thumbnails", thumbs_dir, dirs_exist_ok=True)
 
     # Bundle both CRT shader packs (crt-geom-ps3-lite + recursive includes, and crt-easymode-ps3)
     shutil.copytree(CRT_GEOM_DIR, shaders_dir, dirs_exist_ok=True)
