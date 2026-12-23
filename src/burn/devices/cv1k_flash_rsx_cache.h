@@ -1,13 +1,37 @@
-/* Experimental, Cell SDK only. The PSGL allocator owns this read-only mirror.
+/* Read-only RSX VRAM flash mirror with 960 KiB DMA bounce window.
+ * Supports both Cell SDK (PSGL + CellGcm) and PSL1GHT (librsx direct).
  * Existing XDR demand caching and VFS writes remain authoritative. */
+#if defined(__PSL1GHT__)
+#include <rsx/rsx.h>
+#include <rsx/gcm_sys.h>
+#include <rsx/nv40.h>
+#include <lv2/systime.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <stdio.h>
+#include <string.h>
+#include <malloc.h>
+extern "C" gcmContextData *ps3_rsx_ensure_context(void);
+extern "C" s32 rsxContextCallback(gcmContextData *context, u32 count);
+static void *flash_rsx_vram_buf;
+static void flash_rsx_log_msg(const char *msg, int trunc)
+{
+    int fd = open("/dev_hdd0/tmp/cv1k_flash_rsx.log",
+                  O_WRONLY | O_CREAT | (trunc ? O_TRUNC : O_APPEND), 0666);
+    if (fd < 0) return;
+    size_t len = strlen(msg);
+    if (len > 0) { if (write(fd, msg, len) < 0) {} }
+    close(fd);
+}
+#else
 #include <PSGL/psgl.h>
 #include <GLES/gl.h>
 #include <GLES/glext.h>
 #include <cell/gcm.h>
 #include <sys/sys_time.h>
-
 static PSGLcontext *flash_rsx_context;
 static GLuint flash_rsx_buffer;
+#endif
 static const unsigned char *flash_rsx_data;
 static unsigned flash_rsx_size, flash_rsx_reads;
 static bool flash_rsx_attempted;
@@ -55,8 +79,175 @@ static unsigned flash_rsx_window_offset, flash_rsx_window_size;
 /* A PSGL-owned mapped XDR allocation. First 4 KiB hold commands; the next
  * configured window is DMA destination. Mirror mapping pins its allocator address. */
 static unsigned char *flash_rsx_host;
-static GLuint flash_rsx_host_offset, flash_rsx_local_offset;
+static uint32_t flash_rsx_host_offset, flash_rsx_local_offset;
 static bool flash_rsx_host_memalign;
+#if defined(__PSL1GHT__)
+static bool flash_rsx_transfer(unsigned offset, unsigned bytes)
+{
+    if (!flash_rsx_host || !flash_rsx_data || bytes>CV1K_FLASH_RSX_WINDOW_BYTES) return false;
+    if (!bytes) return true;
+    gcmContextData *ctx = ps3_rsx_ensure_context();
+    if (!ctx) return false;
+    static unsigned flash_rsx_seq = 1;
+    static bool logged_xfer_fail = false;
+    const unsigned seq = ++flash_rsx_seq;
+    volatile uint32_t *lbl = (volatile uint32_t *)gcmGetLabelAddress(240);
+    if (!lbl) return false;
+    /* Emit subchannel-1 M2MF DMA mode (3 words) + clean 9-word contiguous transfer
+     * packet directly, bypassing PSL1GHT's buggy rsxSetTransferData() loop and
+     * avoiding rsxSetTransferDataOffset()'s extra trailing OFFSET_OUT=0 write. */
+    rsxSetTransferDataMode(ctx, GCM_TRANSFER_LOCAL_TO_MAIN);
+    if (((uintptr_t)ctx->current + 9u * sizeof(u32)) > (uintptr_t)ctx->end) {
+        if (rsxContextCallback(ctx, 9u) != 0) {
+            if (!logged_xfer_fail) {
+                logged_xfer_fail = true;
+                char buf[160];
+                snprintf(buf, sizeof(buf),
+                    "XFER_FAIL reason=cb_callback off=0x%x bytes=%u seq=%u transfers=%u\n",
+                    offset, bytes, seq, flash_rsx_transfers);
+                flash_rsx_log_msg(buf, 0);
+            }
+            return false;
+        }
+    }
+    u32 *cmd = (u32 *)(uintptr_t)ctx->current;
+    cmd[0] = (8u << 18) | (1u << 13) | NV_MEMORY_TO_MEMORY_FORMAT_OFFSET_IN;
+    cmd[1] = flash_rsx_local_offset + offset;
+    cmd[2] = flash_rsx_host_offset + 4096u;
+    cmd[3] = 0u; /* PITCH_IN: contiguous */
+    cmd[4] = 0u; /* PITCH_OUT: contiguous */
+    cmd[5] = bytes;
+    cmd[6] = 1u;
+    cmd[7] = (1u << 8) | 1u; /* FORMAT: outbytes=1, inbytes=1 */
+    cmd[8] = 0u; /* BUF_NOTIFY */
+    ctx->current = cmd + 9;
+    rsxSetWriteBackendLabel(ctx, 240, seq);
+    rsxFlushBuffer(ctx);
+    for (unsigned spin = 0; spin < 2000000u; ++spin) {
+        if (*lbl == seq) {
+            __asm__ volatile("or 2,2,2" ::: "memory");
+            __asm__ volatile("lwsync" ::: "memory");
+            return true;
+        }
+        __asm__ volatile("or 1,1,1" ::: "memory");
+    }
+    __asm__ volatile("or 2,2,2" ::: "memory");
+    if (!logged_xfer_fail) {
+        logged_xfer_fail = true;
+        char buf[160];
+        snprintf(buf, sizeof(buf),
+            "XFER_FAIL reason=timeout off=0x%x bytes=%u seq=%u lbl=%u transfers=%u\n",
+            offset, bytes, seq, (unsigned)*lbl, flash_rsx_transfers);
+        flash_rsx_log_msg(buf, 0);
+    }
+    return false;
+}
+
+static void flash_rsx_release()
+{
+    flash_rsx_has_dirty = false;
+    flash_rsx_dirty_min_off = 0;
+    flash_rsx_dirty_max_off = 0;
+    memset(flash_rsx_dirty, 0, sizeof(flash_rsx_dirty));
+#if defined(CV1K_FLASH_RSX_WINDOW) && CV1K_FLASH_RSX_WINDOW
+    flash_rsx_window_size=0;
+    flash_rsx_window_offset=0;
+#endif
+    if (flash_rsx_host) {
+        if (gcmUnmapIoAddress(flash_rsx_host_offset)!=0) {
+            flash_rsx_size=0;
+            flash_rsx_log_msg("RELEASE unmap_failed=1\n", 0);
+            ps3_mem_diag_print("[FLASH RSX CACHE] unmap failed; retaining mapped allocation\n");
+            return;
+        }
+        free(flash_rsx_host);
+        flash_rsx_host=NULL;flash_rsx_host_memalign=false;
+    }
+    if (flash_rsx_vram_buf) {
+        rsxFree(flash_rsx_vram_buf);
+        flash_rsx_vram_buf=NULL;
+    }
+    if (flash_rsx_data) {
+        char buf[128];
+        snprintf(buf, sizeof(buf), "RELEASE pages=%u transfers=%u\n",
+            flash_rsx_reads, flash_rsx_transfers);
+        flash_rsx_log_msg(buf, 0);
+        ps3_mem_diag_print("[FLASH RSX CACHE] released pages=%u transfers=%u\n",flash_rsx_reads,flash_rsx_transfers);
+    }
+    flash_rsx_data=NULL;
+    flash_rsx_size=0;
+    flash_rsx_transfers=0;
+}
+
+static void flash_rsx_prepare(int fd,unsigned bytes)
+{
+    if (flash_rsx_attempted || flash_rsx_vram_buf || fd<0 || !bytes) return;
+    gcmContextData *ctx = ps3_rsx_ensure_context();
+    if (!ctx) {
+        flash_rsx_log_msg("PREPARE ok=0 reason=no_ctx\n", 1);
+        return;
+    }
+    flash_rsx_attempted=true;flash_rsx_transfers=0;
+    const uint64_t begin=(uint64_t)sysGetSystemTime();
+    unsigned scratch_bytes=262144u;
+    unsigned char *scratch=(unsigned char*)memalign(128,scratch_bytes);
+    if (!scratch) {
+        scratch_bytes=65536u;
+        scratch=(unsigned char*)memalign(128,scratch_bytes);
+    }
+    if (!scratch) {
+        flash_rsx_log_msg("PREPARE ok=0 reason=no_scratch\n", 1);
+        return;
+    }
+    flash_rsx_vram_buf = rsxMemalign(128, bytes);
+    bool ok = (flash_rsx_vram_buf != NULL);
+    unsigned loaded=0;
+    s32 rc_off = -1, rc_mm = -1;
+    while (ok && loaded<bytes) {
+        const unsigned count=bytes-loaded<scratch_bytes ? bytes-loaded:scratch_bytes;
+        ok=serflash_native_read_at(fd,loaded,scratch,count);
+        if (!ok) break;
+        memcpy((unsigned char*)flash_rsx_vram_buf+loaded,scratch,count);
+        loaded+=count;
+    }
+    if (ok) {
+        flash_rsx_data=(const unsigned char*)flash_rsx_vram_buf;
+        u32 off = 0;
+        rc_off = gcmAddressToOffset(flash_rsx_vram_buf, &off);
+        ok = (rc_off == 0);
+        if (ok) {
+            flash_rsx_local_offset = (uint32_t)off;
+            void *mbuf = memalign(1024*1024, 1024*1024);
+            u32 io_off = 0;
+            rc_mm = mbuf ? gcmMapMainMemory(mbuf, 1024*1024, &io_off) : -1;
+            if (mbuf && rc_mm == 0) {
+                flash_rsx_host = (unsigned char*)mbuf;
+                flash_rsx_host_offset = (uint32_t)io_off;
+                flash_rsx_host_memalign = true;
+                ps3_mem_diag_print("[FLASH RSX CACHE] PSL1GHT MapMainMemory 1MiB DMA buffer ready\n");
+            } else {
+                if (mbuf) free(mbuf);
+                ps3_mem_diag_print("[FLASH RSX CACHE] MapMainMemory(mbuf=%p rc=0x%x) failed; using direct memcpy fallback\n", mbuf, (unsigned)rc_mm);
+            }
+        }
+    }
+    free(scratch);
+    const unsigned long long us = (unsigned long long)((uint64_t)sysGetSystemTime()-begin);
+    {
+        char buf[224];
+        snprintf(buf, sizeof(buf),
+            "PREPARE ok=%u dma=%u vram=%p bytes=%u loaded=%u local_off=0x%x host_off=0x%x rc_off=0x%x rc_mm=0x%x us=%llu\n",
+            (unsigned)ok, (unsigned)(flash_rsx_host != NULL), flash_rsx_vram_buf,
+            bytes, loaded, (unsigned)flash_rsx_local_offset, (unsigned)flash_rsx_host_offset,
+            (unsigned)rc_off, (unsigned)rc_mm, us);
+        flash_rsx_log_msg(buf, 1);
+    }
+    if (ok) flash_rsx_size=bytes;
+    else flash_rsx_release();
+    ps3_mem_diag_print("[FLASH RSX CACHE] dma=%u ready=%u bytes=%u loaded=%u startup_us=%llu verify=0\n",
+        (unsigned)(flash_rsx_host != NULL), (unsigned)ok,bytes,loaded,us);
+}
+#else
 static bool flash_rsx_transfer(unsigned offset, unsigned bytes)
 {
     if (!flash_rsx_host || !flash_rsx_data || bytes>CV1K_FLASH_RSX_WINDOW_BYTES) return false;
@@ -108,8 +299,13 @@ static bool flash_rsx_transfer(unsigned offset, unsigned bytes)
 
 static void flash_rsx_release()
 {
+    flash_rsx_has_dirty = false;
+    flash_rsx_dirty_min_off = 0;
+    flash_rsx_dirty_max_off = 0;
+    memset(flash_rsx_dirty, 0, sizeof(flash_rsx_dirty));
 #if defined(CV1K_FLASH_RSX_WINDOW) && CV1K_FLASH_RSX_WINDOW
     flash_rsx_window_size=0;
+    flash_rsx_window_offset=0;
 #endif
     if (flash_rsx_host) {
         /* SDK psglFreeCommandBuffer only frees the allocation; explicitly
@@ -239,6 +435,7 @@ static void flash_rsx_prepare(int fd,unsigned bytes)
 #endif
     );
 }
+#endif
 
 static bool flash_rsx_read(uint64_t offset,void *dst,unsigned bytes)
 {

@@ -1,6 +1,20 @@
 /* Ordered real-VRAM SPU batches with Split-on-Hazard (RAW + WAR) and N-SPU support. */
 #ifndef EPIC12_SPU_BATCH_PPU_H
 #define EPIC12_SPU_BATCH_PPU_H
+#if defined(__PSL1GHT__)
+#include <sys/spu.h>
+#include <lv2/spu.h>
+#include <sys/event_queue.h>
+#include <sys/systime.h>
+#include <lv2/systime.h>
+#include <lv2/process.h>
+typedef sysSpuImage                e12_spu_image_t;
+typedef sys_spu_group_t            e12_spu_group_t;
+typedef u32                        e12_spu_join_t;
+static inline uint64_t e12_sys_time_us(void) { return (uint64_t)sysGetSystemTime(); }
+static inline void e12_usleep(uint32_t us) { sysUsleep(us); }
+static inline void e12_process_exit(int st) { sysProcessExit(st); }
+#else
 #include <sys/spu_image.h>
 #include <sys/spu_thread.h>
 #include <sys/spu_thread_group.h>
@@ -8,10 +22,17 @@
 #include <sys/event.h>
 #include <sys/sys_time.h>
 #include <sys/process.h>
-#include "spu/epic12_spu_batch_protocol.h"
 #if EPIC12_SPU_BELL
 #include <sys/timer.h>
 #endif
+typedef sys_spu_image_t            e12_spu_image_t;
+typedef sys_spu_thread_group_t     e12_spu_group_t;
+typedef int                        e12_spu_join_t;
+static inline uint64_t e12_sys_time_us(void) { return sys_time_get_system_time(); }
+static inline void e12_usleep(uint32_t us) { sys_timer_usleep(us); }
+static inline void e12_process_exit(int st) { sys_process_exit(st); }
+#endif
+#include "spu/epic12_spu_batch_protocol.h"
 #include "epic12_spu_image.h"
 #if EPIC12_SPU_MULTI_WORKERS > 1
 #include "e12_split_planner.h"
@@ -128,7 +149,7 @@ static unsigned long long e12_jobs_single = 0;
 static unsigned e12_batches_split = 0;
 #endif
 struct E12BatchRuntime {
- sys_spu_image_t image;sys_spu_thread_group_t group;sys_spu_thread_t thread;sys_event_queue_t queue;
+ e12_spu_image_t image;e12_spu_group_t group;sys_spu_thread_t thread;sys_event_queue_t queue;
 #if EPIC12_SPU_MULTI_WORKERS > 1
  sys_spu_thread_t threads[EPIC12_SPU_MULTI_WORKERS];
  bool connected_multi[EPIC12_SPU_MULTI_WORKERS];
@@ -162,10 +183,10 @@ struct E12BatchRuntime {
    while(e12_echoes[w].seq!=inflight_seq){
     ppe_spin_hint();
     if((++spins&255u)==0u){
-     if(!t0)t0=sys_time_get_system_time();
-     uint64_t elapsed=sys_time_get_system_time()-t0;
+     if(!t0)t0=e12_sys_time_us();
+     uint64_t elapsed=e12_sys_time_us()-t0;
      if(elapsed>5000000ULL){timed_out=true;break;}
-     if(elapsed>200ULL)sys_timer_usleep(30);
+     if(elapsed>200ULL)e12_usleep(30);
     }
    }
    if(timed_out)break;
@@ -191,7 +212,7 @@ struct E12BatchRuntime {
    if(log){fprintf(log,"batch_failed=%u timeout=%u status=%u completed=%u/%u workers=%u\n",inflight_seq,(unsigned)timed_out,e12_echoes[0].status,e12_echoes[0].completed,inflight_count,inflight_workers);fflush(log);}
    inflight_workers=0;
    shutdown();
-   sys_process_exit(1);
+   e12_process_exit(1);
   }
 #if EPIC12_SPU_PROFILE && EPIC12_SPU_INTERNAL_PROFILE
   if(e12_profile_row)for(unsigned i=0;i<17;++i)e12_profile_row->spu[i]+=e12_echoes[0].profile[i];
@@ -207,7 +228,11 @@ struct E12BatchRuntime {
 #endif
   int rc=0;sys_event_t event;
   for(unsigned w=0;w<inflight_workers;++w){
+#if defined(__PSL1GHT__)
+   int rrc=sysEventQueueReceive(queue,&event,5000000);
+#else
    int rrc=sys_event_queue_receive(queue,&event,5000000);
+#endif
    if(rrc || (event.data2&0xffffffu)!=inflight_seq ||
       (event.data2>>32)!=E12_SPU_EVENT_PORT || event.data3!=0){rc=rrc?rrc:-1;}
   }
@@ -238,7 +263,7 @@ struct E12BatchRuntime {
    if(log){fprintf(log,"batch_failed=%u rc=%08x status=%u completed=%u/%u workers=%u\n",inflight_seq,rc,e12_batch.status,e12_batch.completed,inflight_count,inflight_workers);fflush(log);}
    inflight_workers=0;
    shutdown();
-   sys_process_exit(1);
+   e12_process_exit(1);
   }
 #if EPIC12_SPU_PROFILE && EPIC12_SPU_INTERNAL_PROFILE
   if(e12_profile_row)for(unsigned i=0;i<17;++i)e12_profile_row->spu[i]+=e12_batch.reserved[i];
@@ -259,58 +284,115 @@ struct E12BatchRuntime {
    release_fence();
    if(!++sequence)++sequence;
    for(unsigned w=0;w<n;++w)e12_bells[w].seq=sequence;
-   uint64_t t0=sys_time_get_system_time();
+   uint64_t t0=e12_sys_time_us();
    bool all_exited=false;
-   while(sys_time_get_system_time()-t0<100000ULL){
+   while(e12_sys_time_us()-t0<100000ULL){
     all_exited=true;
     for(unsigned w=0;w<n;++w){
      if(e12_echoes[w].state!=E12_BELL_EXITED){all_exited=false;break;}
     }
     if(all_exited)break;
-    sys_timer_usleep(1000);
+    e12_usleep(1000);
    }
    int rc=0;
+#if defined(__PSL1GHT__)
+   if(!all_exited)rc=sysSpuThreadGroupTerminate(group,0);
+   e12_spu_join_t cause=0,status=0;
+   if(!rc)rc=sysSpuThreadGroupJoin(group,&cause,&status);
+#else
    if(!all_exited)rc=sys_spu_thread_group_terminate(group,0);
-   int cause=0,status=0;
+   e12_spu_join_t cause=0,status=0;
    if(!rc)rc=sys_spu_thread_group_join(group,&cause,&status);
-   if(log){fprintf(log,"stop rc=%08x cause=%d status=%d graceful=%u\n",rc,cause,status,(unsigned)all_exited);fflush(log);}
-   if(rc)sys_process_exit(1);started=false;
+#endif
+   if(log){fprintf(log,"stop rc=%08x cause=%d status=%d graceful=%u\n",rc,(int)cause,(int)status,(unsigned)all_exited);fflush(log);}
+   if(rc)e12_process_exit(1);started=false;
   }
 #else
-  if(started){int rc=sys_spu_thread_group_terminate(group,0);int cause=0,status=0;
+  if(started){
+#if defined(__PSL1GHT__)
+   int rc=sysSpuThreadGroupTerminate(group,0);e12_spu_join_t cause=0,status=0;
+   if(!rc)rc=sysSpuThreadGroupJoin(group,&cause,&status);
+#else
+   int rc=sys_spu_thread_group_terminate(group,0);e12_spu_join_t cause=0,status=0;
    if(!rc)rc=sys_spu_thread_group_join(group,&cause,&status);
-   if(log){fprintf(log,"stop rc=%08x cause=%d status=%d\n",rc,cause,status);fflush(log);}
-   if(rc)sys_process_exit(1);started=false;
+#endif
+   if(log){fprintf(log,"stop rc=%08x cause=%d status=%d\n",rc,(int)cause,(int)status);fflush(log);}
+   if(rc)e12_process_exit(1);started=false;
   }
 #if EPIC12_SPU_MULTI_WORKERS > 1
   for(unsigned w=0;w<EPIC12_SPU_MULTI_WORKERS;++w){
+#if defined(__PSL1GHT__)
+   if(connected_multi[w]){sysSpuThreadDisconnectEvent(threads[w],SPU_THREAD_EVENT_USER,E12_SPU_EVENT_PORT);connected_multi[w]=false;}
+#else
    if(connected_multi[w]){sys_spu_thread_disconnect_event(threads[w],SYS_SPU_THREAD_EVENT_USER,E12_SPU_EVENT_PORT);connected_multi[w]=false;}
+#endif
   }
   connected=false;
+#else
+#if defined(__PSL1GHT__)
+  if(connected){sysSpuThreadDisconnectEvent(thread,SPU_THREAD_EVENT_USER,E12_SPU_EVENT_PORT);connected=false;}
 #else
   if(connected){sys_spu_thread_disconnect_event(thread,SYS_SPU_THREAD_EVENT_USER,E12_SPU_EVENT_PORT);connected=false;}
 #endif
 #endif
-  if(group_ok){int rc=sys_spu_thread_group_destroy(group);if(log)fprintf(log,"group_destroy=%08x\n",rc);if(rc)sys_process_exit(1);group_ok=false;}
+#endif
+#if defined(__PSL1GHT__)
+  if(group_ok){int rc=sysSpuThreadGroupDestroy(group);if(log)fprintf(log,"group_destroy=%08x\n",rc);if(rc)e12_process_exit(1);group_ok=false;}
+  if(image_ok){int rc=sysSpuImageClose(&image);if(log)fprintf(log,"image_close=%08x\n",rc);image_ok=false;}
+  if(queue_ok){int rc=sysEventQueueDestroy(queue,0);if(log)fprintf(log,"queue_destroy=%08x\n",rc);queue_ok=false;}
+#else
+  if(group_ok){int rc=sys_spu_thread_group_destroy(group);if(log)fprintf(log,"group_destroy=%08x\n",rc);if(rc)e12_process_exit(1);group_ok=false;}
   if(image_ok){int rc=sys_spu_image_close(&image);if(log)fprintf(log,"image_close=%08x\n",rc);image_ok=false;}
   if(queue_ok){int rc=sys_event_queue_destroy(queue,0);if(log)fprintf(log,"queue_destroy=%08x\n",rc);queue_ok=false;}
+#endif
  }
  bool init(){
+  shutdown();
+  replaying=false;
+  count=sequence=batches=multi_batches=skip_small=skip_overlap=accepted=fallbacks=failed=0;
+  active_buf=inflight_workers=inflight_seq=inflight_count=0;
+  compared=mismatches=spu_us=spu_wait_tb=vector_pixels=scalar_pixels=0;
+  batch_full_pixels=batch_blit_delay=0;
+  x0=y0=x1=y1=0;
+  memset(flush_reason,0,sizeof(flush_reason));
+  memset(fb_cause,0,sizeof(fb_cause));
+  memset(fb_blend_mode,0,sizeof(fb_blend_mode));
 #if (defined(PS3_BENCH_FRAME_CENSUS) && PS3_BENCH_FRAME_CENSUS) || (defined(EPIC12_SPU_PROFILE) && EPIC12_SPU_PROFILE)
   log=fopen("/dev_hdd0/tmp/epic12_spu_batch.log","w");
 #else
   log=0;
 #endif
   if(log){fprintf(log,"stage32 split-on-hazard SPU batch; replace=%u workers=%u bell=%u image=%u\n",(unsigned)EPIC12_SPU_BATCH_REPLACE,(unsigned)EPIC12_SPU_MULTI_WORKERS,(unsigned)EPIC12_SPU_BELL,(unsigned)sizeof(e12_spu_image));fflush(log);}
+#if defined(__PSL1GHT__)
+  (void)sysSpuInitialize(6,0);
+  int rc=sysSpuImageImport(&image,e12_spu_image,SPU_IMAGE_PROTECT);if(rc)return init_fail(rc);image_ok=true;
+  sysSpuThreadGroupAttribute ga;sysSpuThreadGroupAttributeInitialize(ga);sysSpuThreadGroupAttributeName(ga,"epic12-batch");
+#else
   int rc=sys_spu_image_import(&image,e12_spu_image,SYS_SPU_IMAGE_DIRECT);if(rc)return init_fail(rc);image_ok=true;
   sys_spu_thread_group_attribute_t ga;sys_spu_thread_group_attribute_initialize(ga);sys_spu_thread_group_attribute_name(ga,"epic12-batch");
+#endif
 #if EPIC12_SPU_BELL
   const unsigned n=(EPIC12_SPU_MULTI_WORKERS>1)?(unsigned)EPIC12_SPU_MULTI_WORKERS:1u;
   memset(e12_bells,0,sizeof(e12_bells));
   memset(e12_echoes,0,sizeof(e12_echoes));
+#if defined(__PSL1GHT__)
+  rc=sysSpuThreadGroupCreate(&group,n,100,&ga);if(rc)return init_fail(rc);group_ok=true;
+#else
   rc=sys_spu_thread_group_create(&group,n,100,&ga);if(rc)return init_fail(rc);group_ok=true;
+#endif
   for(unsigned w=0;w<n;++w){
    char tname[32];snprintf(tname,sizeof(tname),"epic12-batch-%u",w);
+#if defined(__PSL1GHT__)
+   sysSpuThreadAttribute ta;sysSpuThreadAttributeInitialize(ta);sysSpuThreadAttributeName(ta,tname);
+   sysSpuThreadArgument args;sysSpuThreadArgumentInitialize(args);
+   args.arg0=(uint64_t)(uintptr_t)&e12_bells[w];
+   args.arg1=(uint64_t)(uintptr_t)&e12_echoes[w];
+#if EPIC12_SPU_MULTI_WORKERS > 1
+   rc=sysSpuThreadInitialize(&threads[w],group,w,&image,&ta,&args);if(rc)return init_fail(rc);
+#else
+   rc=sysSpuThreadInitialize(&thread,group,0,&image,&ta,&args);if(rc)return init_fail(rc);
+#endif
+#else
    sys_spu_thread_attribute_t ta;sys_spu_thread_attribute_initialize(ta);sys_spu_thread_attribute_name(ta,tname);
    sys_spu_thread_argument_t args;sys_spu_thread_argument_initialize(args);
    args.arg1=(uint64_t)(uintptr_t)&e12_bells[w];
@@ -320,21 +402,26 @@ struct E12BatchRuntime {
 #else
    rc=sys_spu_thread_initialize(&thread,group,0,&image,&ta,&args);if(rc)return init_fail(rc);
 #endif
+#endif
   }
 #if EPIC12_SPU_MULTI_WORKERS > 1
   thread=threads[0];
 #endif
+#if defined(__PSL1GHT__)
+  rc=sysSpuThreadGroupStart(group);if(rc)return init_fail(rc);started=true;
+#else
   rc=sys_spu_thread_group_start(group);if(rc)return init_fail(rc);started=true;
+#endif
   {
-   uint64_t t0=sys_time_get_system_time();
+   uint64_t t0=e12_sys_time_us();
    bool all_ready=false;
-   while(sys_time_get_system_time()-t0<2000000ULL){
+   while(e12_sys_time_us()-t0<2000000ULL){
     all_ready=true;
     for(unsigned w=0;w<n;++w){
      if(e12_echoes[w].state!=E12_BELL_RUNNING){all_ready=false;break;}
     }
     if(all_ready)break;
-    sys_timer_usleep(100);
+    e12_usleep(100);
    }
    acquire_fence();
    if(!all_ready)return init_fail(-1);
@@ -342,6 +429,20 @@ struct E12BatchRuntime {
   ready=true;
 #else
 #if EPIC12_SPU_MULTI_WORKERS > 1
+#if defined(__PSL1GHT__)
+  rc=sysSpuThreadGroupCreate(&group,EPIC12_SPU_MULTI_WORKERS,100,&ga);if(rc)return init_fail(rc);group_ok=true;
+  sys_event_queue_attr_t qa;memset(&qa,0,sizeof(qa));qa.attr_protocol=SYS_EVENT_QUEUE_PRIO;qa.type=SYS_EVENT_QUEUE_PPU;
+  rc=sysEventQueueCreate(&queue,&qa,SYS_EVENT_QUEUE_KEY_LOCAL,16);if(rc)return init_fail(rc);queue_ok=true;
+  for(unsigned w=0;w<EPIC12_SPU_MULTI_WORKERS;++w){
+   char tname[32];snprintf(tname,sizeof(tname),"epic12-batch-%u",w);
+   sysSpuThreadAttribute ta;sysSpuThreadAttributeInitialize(ta);sysSpuThreadAttributeName(ta,tname);
+   sysSpuThreadArgument args;sysSpuThreadArgumentInitialize(args);args.arg0=(uint64_t)(uintptr_t)&e12_batches[w];
+   rc=sysSpuThreadInitialize(&threads[w],group,w,&image,&ta,&args);if(rc)return init_fail(rc);
+   rc=sysSpuThreadConnectEvent(threads[w],queue,SPU_THREAD_EVENT_USER,E12_SPU_EVENT_PORT);if(rc)return init_fail(rc);
+   connected_multi[w]=true;
+  }
+  thread=threads[0];connected=true;
+#else
   rc=sys_spu_thread_group_create(&group,EPIC12_SPU_MULTI_WORKERS,100,&ga);if(rc)return init_fail(rc);group_ok=true;
   sys_event_queue_attribute_t qa;sys_event_queue_attribute_initialize(qa);qa.attr_protocol=SYS_SYNC_PRIORITY;qa.type=SYS_PPU_QUEUE;
   rc=sys_event_queue_create(&queue,&qa,SYS_EVENT_QUEUE_LOCAL,16);if(rc)return init_fail(rc);queue_ok=true;
@@ -354,6 +455,16 @@ struct E12BatchRuntime {
    connected_multi[w]=true;
   }
   thread=threads[0];connected=true;
+#endif
+#else
+#if defined(__PSL1GHT__)
+  rc=sysSpuThreadGroupCreate(&group,1,100,&ga);if(rc)return init_fail(rc);group_ok=true;
+  sys_event_queue_attr_t qa;memset(&qa,0,sizeof(qa));qa.attr_protocol=SYS_EVENT_QUEUE_PRIO;qa.type=SYS_EVENT_QUEUE_PPU;
+  rc=sysEventQueueCreate(&queue,&qa,SYS_EVENT_QUEUE_KEY_LOCAL,4);if(rc)return init_fail(rc);queue_ok=true;
+  sysSpuThreadAttribute ta;sysSpuThreadAttributeInitialize(ta);sysSpuThreadAttributeName(ta,"epic12-batch");
+  sysSpuThreadArgument args;sysSpuThreadArgumentInitialize(args);args.arg0=(uint64_t)(uintptr_t)&e12_batch;
+  rc=sysSpuThreadInitialize(&thread,group,0,&image,&ta,&args);if(rc)return init_fail(rc);
+  rc=sysSpuThreadConnectEvent(thread,queue,SPU_THREAD_EVENT_USER,E12_SPU_EVENT_PORT);if(rc)return init_fail(rc);connected=true;
 #else
   rc=sys_spu_thread_group_create(&group,1,100,&ga);if(rc)return init_fail(rc);group_ok=true;
   sys_event_queue_attribute_t qa;sys_event_queue_attribute_initialize(qa);qa.attr_protocol=SYS_SYNC_PRIORITY;qa.type=SYS_PPU_QUEUE;
@@ -363,7 +474,12 @@ struct E12BatchRuntime {
   rc=sys_spu_thread_initialize(&thread,group,0,&image,&ta,&args);if(rc)return init_fail(rc);
   rc=sys_spu_thread_connect_event(thread,queue,SYS_SPU_THREAD_EVENT_USER,E12_SPU_EVENT_PORT);if(rc)return init_fail(rc);connected=true;
 #endif
+#endif
+#if defined(__PSL1GHT__)
+  rc=sysSpuThreadGroupStart(group);if(rc)return init_fail(rc);started=ready=true;
+#else
   rc=sys_spu_thread_group_start(group);if(rc)return init_fail(rc);started=ready=true;
+#endif
 #endif
 #if EPIC12_SPU_E13Q
   const bool triple_ready=e13q_runtime.start(e13q_live_image);
@@ -523,7 +639,11 @@ static void epic12_spu_batch_flush(unsigned reason=9){
    }
    E12BatchRuntime::fence();
    for (unsigned w = 0; w < workers_used; ++w) {
+#if defined(__PSL1GHT__)
+    int wrc = sysSpuThreadWriteSignal(r.threads[w], 0, e12_batches[w].sequence);
+#else
     int wrc = sys_spu_thread_write_snr(r.threads[w], 0, e12_batches[w].sequence);
+#endif
     if (!rc && wrc) rc = wrc;
    }
   } else {
@@ -532,13 +652,17 @@ static void epic12_spu_batch_flush(unsigned reason=9){
    e12_batches[0].reserved[18] = 0;
    e12_batches[0].reserved[19] = 0;
    E12BatchRuntime::fence();
+#if defined(__PSL1GHT__)
+   rc = sysSpuThreadWriteSignal(r.threads[0], 0, e12_batches[0].sequence);
+#else
    rc = sys_spu_thread_write_snr(r.threads[0], 0, e12_batches[0].sequence);
+#endif
   }
   ++e12_segs_total;
   if (rc) {
    if (r.log) { fprintf(r.log, "snr_failed=%u rc=%08x\n", r.sequence, rc); fflush(r.log); }
    r.shutdown();
-   sys_process_exit(1);
+   e12_process_exit(1);
   }
   r.inflight_workers = workers_used;
   r.inflight_seq = e12_batches[0].sequence;
@@ -582,8 +706,12 @@ static void epic12_spu_batch_flush(unsigned reason=9){
  e12_batch.reserved[E12_SPU_ROW_MAP_EPOCH]=mapped_generation;
 #endif
  E12BatchRuntime::fence();
+#if defined(__PSL1GHT__)
+ int rc=sysSpuThreadWriteSignal(r.thread,0,e12_batch.sequence);
+#else
  int rc=sys_spu_thread_write_snr(r.thread,0,e12_batch.sequence);
- if(rc){if(r.log){fprintf(r.log,"snr_failed=%u rc=%08x\n",r.sequence,rc);fflush(r.log);}r.shutdown();sys_process_exit(1);}
+#endif
+ if(rc){if(r.log){fprintf(r.log,"snr_failed=%u rc=%08x\n",r.sequence,rc);fflush(r.log);}r.shutdown();e12_process_exit(1);}
  r.inflight_workers=1;
  r.inflight_seq=e12_batch.sequence;
  r.inflight_count=count;
@@ -610,19 +738,19 @@ static void epic12_spu_batch_flush(unsigned reason=9){
  e12_bells[0].band_y0=0;
  e12_bells[0].band_y1=0;
  E12BatchRuntime::release_fence();
- uint64_t begin=sys_time_get_system_time();
+ uint64_t begin=e12_sys_time_us();
  e12_bells[0].seq=seq;
  bool timed_out=false;
  unsigned spins=0;
  while(e12_echoes[0].seq!=seq){
   E12BatchRuntime::ppe_spin_hint();
   if((++spins&255u)==0u){
-   uint64_t elapsed=sys_time_get_system_time()-begin;
+   uint64_t elapsed=e12_sys_time_us()-begin;
    if(elapsed>5000000ULL){timed_out=true;break;}
-   if(elapsed>200ULL)sys_timer_usleep(30);
+   if(elapsed>200ULL)e12_usleep(30);
   }
  }
- r.spu_us+=sys_time_get_system_time()-begin;
+ r.spu_us+=e12_sys_time_us()-begin;
  E12BatchRuntime::acquire_fence();
  bool good=(!timed_out && e12_echoes[0].status==0 && e12_echoes[0].completed==count);
  if(!good){++r.failed;if(r.log){fprintf(r.log,"batch_failed=%u timeout=%u status=%u completed=%u/%u\n",seq,(unsigned)timed_out,e12_echoes[0].status,e12_echoes[0].completed,count);fflush(r.log);}r.shutdown();}
@@ -634,14 +762,23 @@ static void epic12_spu_batch_flush(unsigned reason=9){
  e12_batch.reserved[E12_SPU_ROW_MAP_EPOCH]=mapped_generation;
 #endif
  E12BatchRuntime::fence();
- uint64_t begin=sys_time_get_system_time();
+ uint64_t begin=e12_sys_time_us();
  int rc=0;sys_event_t event;
+#if defined(__PSL1GHT__)
+ rc=sysSpuThreadWriteSignal(r.thread,0,e12_batch.sequence);
+ if(!rc)rc=sysEventQueueReceive(r.queue,&event,5000000);
+ r.spu_us+=e12_sys_time_us()-begin;
+ E12BatchRuntime::fence();
+ bool good=(!rc && (event.data_2&0xffffffu)==e12_batch.sequence &&
+  (event.data_2>>32)==E12_SPU_EVENT_PORT && event.data_3==0) &&
+#else
  rc=sys_spu_thread_write_snr(r.thread,0,e12_batch.sequence);
  if(!rc)rc=sys_event_queue_receive(r.queue,&event,5000000);
- r.spu_us+=sys_time_get_system_time()-begin;
+ r.spu_us+=e12_sys_time_us()-begin;
  E12BatchRuntime::fence();
  bool good=(!rc && (event.data2&0xffffffu)==e12_batch.sequence &&
   (event.data2>>32)==E12_SPU_EVENT_PORT && event.data3==0) &&
+#endif
   e12_batch.status==0 && e12_batch.completed==count;
  if(!good){++r.failed;if(r.log){fprintf(r.log,"batch_failed=%u rc=%08x status=%u completed=%u/%u\n",r.sequence,rc,e12_batch.status,e12_batch.completed,count);fflush(r.log);}r.shutdown();}
 #endif

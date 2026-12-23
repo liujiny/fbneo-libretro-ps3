@@ -15,7 +15,9 @@
 #include <string.h>
 #include <fcntl.h>
 #include <unistd.h>
+#if !defined(__PSL1GHT__)
 #include <sys/sys_time.h>
+#endif
 
 #define CV1K_FPS_STR1(x) #x
 #define CV1K_FPS_STR(x)  CV1K_FPS_STR1(x)
@@ -133,7 +135,11 @@ static void cv1k_fps_write_line(const char *s, int trunc) {
 
 static void cv1k_fps_init(const char *game_name, int aot_enabled) {
     memset(&g_cv1k_fps, 0, sizeof(g_cv1k_fps));
+#if defined(__PSL1GHT__)
+    uint64_t freq = 79800000ULL;
+#else
     uint64_t freq = sys_time_get_timebase_frequency();
+#endif
     g_cv1k_fps.tb_mhz = (freq > 0) ? ((double)freq / 1e6) : 79.8;
     if (game_name && game_name[0]) {
         strncpy(g_cv1k_fps.game_name, game_name, sizeof(g_cv1k_fps.game_name) - 1);

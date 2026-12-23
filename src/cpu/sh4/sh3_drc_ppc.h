@@ -37,9 +37,14 @@ static void ps3_clear_cache(void *begin, void *end)
 }
 
 /* Bring-up diagnostics: capped appends to a file on the HDD. FBNeo redefines
- * FILE as RFILE, so this uses the POSIX descriptor API directly. */
+ * FILE as RFILE, so this uses the POSIX descriptor API directly.
+ * Disabled completely when PS3_QUIET_FRAME_LOGS is enabled to avoid HDD stalls. */
 static void sh3_drc_log(const char *fmt, ...)
 {
+#if defined(PS3_QUIET_FRAME_LOGS) && PS3_QUIET_FRAME_LOGS
+ (void)fmt;
+ return;
+#else
  static int budget = 4000;
  char buf[192];
  va_list ap;
@@ -56,12 +61,16 @@ static void sh3_drc_log(const char *fmt, ...)
  if (fd < 0) return;
  if (write(fd, buf, (size_t)n) < 0) { }
  close(fd);
+#endif
 }
 
 /* Per-block tracing is opt-in: /dev_hdd0/tmp/fbneo-drc-trace. The counters
  * below always log, so the budget is not spent on block noise. */
 static int sh3_drc_trace_on(void)
 {
+#if defined(PS3_QUIET_FRAME_LOGS) && PS3_QUIET_FRAME_LOGS
+ return 0;
+#else
  static int on = -1;
  if (on < 0)
  {
@@ -70,6 +79,7 @@ static int sh3_drc_trace_on(void)
   if (fd >= 0) close(fd);
  }
  return on;
+#endif
 }
 
 /* PPC64 ELFv1 function pointers carry a descriptor; a JIT entry is a raw code
@@ -419,7 +429,14 @@ static UINT8 *code_stamp;
 #if SALVIA_CV1K_CHAIN_PROBE
 static UINT32 sh3_chain_dirty;
 #endif
+#if defined(__PS3__) && defined(__PSL1GHT__)
+/* PSL1GHT uses LP64 (sizeof(void*) == 8), while PS3 LV2 user addresses always
+ * fit in the low 31 bits (< 0x80000000). Pointer loads from Sh3PpcState and
+ * MemMapR/W use load_ptr() (ld) and ldx with 8-byte stride. */
+typedef char PointerAbiMustBe32Or64Ps3[(sizeof(void*) == 4 || sizeof(void*) == 8) ? 1 : -1];
+#else
 typedef char PointerAbiMustBe32Bits[(sizeof(void*) == 4) ? 1 : -1];
+#endif
 static UINT32 *code;
 static unsigned used;
 static unsigned cur_sector;
@@ -520,7 +537,7 @@ enum { CAT_BODY=0, CAT_MEMADDR, CAT_MEMGUARD, CAT_MEMACCESS, CAT_COMPLETE, CAT_E
  * be pointed at real output. Enabled by /dev_hdd0/tmp/fbneo-dump-blocks. */
 static void sh3_dump_block(UINT32 pc, const UINT32 *code, int words)
 {
-#if defined(__PS3__)
+#if defined(__PS3__) && (!defined(PS3_QUIET_FRAME_LOGS) || !PS3_QUIET_FRAME_LOGS)
  static int fd = -1;
  static unsigned n = 0;
  if (fd == -2 || n >= 60) return;
@@ -668,13 +685,13 @@ struct Compiler {
   cat = CAT_MEMADDR;
 #if defined(__PS3__) && defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3
   fastmem_active = (g_sh3_fm.ready != 0 && sh3_ppc_state.fastmem_base != NULL && ram_window.base != NULL);
-  if (fastmem_active) load(RAM_BASE_REG, SO(fastmem_base));
-  else load(RAM_BASE_REG, SO(ram_base));
+  if (fastmem_active) load_ptr(RAM_BASE_REG, SO(fastmem_base));
+  else load_ptr(RAM_BASE_REG, SO(ram_base));
 #else
-  load(RAM_BASE_REG, SO(ram_base));
+  load_ptr(RAM_BASE_REG, SO(ram_base));
 #endif
 #if SALVIA_CV1K_STAMP_PROBE && !defined(__PS3__)
-  load(STAMP_BASE_REG, SO(code_stamp));
+  load_ptr(STAMP_BASE_REG, SO(code_stamp));
 #endif
   cat = CAT_BODY;
  }
@@ -702,6 +719,10 @@ struct Compiler {
   return 0x7c000000 | (rt << 21) | (ra << 16) | (rb << 11) | (xo << 1);
  }
  void load(int rt, int off) { emit(d(32, rt, 3, off)); }
+ void load_ptr(int rt, int off) {
+  if (sizeof(void*) == 8) emit(d(58, rt, 3, off & ~3)); // ld rt, off(r3)
+  else emit(d(32, rt, 3, off));                        // lwz rt, off(r3)
+ }
  void store(int rt, int off) { emit(d(36, rt, 3, off)); }
  void imm(int rt, UINT32 value) {
   if ((INT32)value >= -32768 && (INT32)value <= 32767) emit(d(14, rt, 0, value));
@@ -1093,7 +1114,7 @@ struct Compiler {
  // falls back to one load from the state instead of trusting the register.
  void ram_bias(int rd) {
   if (!fastmem_active && ram_base_registered()) add(rd, rd, RAM_BASE_REG);
-  else { load(11, SO(ram_base)); add(rd, rd, 11); }
+  else { load_ptr(11, SO(ram_base)); add(rd, rd, 11); }
  }
 #if SALVIA_CV1K_STAMP_PROBE
  // r12 holds the host address this store is about to write.
@@ -1108,7 +1129,7 @@ struct Compiler {
    if (idx_bits > STAMP_INDEX_BITS) idx_bits = STAMP_INDEX_BITS;
    rotate(0, 12, 32 - STAMP_SHIFT, 32 - idx_bits, 31);
   } else {
-   load(0, SO(ram_base));
+   load_ptr(0, SO(ram_base));
    sub(0, 12, 0);                                             // r0 = window offset
    rotate(0, 0, 32 - STAMP_SHIFT, 32 - STAMP_INDEX_BITS, 31);  // r0 = line index
   }
@@ -1300,9 +1321,15 @@ struct Compiler {
    patch(not_p4);
    rotate(11, 11, 0, 3, 31); // SH3 physical address mask (AM) for P0..P3
    patch(is_cache_ram);
-   rotate(0, 11, 18, 14, 29); // (address >> 16) * sizeof(pointer)
-   load(12, write ? SO(write_map) : SO(read_map));
-   emit(x(12, 12, 0, 23)); // lwzx map entry
+   if (sizeof(void*) == 8) {
+    rotate(0, 11, 19, 13, 28); // (address >> 16) * 8 (sizeof(void*))
+    load_ptr(12, write ? SO(write_map) : SO(read_map));
+    emit(x(12, 12, 0, 21)); // ldx map entry
+   } else {
+    rotate(0, 11, 18, 14, 29); // (address >> 16) * 4 (sizeof(void*))
+    load_ptr(12, write ? SO(write_map) : SO(read_map));
+    emit(x(12, 12, 0, 23)); // lwzx map entry
+   }
    cmpi(12, SH3_MAXHANDLER, true);
    if (write) guard(0, false, device_opcode);
    else {
@@ -1314,7 +1341,7 @@ struct Compiler {
     load(0, SO(mirror_handler)); cmp(12, 0); guard(2, true,device_opcode);
     rotate(0, 11, 0, 0, 15); load(12, SO(mirror_page)); cmp(0, 12); guard(2, true,device_opcode);
     if (size == 4) { load(12, SO(mirror_watch)); cmp(11, 12); guard_watch(service_opcode); }
-    load(12, SO(read_mirror)); cmpi(12, SH3_MAXHANDLER, true); guard(0, false, device_opcode);
+    load_ptr(12, SO(read_mirror)); cmpi(12, SH3_MAXHANDLER, true); guard(0, false, device_opcode);
     patch(mapped);
    }
    rotate(11, 11, 0, 16, 31);
@@ -2132,6 +2159,7 @@ static void compile(Block &block, UINT32 pc, const UINT16 *source)
     if (sh3_drc_trace_on())
      sh3_drc_log("compile pc=%08x words=%u sec=%u hot=%u@%u cold=%u@%u",
                  pc, (unsigned)block.words, cur_sector, hot_words, hot_off, cold_words, cold_off);
+#if !defined(PS3_QUIET_FRAME_LOGS) || !PS3_QUIET_FRAME_LOGS
     {
      static int first_block = 1;
      if (first_block)
@@ -2152,6 +2180,7 @@ static void compile(Block &block, UINT32 pc, const UINT16 *source)
       }
      }
     }
+#endif
     sync_code(hot_va, hot_va + hot_words);
     if (cold_words) sync_code(cold_va, cold_va + cold_words);
 #if defined(__PS3__) && defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3

@@ -44,6 +44,29 @@ void epic12_drain_worker() { thready.notify_wait(); }
 #include <sys/memory.h>
 #include <fcntl.h>
 #include <unistd.h>
+#if defined(__PSL1GHT__)
+#include <ppu-lv2.h>
+#include <lv2/syscalls.h>
+#endif
+struct Epic12UserMemInfo {
+	uint32_t total_user_memory;
+	uint32_t available_user_memory;
+};
+static inline int epic12_get_user_memory_size(Epic12UserMemInfo *out)
+{
+#if defined(__PSL1GHT__)
+	lv2syscall1(SYSCALL_MEMORY_GET_USER_MEMORY_SIZE, (u64)(uintptr_t)out);
+	return_to_user_prog(s32);
+#else
+	sys_memory_info_t mi;
+	int rc = sys_memory_get_user_memory_size(&mi);
+	if (rc == 0) {
+		out->total_user_memory     = (uint32_t)mi.total_user_memory;
+		out->available_user_memory = (uint32_t)mi.available_user_memory;
+	}
+	return rc;
+#endif
+}
 #endif
 
 #if defined(EPIC12_SPU_STARTUP_PROBE) && EPIC12_SPU_STARTUP_PROBE
@@ -149,9 +172,8 @@ static inline UINT16* epic12_get_write_row(UINT32 y)
 	y &= (EPIC12_TOTAL_LINES - 1);
 	UINT32 slab_idx = y / EPIC12_SLAB_LINES;
 	if (!epic12_slabs[slab_idx]) {
-#if !defined(__PSL1GHT__)
-		sys_memory_info_t mi;
-		if (sys_memory_get_user_memory_size(&mi) == 0 && mi.available_user_memory < 1024u * 1024u) {
+		Epic12UserMemInfo mi;
+		if (epic12_get_user_memory_size(&mi) == 0 && mi.available_user_memory < 1024u * 1024u) {
 #if defined(EPIC12_DIAGNOSTIC_SLAB_DENIAL)
             static bool reported[EPIC12_SLAB_COUNT];
             if (!reported[slab_idx]) {
@@ -162,7 +184,6 @@ static inline UINT16* epic12_get_write_row(UINT32 y)
 #endif
 			return NULL;
 		}
-#endif
 		ps3_mem_diag_set_next_label("epic12_vram");
 		epic12_slabs[slab_idx] = (UINT16*)BurnMalloc(EPIC12_SLAB_LINES * EPIC12_LINE_WIDTH * sizeof(UINT16));
 		ps3_mem_diag_print("[EPIC12] alloc slab %u line %u ptr=%p\n", slab_idx, y, epic12_slabs[slab_idx]);
@@ -620,14 +641,12 @@ void epic12_init(INT32 ram_size, UINT16 *ram, UINT8 *dippy)
 	dips = dippy;
 
 #ifdef __PS3__
-#if !defined(__PSL1GHT__)
 	{
-		sys_memory_info_t mi;
-		if (sys_memory_get_user_memory_size(&mi) == 0)
+		Epic12UserMemInfo mi;
+		if (epic12_get_user_memory_size(&mi) == 0)
 			ps3_mem_diag_print("[EPIC12] init total_user=%u available_user=%u",
 				(unsigned)mi.total_user_memory, (unsigned)mi.available_user_memory);
 	}
-#endif
 	if (!epic12_zero_row) {
 		epic12_zero_row = (UINT16*)BurnMalloc(EPIC12_LINE_WIDTH * sizeof(UINT16));
 		if (epic12_zero_row) memset(epic12_zero_row, 0, EPIC12_LINE_WIDTH * sizeof(UINT16));
@@ -670,11 +689,9 @@ void epic12_init(INT32 ram_size, UINT16 *ram, UINT8 *dippy)
         else
             if (slab_limit > 112) slab_limit = 112;
 		for (i = 0; i < slab_limit; i++) {
-#if !defined(__PSL1GHT__)
-			sys_memory_info_t mi;
-			if (sys_memory_get_user_memory_size(&mi) != 0) break;
+			Epic12UserMemInfo mi;
+			if (epic12_get_user_memory_size(&mi) != 0) break;
 			if (mi.available_user_memory < reserve_bytes) break;
-#endif
 			ps3_mem_diag_set_next_label("epic12_vram");
 			epic12_slabs[i] = (UINT16*)BurnMalloc(EPIC12_SLAB_LINES * EPIC12_LINE_WIDTH * sizeof(UINT16));
 			if (!epic12_slabs[i]) break;
@@ -691,13 +708,9 @@ void epic12_init(INT32 ram_size, UINT16 *ram, UINT8 *dippy)
             const UINT32 missing = slab_limit - reserved;
             const bool reuse_scratch = slab_limit == EPIC12_SLAB_COUNT && epic12_scratch_slab;
             const UINT32 tail_count = missing - (reuse_scratch ? 1u : 0u);
-#if !defined(__PSL1GHT__)
-            sys_memory_info_t mi_tail;
-            const bool tail_headroom_ok = (sys_memory_get_user_memory_size(&mi_tail) == 0) &&
+            Epic12UserMemInfo mi_tail;
+            const bool tail_headroom_ok = (epic12_get_user_memory_size(&mi_tail) == 0) &&
                 (mi_tail.available_user_memory >= reserve_bytes + (size_t)slab_bytes * tail_count);
-#else
-            const bool tail_headroom_ok = false;
-#endif
             UINT16 *tail = (tail_count && tail_headroom_ok) ? (UINT16*)BurnMalloc(slab_bytes * tail_count) : NULL;
             if (!tail_count || tail) {
                 if (tail) memset(tail, 0, slab_bytes * tail_count);
@@ -721,6 +734,15 @@ void epic12_init(INT32 ram_size, UINT16 *ram, UINT8 *dippy)
             }
         }
 		ps3_mem_diag_print("[EPIC12] reserved %u of %u VRAM slabs at init\n", reserved, (unsigned)EPIC12_SLAB_COUNT);
+		if (reserved < slab_limit) {
+			int fd = open("/dev_hdd0/tmp/cv1k_flash_rsx.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
+			if (fd >= 0) {
+				char buf[128];
+				int n = snprintf(buf, sizeof(buf), "EPIC12_SLABS_LOW reserved=%u limit=%u\n", reserved, slab_limit);
+				if (n > 0) { if (write(fd, buf, (size_t)n) < 0) {} }
+				close(fd);
+			}
+		}
 	}
 	m_gfx_size = 0x2000 * 0x1000;
 	m_bitmaps = (UINT32*)epic12_zero_row;

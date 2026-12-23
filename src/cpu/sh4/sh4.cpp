@@ -4966,7 +4966,7 @@ template<bool Count> static int Sh3Run_timerhack_impl(int cycles)
 #endif
 #ifdef SH3_PPC_DRC
 		++sh3_dbg_interp;
-#if defined(__PS3__)
+#if defined(__PS3__) && (!defined(PS3_QUIET_FRAME_LOGS) || !PS3_QUIET_FRAME_LOGS)
 		/* Which opcodes still fall back to the interpreter? Bucketed by
 		 * (opcode >> 12) because the top nibble is the phase class. */
 		if (sh3_dbg_interp > 8000000u && sh3_dbg_interp < 8000400u) {

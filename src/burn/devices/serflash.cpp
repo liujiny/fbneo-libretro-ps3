@@ -5,8 +5,46 @@
 #include "burnint.h"
 #include "serflash.h"
 #if defined(__PS3__) && defined(CV1K_FLASH_NATIVE_READ) && CV1K_FLASH_NATIVE_READ
+#if defined(__PSL1GHT__)
+#include <sys/file.h>
+#include <lv2/sysfs.h>
+static inline int serflash_native_open(const char *path, int *out_fd)
+{
+	s32 fd = -1;
+	s32 rc = sysLv2FsOpen(path, SYS_O_RDONLY, &fd, 0, NULL, 0);
+	*out_fd = (rc == 0) ? (int)fd : -1;
+	return (int)rc;
+}
+static inline void serflash_native_close(int fd)
+{
+	if (fd >= 0) sysLv2FsClose(fd);
+}
+static inline bool serflash_native_read_at(int fd, uint64_t offset, void *dst, uint64_t bytes)
+{
+	u64 pos = 0, got = 0;
+	if (sysLv2FsLSeek64(fd, offset, SEEK_SET, &pos) != 0) return false;
+	return sysLv2FsRead(fd, dst, bytes, &got) == 0 && got == bytes;
+}
+#else
 #include <cell/fs/cell_fs_file_api.h>
 #include <cell/fs/cell_fs_errno.h>
+static inline int serflash_native_open(const char *path, int *out_fd)
+{
+	int fd = -1;
+	int rc = cellFsOpen(path, CELL_FS_O_RDONLY, &fd, NULL, 0);
+	*out_fd = (rc == CELL_FS_SUCCEEDED) ? fd : -1;
+	return rc;
+}
+static inline void serflash_native_close(int fd)
+{
+	if (fd >= 0) cellFsClose(fd);
+}
+static inline bool serflash_native_read_at(int fd, uint64_t offset, void *dst, uint64_t bytes)
+{
+	uint64_t got = 0;
+	return cellFsReadWithOffset(fd, offset, dst, bytes, &got) == CELL_FS_SUCCEEDED && got == bytes;
+}
+#endif
 #endif
 #ifdef __PS3__
 #include "ps3_memory_pool.h"
@@ -334,10 +372,8 @@ static void ddpdfk_flash_entry_init()
     for (unsigned i = 0; i < flash_entry_count; ++i) {
         const DdpfkFlashEntryRange &range = flash_entry_ranges[i];
         const unsigned bytes = range.pages * m_flash_page_size;
-        uint64_t got = 0;
-        if (cellFsReadWithOffset(m_region_native_fd, (uint64_t)range.first * m_flash_page_size,
-                ddpdfk_flash_entry_cache + offset, bytes, &got) != CELL_FS_SUCCEEDED ||
-                got != bytes) {
+        if (!serflash_native_read_at(m_region_native_fd, (uint64_t)range.first * m_flash_page_size,
+                ddpdfk_flash_entry_cache + offset, bytes)) {
             ddpdfk_flash_entry_free();
             return;
         }
@@ -447,11 +483,10 @@ static INT32 flash_page_read(UINT32 row, UINT8 *dst, INT32 len)
 			} else
 #endif
 			if (m_region_native_fd >= 0) {
-				uint64_t got=0;
-				if (cellFsReadWithOffset(m_region_native_fd,
+				if (!serflash_native_read_at(m_region_native_fd,
 					(uint64_t)row*m_flash_page_size,
 					cv1k_cache_data+victim_idx*m_flash_page_size,
-					m_flash_page_size,&got) != CELL_FS_SUCCEEDED || got != m_flash_page_size) {
+					m_flash_page_size)) {
 					ps3_mem_diag_print("[SERFLASH ERROR] positioned read failed row=%u\n",row);
 					return 1;
 				}
@@ -492,10 +527,8 @@ static INT32 flash_page_read(UINT32 row, UINT8 *dst, INT32 len)
 		if (flash_rsx_read((uint64_t)row*m_flash_page_size,dst,len)) return 0;
 #endif
 		if (m_region_native_fd >= 0) {
-			uint64_t got=0;
-			int rc = (cellFsReadWithOffset(m_region_native_fd,
-				(uint64_t)row*m_flash_page_size,dst,len,&got) == CELL_FS_SUCCEEDED
-				&& got == (uint64_t)len) ? 0 : 1;
+			int rc = serflash_native_read_at(m_region_native_fd,
+				(uint64_t)row*m_flash_page_size,dst,(uint64_t)len) ? 0 : 1;
 #if defined(CV1K_FLASH_ASYNC_AHEAD) && CV1K_FLASH_ASYNC_AHEAD
 			if (rc == 0) cv1k_flash_ahead.on_demand_miss_serviced(row);
 #endif
@@ -672,8 +705,7 @@ INT32 serflash_init_file(const char *path, INT32 length)
 	 * later native read. A separate positioned-read fd has no buffered data
 	 * or shared seek position. If opening fails, retain the original path. */
 	m_region_native_fd=-1;
-	const int native_rc=cellFsOpen(path,CELL_FS_O_RDONLY,&m_region_native_fd,NULL,0);
-	if (native_rc != CELL_FS_SUCCEEDED) m_region_native_fd=-1;
+	const int native_rc=serflash_native_open(path,&m_region_native_fd);
 	ps3_mem_diag_print("[SERFLASH] native positioned reader fd=%d rc=%d\n",m_region_native_fd,native_rc);
 #endif
 	serflash_init(NULL, length);
@@ -711,7 +743,7 @@ void serflash_exit()
 #if defined(CV1K_FLASH_RSX_CACHE) && CV1K_FLASH_RSX_CACHE
 	flash_rsx_release();
 #endif
-	if (m_region_native_fd >= 0) cellFsClose(m_region_native_fd);
+	if (m_region_native_fd >= 0) serflash_native_close(m_region_native_fd);
 	m_region_native_fd=-1;
 #endif
 	if (m_region_file) fclose(m_region_file);

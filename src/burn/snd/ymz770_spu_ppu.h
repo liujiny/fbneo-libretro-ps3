@@ -9,6 +9,18 @@
 
 #include <stdint.h>
 #include <string.h>
+#if defined(__PSL1GHT__)
+#include <sys/spu.h>
+#include <lv2/spu.h>
+#include <sys/systime.h>
+#include <lv2/systime.h>
+#include <lv2/process.h>
+typedef sysSpuImage     ymz_spu_image_t;
+typedef sys_spu_group_t ymz_spu_group_t;
+typedef u32             ymz_spu_join_t;
+static inline uint64_t ymz_sys_time_us(void) { return (uint64_t)sysGetSystemTime(); }
+static inline void ymz_usleep(uint32_t us) { sysUsleep(us); }
+#else
 #include <sys/spu_image.h>
 #include <sys/spu_thread.h>
 #include <sys/spu_thread_group.h>
@@ -16,6 +28,12 @@
 #include <sys/sys_time.h>
 #include <sys/timer.h>
 #include <sys/process.h>
+typedef sys_spu_image_t        ymz_spu_image_t;
+typedef sys_spu_thread_group_t ymz_spu_group_t;
+typedef int                    ymz_spu_join_t;
+static inline uint64_t ymz_sys_time_us(void) { return sys_time_get_system_time(); }
+static inline void ymz_usleep(uint32_t us) { sys_timer_usleep(us); }
+#endif
 
 #include "spu/ymz770_spu_protocol.h"
 #include "ymz770_spu_image.h"
@@ -41,8 +59,8 @@ static struct YmzChBacking    g_ymz_spu_back[16] __attribute__((aligned(128)));
 static struct YmzSpuStateBlob g_ymz_spu_state   __attribute__((aligned(128)));
 
 struct YmzSpuRuntime {
-	sys_spu_image_t        image;
-	sys_spu_thread_group_t group;
+	ymz_spu_image_t        image;
+	ymz_spu_group_t        group;
 	sys_spu_thread_t       thread;
 	bool image_ok, group_ok, started, ready;
 	bool inflight, frame_inflight;
@@ -104,10 +122,10 @@ struct YmzSpuRuntime {
 		while (g_ymz_spu_echo.seq != inflight_seq) {
 			ppe_spin_hint();
 			if ((++spins & 255u) == 0u) {
-				if (!t0) t0 = sys_time_get_system_time();
-				uint64_t elapsed = sys_time_get_system_time() - t0;
+				if (!t0) t0 = ymz_sys_time_us();
+				uint64_t elapsed = ymz_sys_time_us() - t0;
 				if (elapsed > 5000000ULL) { timed_out = true; break; }
-				if (elapsed > 200ULL) sys_timer_usleep(30);
+				if (elapsed > 200ULL) ymz_usleep(30);
 			}
 		}
 		acquire_fence();
@@ -156,13 +174,24 @@ struct YmzSpuRuntime {
 		inflight = false;
 		frame_inflight = false;
 		if (started) {
+#if defined(__PSL1GHT__)
+			sysSpuThreadGroupTerminate(group, 0);
+			ymz_spu_join_t cause = 0, status = 0;
+			sysSpuThreadGroupJoin(group, &cause, &status);
+#else
 			sys_spu_thread_group_terminate(group, 0);
-			int cause = 0, status = 0;
+			ymz_spu_join_t cause = 0, status = 0;
 			sys_spu_thread_group_join(group, &cause, &status);
+#endif
 			started = false;
 		}
+#if defined(__PSL1GHT__)
+		if (group_ok) { sysSpuThreadGroupDestroy(group); group_ok = false; }
+		if (image_ok) { sysSpuImageClose(&image); image_ok = false; }
+#else
 		if (group_ok) { sys_spu_thread_group_destroy(group); group_ok = false; }
 		if (image_ok) { sys_spu_image_close(&image); image_ok = false; }
+#endif
 	}
 
 	void shutdown() {
@@ -178,20 +207,30 @@ struct YmzSpuRuntime {
 			release_fence();
 			if (!++seq) ++seq;
 			g_ymz_spu_bell.seq = seq;
-			uint64_t t0 = sys_time_get_system_time();
+			uint64_t t0 = ymz_sys_time_us();
 			bool exited = false;
-			while (sys_time_get_system_time() - t0 < 100000ULL) {
+			while (ymz_sys_time_us() - t0 < 100000ULL) {
 				if (g_ymz_spu_echo.state == YMZ_SPU_EXITED) { exited = true; break; }
-				sys_timer_usleep(1000);
+				ymz_usleep(1000);
 			}
 			int rc = 0;
+			ymz_spu_join_t cause = 0, status = 0;
+#if defined(__PSL1GHT__)
+			if (!exited) rc = sysSpuThreadGroupTerminate(group, 0);
+			if (!rc) sysSpuThreadGroupJoin(group, &cause, &status);
+#else
 			if (!exited) rc = sys_spu_thread_group_terminate(group, 0);
-			int cause = 0, status = 0;
 			if (!rc) sys_spu_thread_group_join(group, &cause, &status);
+#endif
 			started = false;
 		}
+#if defined(__PSL1GHT__)
+		if (group_ok) { sysSpuThreadGroupDestroy(group); group_ok = false; }
+		if (image_ok) { sysSpuImageClose(&image); image_ok = false; }
+#else
 		if (group_ok) { sys_spu_thread_group_destroy(group); group_ok = false; }
 		if (image_ok) { sys_spu_image_close(&image); image_ok = false; }
+#endif
 	}
 
 	bool init(uint32_t mode, UINT8 *rom, INT32 rom_length, uint32_t rate_from) {
@@ -228,6 +267,35 @@ struct YmzSpuRuntime {
 		g_ymz_spu_setup.ch_backing_ea    = (uint32_t)(uintptr_t)g_ymz_spu_back;
 		g_ymz_spu_setup.state_blob_ea    = (uint32_t)(uintptr_t)&g_ymz_spu_state;
 
+#if defined(__PSL1GHT__)
+		(void)sysSpuInitialize(6, 0);
+		int rc = sysSpuImageImport(&image, (const void *)ymz770_spu_image, SPU_IMAGE_PROTECT);
+		if (rc) { shutdown(); return false; }
+		image_ok = true;
+
+		sysSpuThreadGroupAttribute ga;
+		sysSpuThreadGroupAttributeInitialize(ga);
+		sysSpuThreadGroupAttributeName(ga, "ymz770-spu");
+		rc = sysSpuThreadGroupCreate(&group, 1, 100, &ga);
+		if (rc) { shutdown(); return false; }
+		group_ok = true;
+
+		sysSpuThreadAttribute ta;
+		sysSpuThreadAttributeInitialize(ta);
+		sysSpuThreadAttributeName(ta, "ymz770-spu-0");
+		sysSpuThreadArgument args;
+		sysSpuThreadArgumentInitialize(args);
+		args.arg0 = (uint64_t)(uintptr_t)&g_ymz_spu_bell;
+		args.arg1 = (uint64_t)(uintptr_t)&g_ymz_spu_echo;
+		args.arg2 = (uint64_t)(uintptr_t)&g_ymz_spu_setup;
+		rc = sysSpuThreadInitialize(&thread, group, 0, &image, &ta, &args);
+		if (rc) { shutdown(); return false; }
+
+		release_fence();
+		rc = sysSpuThreadGroupStart(group);
+		if (rc) { shutdown(); return false; }
+		started = true;
+#else
 		int rc = sys_spu_image_import(&image, (void *)ymz770_spu_image, SYS_SPU_IMAGE_DIRECT);
 		if (rc) { shutdown(); return false; }
 		image_ok = true;
@@ -254,12 +322,13 @@ struct YmzSpuRuntime {
 		rc = sys_spu_thread_group_start(group);
 		if (rc) { shutdown(); return false; }
 		started = true;
+#endif
 
-		uint64_t t0 = sys_time_get_system_time();
+		uint64_t t0 = ymz_sys_time_us();
 		bool running = false;
-		while (sys_time_get_system_time() - t0 < 2000000ULL) {
+		while (ymz_sys_time_us() - t0 < 2000000ULL) {
 			if (g_ymz_spu_echo.state == YMZ_SPU_RUNNING) { running = true; break; }
-			sys_timer_usleep(100);
+			ymz_usleep(100);
 		}
 		acquire_fence();
 		if (!running || g_ymz_spu_echo.status != 0u) {

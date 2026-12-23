@@ -18,10 +18,65 @@
 #include <string.h>
 #include <fcntl.h>
 #include <unistd.h>
+#if defined(__PSL1GHT__)
+#include <ppu-types.h>
+#include <ppu-lv2.h>
+#include <sys/memory.h>
+#include <lv2/memory.h>
+#include <sys/thread.h>
+#include <lv2/thread.h>
+#include <sys/event_queue.h>
+#include <sys/systime.h>
+
+#ifndef SYS_MEMORY_PAGE_FAULT_NOTIFICATION_SPU_ALLOW
+#define SYS_MEMORY_PAGE_FAULT_NOTIFICATION_SPU_ALLOW 0x0000000000010000ULL
+#endif
+#ifndef SYS_MEMORY_PAGE_FAULT_CAUSE_NON_MAPPED
+#define SYS_MEMORY_PAGE_FAULT_CAUSE_NON_MAPPED 0x00000002U
+#endif
+#ifndef SYS_MEMORY_GRANULARITY_1M
+#define SYS_MEMORY_GRANULARITY_1M SYS_MEMORY_PAGE_SIZE_1M
+#endif
+#define SH3_FM_MEM_ID_INVALID ((sys_mem_id_t)0xFFFFFFFFu)
+#define SH3_FM_PF_GET_ADDRESS(ev)   ((ev).data_1)
+#define SH3_FM_PF_GET_TARGET_ID(ev) ((ev).data_2 & 0xffffffffU)
+#define SH3_FM_PF_GET_CAUSE(ev)     ((ev).data_3 & 0x3U)
+#define SH3_FM_PF_GET_TYPE(ev)      ((ev).data_2 >> 32)
+
+typedef sys_mem_addr_t sh3_fm_addr_t;
+typedef sys_mem_id_t   sh3_fm_mem_t;
+typedef struct {
+    uint64_t gpr[32];
+    uint32_t cr;
+    uint32_t rsv1;
+    uint64_t xer;
+    uint64_t lr;
+    uint64_t ctr;
+    uint64_t pc;
+} sh3_fm_icontext_t;
+
+static inline s32 sh3_fm_enable_pf_notify(sh3_fm_addr_t start, sys_event_queue_t q) {
+    lv2syscall2(327, (u64)start, (u64)q);
+    return_to_user_prog(s32);
+}
+static inline s32 sh3_fm_get_pf_context(u32 tid, sh3_fm_icontext_t *ctx) {
+    lv2syscall2(58, (u64)tid, (u64)(uintptr_t)ctx);
+    return_to_user_prog(s32);
+}
+#else
 #include <sys/memory.h>
 #include <sys/ppu_thread.h>
 #include <sys/event.h>
 #include <sys/timer.h>
+#define SH3_FM_MEM_ID_INVALID SYS_MEMORY_ID_INVALID
+#define SH3_FM_PF_GET_ADDRESS(ev)   SYS_MEMORY_PAGE_FAULT_GET_ADDRESS(ev)
+#define SH3_FM_PF_GET_TARGET_ID(ev) SYS_MEMORY_PAGE_FAULT_GET_TARGET_ID(ev)
+#define SH3_FM_PF_GET_CAUSE(ev)     SYS_MEMORY_PAGE_FAULT_GET_CAUSE(ev)
+#define SH3_FM_PF_GET_TYPE(ev)      SYS_MEMORY_PAGE_FAULT_GET_TYPE(ev)
+typedef sys_addr_t                sh3_fm_addr_t;
+typedef sys_memory_t              sh3_fm_mem_t;
+typedef sys_ppu_thread_icontext_t sh3_fm_icontext_t;
+#endif
 
 #define SH3_FM_WINDOW_SIZE   0x20000000u /* 512 MiB sparse virtual window */
 #define SH3_FM_WINDOW_ALIGN  0x10000000u /* 256 MiB LV2 segment alignment */
@@ -45,14 +100,14 @@ struct Sh3FastmemState {
     int ready;
     volatile int stop;
 
-    sys_addr_t        win;
+    sh3_fm_addr_t     win;
     sys_event_queue_t queue;
     sys_ppu_thread_t  mon_tid;
     int               queue_ok;
     int               mon_ok;
 
-    sys_memory_t      ram_id;
-    sys_memory_t      rom_id;
+    sh3_fm_mem_t      ram_id;
+    sh3_fm_mem_t      rom_id;
     uint32_t          ram_bytes;
     uint32_t          rom_bytes;
     int               ram_mapped_0;
@@ -180,22 +235,34 @@ static void sh3_fm_log(const char *msg, int trunc) {
     close(fd);
 }
 
+#if defined(__PSL1GHT__)
+static void sh3_fm_monitor_entry(void *arg) {
+#else
 static void sh3_fm_monitor_entry(uint64_t arg) {
+#endif
     (void)arg;
     while (!g_sh3_fm.stop) {
         sys_event_t ev;
+#if defined(__PSL1GHT__)
+        int rc = sysEventQueueReceive(g_sh3_fm.queue, &ev, 50000); /* 50 ms poll */
+#else
         int rc = sys_event_queue_receive(g_sh3_fm.queue, &ev, 50000); /* 50 ms poll */
+#endif
         if (rc != 0) continue;
 
-        uint64_t faddr = SYS_MEMORY_PAGE_FAULT_GET_ADDRESS(ev);
-        uint32_t tid   = (uint32_t)SYS_MEMORY_PAGE_FAULT_GET_TARGET_ID(ev);
-        uint32_t cause = (uint32_t)SYS_MEMORY_PAGE_FAULT_GET_CAUSE(ev);
-        uint32_t type  = (uint32_t)SYS_MEMORY_PAGE_FAULT_GET_TYPE(ev);
+        uint64_t faddr = SH3_FM_PF_GET_ADDRESS(ev);
+        uint32_t tid   = (uint32_t)SH3_FM_PF_GET_TARGET_ID(ev);
+        uint32_t cause = (uint32_t)SH3_FM_PF_GET_CAUSE(ev);
+        uint32_t type  = (uint32_t)SH3_FM_PF_GET_TYPE(ev);
         g_sh3_fm.faults++;
 
-        sys_ppu_thread_icontext_t ctx;
+        sh3_fm_icontext_t ctx;
         memset(&ctx, 0, sizeof(ctx));
+#if defined(__PSL1GHT__)
+        int crc = sh3_fm_get_pf_context(tid, &ctx);
+#else
         int crc = sys_ppu_thread_get_page_fault_context(tid, &ctx);
+#endif
 
         if (crc == 0 && cause == SYS_MEMORY_PAGE_FAULT_CAUSE_NON_MAPPED) {
             uint32_t pc = (uint32_t)ctx.pc;
@@ -208,7 +275,11 @@ static void sh3_fm_monitor_entry(uint64_t arg) {
                 s->patched = 1u;
                 sh3_fm_learn(s->guest_pc);
                 g_sh3_fm.patches++;
+#if defined(__PSL1GHT__)
+                sysThreadRecoverPageFault(tid);
+#else
                 sys_ppu_thread_recover_page_fault(tid);
+#endif
                 continue;
             }
         }
@@ -225,7 +296,11 @@ static void sh3_fm_monitor_entry(uint64_t arg) {
             sh3_fm_log(buf, 0);
         }
     }
+#if defined(__PSL1GHT__)
+    sysThreadExit(0);
+#else
     sys_ppu_thread_exit(0);
+#endif
 }
 
 static void sh3_fastmem_shutdown(void) {
@@ -233,36 +308,68 @@ static void sh3_fastmem_shutdown(void) {
     if (g_sh3_fm.mon_ok) {
         g_sh3_fm.stop = 1;
         uint64_t exit_val = 0;
+#if defined(__PSL1GHT__)
+        sysThreadJoin(g_sh3_fm.mon_tid, (u64 *)&exit_val);
+#else
         sys_ppu_thread_join(g_sh3_fm.mon_tid, &exit_val);
+#endif
         g_sh3_fm.mon_ok = 0;
     }
-    sys_memory_t dummy = 0;
+    sh3_fm_mem_t dummy = 0;
     if (g_sh3_fm.ram_mapped_0) {
+#if defined(__PSL1GHT__)
+        sysMMapperUnmapMemory(g_sh3_fm.win + 0x0C000000u, &dummy);
+#else
         sys_mmapper_unmap_memory(g_sh3_fm.win + 0x0C000000u, &dummy);
+#endif
         g_sh3_fm.ram_mapped_0 = 0;
     }
     if (g_sh3_fm.ram_mapped_1) {
+#if defined(__PSL1GHT__)
+        sysMMapperUnmapMemory(g_sh3_fm.win + 0x0C800000u, &dummy);
+#else
         sys_mmapper_unmap_memory(g_sh3_fm.win + 0x0C800000u, &dummy);
+#endif
         g_sh3_fm.ram_mapped_1 = 0;
     }
     if (g_sh3_fm.rom_mapped) {
+#if defined(__PSL1GHT__)
+        sysMMapperUnmapMemory(g_sh3_fm.win + 0x00000000u, &dummy);
+#else
         sys_mmapper_unmap_memory(g_sh3_fm.win + 0x00000000u, &dummy);
+#endif
         g_sh3_fm.rom_mapped = 0;
     }
-    if (g_sh3_fm.ram_id != SYS_MEMORY_ID_INVALID && g_sh3_fm.ram_id != 0) {
+    if (g_sh3_fm.ram_id != SH3_FM_MEM_ID_INVALID && g_sh3_fm.ram_id != 0) {
+#if defined(__PSL1GHT__)
+        sysMMapperFreeMemory(g_sh3_fm.ram_id);
+#else
         sys_mmapper_free_memory(g_sh3_fm.ram_id);
-        g_sh3_fm.ram_id = SYS_MEMORY_ID_INVALID;
+#endif
+        g_sh3_fm.ram_id = SH3_FM_MEM_ID_INVALID;
     }
-    if (g_sh3_fm.rom_id != SYS_MEMORY_ID_INVALID && g_sh3_fm.rom_id != 0) {
+    if (g_sh3_fm.rom_id != SH3_FM_MEM_ID_INVALID && g_sh3_fm.rom_id != 0) {
+#if defined(__PSL1GHT__)
+        sysMMapperFreeMemory(g_sh3_fm.rom_id);
+#else
         sys_mmapper_free_memory(g_sh3_fm.rom_id);
-        g_sh3_fm.rom_id = SYS_MEMORY_ID_INVALID;
+#endif
+        g_sh3_fm.rom_id = SH3_FM_MEM_ID_INVALID;
     }
     if (g_sh3_fm.win) {
+#if defined(__PSL1GHT__)
+        sysMMapperFreeAddress(g_sh3_fm.win);
+#else
         sys_mmapper_free_address(g_sh3_fm.win);
+#endif
         g_sh3_fm.win = 0;
     }
     if (g_sh3_fm.queue_ok) {
+#if defined(__PSL1GHT__)
+        sysEventQueueDestroy(g_sh3_fm.queue, 0);
+#else
         sys_event_queue_destroy(g_sh3_fm.queue, 0);
+#endif
         g_sh3_fm.queue_ok = 0;
     }
     g_sh3_fm.ram_ptr = NULL;
@@ -275,66 +382,106 @@ static int sh3_fastmem_init(uint32_t ram_bytes, uint32_t rom_bytes,
                             uint8_t **ram_out, uint8_t **rom_out) {
     sh3_fastmem_shutdown();
     memset(&g_sh3_fm, 0, sizeof(g_sh3_fm));
-    g_sh3_fm.ram_id = SYS_MEMORY_ID_INVALID;
-    g_sh3_fm.rom_id = SYS_MEMORY_ID_INVALID;
+    g_sh3_fm.ram_id = SH3_FM_MEM_ID_INVALID;
+    g_sh3_fm.rom_id = SH3_FM_MEM_ID_INVALID;
 
     if ((ram_bytes != 0x00800000u && ram_bytes != 0x01000000u) || rom_bytes != 0x00400000u)
         return 0;
 
+#if defined(__PSL1GHT__)
+    sys_event_queue_attr_t qa;
+    memset(&qa, 0, sizeof(qa));
+    qa.attr_protocol = SYS_EVENT_QUEUE_PRIO;
+    qa.type = SYS_EVENT_QUEUE_PPU;
+    strncpy(qa.name, "sh3fm", sizeof(qa.name) - 1);
+    if (sysEventQueueCreate(&g_sh3_fm.queue, &qa, SYS_EVENT_QUEUE_KEY_LOCAL, 16) != 0) {
+#else
     sys_event_queue_attribute_t qa;
     sys_event_queue_attribute_initialize(qa);
     qa.attr_protocol = SYS_SYNC_PRIORITY;
     qa.type = SYS_PPU_QUEUE;
     strncpy(qa.name, "sh3fm", sizeof(qa.name) - 1);
     if (sys_event_queue_create(&g_sh3_fm.queue, &qa, SYS_EVENT_QUEUE_LOCAL, 16) != 0) {
+#endif
         sh3_fastmem_shutdown();
         return 0;
     }
     g_sh3_fm.queue_ok = 1;
 
-    /* Exact flag combination proven by T1 on 192.168.2.185 */
+    /* Exact flag combination proven by T1 on 192.168.2.185 (0x1040A) */
     const uint64_t win_flags = SYS_MEMORY_PAGE_SIZE_1M
                              | SYS_MEMORY_ACCESS_RIGHT_PPU_THR
                              | SYS_MEMORY_ACCESS_RIGHT_SPU_THR
                              | SYS_MEMORY_PAGE_FAULT_NOTIFICATION_SPU_ALLOW;
+#if defined(__PSL1GHT__)
+    if (sysMMapperAllocateAddress(SH3_FM_WINDOW_SIZE, win_flags,
+                                  SH3_FM_WINDOW_ALIGN, &g_sh3_fm.win) != 0) {
+#else
     if (sys_mmapper_allocate_address(SH3_FM_WINDOW_SIZE, win_flags,
                                      SH3_FM_WINDOW_ALIGN, &g_sh3_fm.win) != 0) {
+#endif
         sh3_fastmem_shutdown();
         return 0;
     }
+#if defined(__PSL1GHT__)
+    if (sh3_fm_enable_pf_notify(g_sh3_fm.win, g_sh3_fm.queue) != 0) {
+#else
     if (sys_mmapper_enable_page_fault_notification(g_sh3_fm.win, g_sh3_fm.queue) != 0) {
+#endif
         sh3_fastmem_shutdown();
         return 0;
     }
 
+#if defined(__PSL1GHT__)
+    if (sysMMapperAllocateMemory(ram_bytes, SYS_MEMORY_GRANULARITY_1M, &g_sh3_fm.ram_id) != 0 ||
+        sysMMapperAllocateMemory(rom_bytes, SYS_MEMORY_GRANULARITY_1M, &g_sh3_fm.rom_id) != 0) {
+#else
     if (sys_mmapper_allocate_memory(ram_bytes, SYS_MEMORY_GRANULARITY_1M, &g_sh3_fm.ram_id) != 0 ||
         sys_mmapper_allocate_memory(rom_bytes, SYS_MEMORY_GRANULARITY_1M, &g_sh3_fm.rom_id) != 0) {
+#endif
         sh3_fastmem_shutdown();
         return 0;
     }
 
+#if defined(__PSL1GHT__)
+    if (sysMMapperMapMemory(g_sh3_fm.win + 0x0C000000u, g_sh3_fm.ram_id, SYS_MEMORY_PROT_READ_WRITE) != 0) {
+#else
     if (sys_mmapper_map_memory(g_sh3_fm.win + 0x0C000000u, g_sh3_fm.ram_id, SYS_MEMORY_PROT_READ_WRITE) != 0) {
+#endif
         sh3_fastmem_shutdown();
         return 0;
     }
     g_sh3_fm.ram_mapped_0 = 1;
 
     if (ram_bytes == 0x00800000u) {
+#if defined(__PSL1GHT__)
+        if (sysMMapperMapMemory(g_sh3_fm.win + 0x0C800000u, g_sh3_fm.ram_id, SYS_MEMORY_PROT_READ_WRITE) != 0) {
+#else
         if (sys_mmapper_map_memory(g_sh3_fm.win + 0x0C800000u, g_sh3_fm.ram_id, SYS_MEMORY_PROT_READ_WRITE) != 0) {
+#endif
             sh3_fastmem_shutdown();
             return 0;
         }
         g_sh3_fm.ram_mapped_1 = 1;
     }
 
+#if defined(__PSL1GHT__)
+    if (sysMMapperMapMemory(g_sh3_fm.win + 0x00000000u, g_sh3_fm.rom_id, SYS_MEMORY_PROT_READ_WRITE) != 0) {
+#else
     if (sys_mmapper_map_memory(g_sh3_fm.win + 0x00000000u, g_sh3_fm.rom_id, SYS_MEMORY_PROT_READ_WRITE) != 0) {
+#endif
         sh3_fastmem_shutdown();
         return 0;
     }
     g_sh3_fm.rom_mapped = 1;
 
+#if defined(__PSL1GHT__)
+    if (sysThreadCreate(&g_sh3_fm.mon_tid, sh3_fm_monitor_entry, NULL,
+                        990, 0x10000, THREAD_JOINABLE, (char *)"sh3_fm_mon") != 0) {
+#else
     if (sys_ppu_thread_create(&g_sh3_fm.mon_tid, sh3_fm_monitor_entry, 0,
                               990, 0x10000, SYS_PPU_THREAD_CREATE_JOINABLE, "sh3_fm_mon") != 0) {
+#endif
         sh3_fastmem_shutdown();
         return 0;
     }
