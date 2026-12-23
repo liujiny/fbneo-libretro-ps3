@@ -12,6 +12,8 @@ PPU="$WINE /usr/local/cell/host-win32/ppu/bin"
 JOBS="${JOBS:-$(nproc)}"
 
 CF="${CF:--O3 -mcpu=cell -mtune=cell -maltivec -mabi=altivec -fstrict-aliasing -fomit-frame-pointer -ffast-math -mminimal-toc -std=gnu++98 -fvisibility=hidden}"
+CCF="${CCF:-${CF//-std=gnu++98/-std=gnu99}}"
+CC_MODE="${CC_MODE:-auto}"
 BASEINC="-I/usr/local/cell/target/ppu/include -I/usr/local/cell/target/ppu/include/PSGL -Itools/sh3rec -Istandalone/gen_hot -Istandalone/gen -Istandalone/runtime -Isrc/burner/win32 -Isrc/burner/libretro/libretro-common/include -Isrc/burner/libretro -Isrc/burn -Isrc/cpu -Isrc/cpu/sh4 -Isrc/cpu/tlcs900 -Isrc/burn/snd -Isrc/burn/devices -Isrc/intf -Isrc/intf/input -Isrc/intf/cd -Isrc/intf/audio -Isrc/burner -Isrc/dep/libs/zlib -Isrc/dep/generated"
 INC="${INC:-$BASEINC}"
 BASEDEF="-D__PS3__ -D__LIBRETRO__ -DWORDS_BIGENDIAN -DFRONTEND_SUPPORTS_RGB565=1 -DFBNEO_DEFAULT_AUDIO_RATE=44100 -DPS3_MEMORY_DIAGNOSTIC=1 -DPS3_MEMORY_POOL_SIZE_MB=8 -DPS3_NATIVE_MEMORY=1 -DPS3_PGM_MASK_FILE_CACHE=1 -DPS3_PGM_COLOR_FILE_CACHE=1"
@@ -21,6 +23,16 @@ mkdir -p "$OUT"
 
 compile_one() {
   local src="$1" obj="$2"
+  local compiler="$PPU/ppu-lv2-g++.exe"
+  local flags="$CF"
+  if [ "$CC_MODE" = "auto" ]; then
+    case "$src" in
+      *.c)
+        compiler="$PPU/ppu-lv2-gcc.exe"
+        flags="$CCF"
+        ;;
+    esac
+  fi
   if [ "${SKIP_EXISTING:-0}" = "1" ] && [ -s "$OUT/$obj" ] && [ "$OUT/$obj" -nt "$src" ]; then
     echo "$obj already compiled and up to date (reusing)"
     return 0
@@ -30,7 +42,7 @@ compile_one() {
   while [ $attempt -lt 3 ] && [ $rc -ne 0 ]; do
     attempt=$((attempt + 1))
     docker run --rm -v "$SDK:/usr/local/cell:ro" -v "$ROOT:/work" -w /work "$IMAGE" \
-      $PPU/ppu-lv2-g++.exe -c -o "$OUT/$obj" "$src" $CF $DEF $INC \
+      $compiler -c -o "$OUT/$obj" "$src" $flags $DEF $INC \
       > "$OUT/$obj.log" 2>&1
     rc=$?
     if [ $rc -ne 0 ]; then

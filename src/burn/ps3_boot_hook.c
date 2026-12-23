@@ -2,6 +2,16 @@
 #include <string.h>
 #include <stdio.h>
 
+#ifndef PS3_TITLE_ID
+#ifdef PS3_TITLE_ID_TOKEN
+#define PS3_TITLE_STR_HELPER(x) #x
+#define PS3_TITLE_STR(x) PS3_TITLE_STR_HELPER(x)
+#define PS3_TITLE_ID PS3_TITLE_STR(PS3_TITLE_ID_TOKEN)
+#else
+#define PS3_TITLE_ID "SSNE10001"
+#endif
+#endif
+
 typedef struct {
     unsigned int hddFreeSizeKB;
     unsigned int sizeKB;
@@ -29,7 +39,7 @@ int __wrap_cellGameBootCheck(unsigned int *type, unsigned int *attributes, CellG
             size->sizeKB = 100000;
             size->sysSizeKB = 0;
         }
-        if (dirName) strcpy(dirName, "SSNE10001");
+        if (dirName) strcpy(dirName, PS3_TITLE_ID);
         return 0;
     }
     return ret;
@@ -42,8 +52,8 @@ int __wrap_cellGameContentPermit(char *content_info_path, char *usrDirPath)
         ret = __real_cellGameContentPermit(content_info_path, usrDirPath);
     }
     if (ret < 0 || !usrDirPath || usrDirPath[0] == '\0') {
-        if (content_info_path) strcpy(content_info_path, "/dev_hdd0/game/SSNE10001");
-        if (usrDirPath) strcpy(usrDirPath, "/dev_hdd0/game/SSNE10001/USRDIR");
+        if (content_info_path) strcpy(content_info_path, "/dev_hdd0/game/" PS3_TITLE_ID);
+        if (usrDirPath) strcpy(usrDirPath, "/dev_hdd0/game/" PS3_TITLE_ID "/USRDIR");
         return 0;
     }
     return ret;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Direct entry-point hook for RetroArch PSL1GHT savestate calls.
+"""Direct entry-point hook for RetroArch PS3 (Cell SDK) savestate calls.
 
 Hooks .content_save_state and .content_load_state to branch directly to our zero-heap
 streaming wrappers (.__wrap_content_save_state and .__wrap_content_load_state).
