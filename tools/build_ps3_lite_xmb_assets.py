@@ -42,6 +42,18 @@ EXTRA_PLAYLIST_ICONS = {
     "FBNeo - Arcade Games-content.png",
     "MAME.png",
     "MAME-content.png",
+    "MAME 2003-Plus.png",
+    "MAME 2003-Plus-content.png",
+    "MAME 2003.png",
+    "MAME 2003-content.png",
+    "SNK - Neo Geo.png",
+    "SNK - Neo Geo-content.png",
+    "Capcom - CP System I.png",
+    "Capcom - CP System I-content.png",
+    "Capcom - CP System II.png",
+    "Capcom - CP System II-content.png",
+    "Capcom - CP System III.png",
+    "Capcom - CP System III-content.png",
     "Cave.png",
     "Cave-content.png",
     "FinalBurn Neo.png",
@@ -51,8 +63,8 @@ EXTRA_PLAYLIST_ICONS = {
 }
 
 
-def collect_xmb_ui_pngs() -> set:
-    xmb_c = RETROARCH_ORIG / "menu/drivers/xmb.c"
+def collect_xmb_ui_pngs(ra_dir: Path = RETROARCH_ORIG) -> set:
+    xmb_c = ra_dir / "menu/drivers/xmb.c"
     if xmb_c.exists():
         txt = xmb_c.read_text(encoding="utf-8", errors="replace")
         m = re.search(r"static const char \*xmb_texture_path\(unsigned id\)(.*?)\n\}", txt, re.S)
@@ -60,11 +72,27 @@ def collect_xmb_ui_pngs() -> set:
             found = set(re.findall(r'"([^"]+\.png)"', m.group(1)))
             if len(found) >= 80:
                 return found | EXTRA_PLAYLIST_ICONS
-    # Fallback minimal core set if RetroArch_Orig is not present
+    # Fallback minimal core set if RetroArch dir is not present
     return EXTRA_PLAYLIST_ICONS
 
 
-def collect_chinese_unicodes(include_gb2312_l2: bool = False) -> set:
+def _extract_c_octal_utf8_chars(txt: str) -> set[int]:
+    """Decode C octal-escaped UTF-8 strings (used by RetroArch 1.22+ intl/msg_hash_*.h)."""
+    out: set[int] = set()
+    # Match contiguous sequences of 3-digit octal escapes and decode as UTF-8
+    for m in re.finditer(r'(?:\\[0-3][0-7]{2})+', txt):
+        raw = bytes(int(tok, 8) for tok in m.group(0).split("\\") if tok)
+        try:
+            s = raw.decode("utf-8", errors="ignore")
+        except Exception:
+            continue
+        for ch in s:
+            if ord(ch) >= 0x20:
+                out.add(ord(ch))
+    return out
+
+
+def collect_chinese_unicodes(include_gb2312_l2: bool = False, ra_dir: Path = RETROARCH_ORIG) -> set:
     keep = set(range(0x20, 0x7F))
     keep.update(range(0xA0, 0x100))
     keep.update(range(0x2000, 0x2070))  # General punctuation
@@ -73,15 +101,17 @@ def collect_chinese_unicodes(include_gb2312_l2: bool = False) -> set:
     keep.update(range(0x3000, 0x3040))  # CJK symbols & punctuation
     keep.update(range(0xFF00, 0xFF60))  # Fullwidth ASCII & punctuation
 
-    # All strings from RetroArch Simplified Chinese translations
-    for p in (
-        RETROARCH_ORIG / "intl/msg_hash_chs.h",
-        RETROARCH_ORIG / "intl/msg_hash_chs.c",
-    ):
-        if p.exists():
-            for ch in p.read_text(encoding="utf-8", errors="replace"):
-                if ord(ch) >= 0x20:
-                    keep.add(ord(ch))
+    # All strings from RetroArch Simplified Chinese translations (raw UTF-8 & C octal escapes)
+    for base in (ra_dir, RETROARCH_ORIG):
+        for rel in ("intl/msg_hash_chs.h", "intl/msg_hash_chs.c"):
+            p = base / rel
+            if p.exists():
+                txt = p.read_text(encoding="utf-8", errors="replace")
+                for ch in txt:
+                    if ord(ch) >= 0x20:
+                        keep.add(ord(ch))
+                if "\\" in txt:
+                    keep.update(_extract_c_octal_utf8_chars(txt))
 
     # All real UTF-8 Chinese strings embedded in built PS3 ELF (if present)
     for elf_path in (
@@ -132,6 +162,8 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--zip", type=Path, default=DEFAULT_ZIP, help="Path to retroarch-assets-master.zip")
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT, help="Output assets root directory")
+    ap.add_argument("--retroarch-dir", type=Path, default=RETROARCH_ORIG,
+                    help="RetroArch source dir for xmb.c & intl/msg_hash_chs.h")
     ap.add_argument("--icon-size", type=int, default=64, choices=(64, 128),
                     help="Target power-of-two XMB icon size (default: 64 for max VRAM headroom)")
     ap.add_argument("--gb2312-full", action="store_true",
@@ -151,7 +183,7 @@ def main() -> None:
 
     # 1. Build slim Simplified Chinese TTF
     orig_cfb = zf.read(ZIP_PREFIX + "pkg/chinese-fallback-font.ttf")
-    unicodes = collect_chinese_unicodes(include_gb2312_l2=args.gb2312_full)
+    unicodes = collect_chinese_unicodes(include_gb2312_l2=args.gb2312_full, ra_dir=args.retroarch_dir)
     slim_ttf = build_subset_font(orig_cfb, unicodes)
 
     # Write slim Chinese font to pkg/chinese-fallback-font.ttf, xmb/monochrome/font.ttf, and pkg/osd-font.ttf
@@ -162,7 +194,7 @@ def main() -> None:
     (pkg_dir / "fallback-font.ttf").write_bytes(slim_ttf)
 
     # 2. Extract & downscale needed XMB monochrome PNGs
-    wanted_pngs = collect_xmb_ui_pngs()
+    wanted_pngs = collect_xmb_ui_pngs(ra_dir=args.retroarch_dir)
     count_icons = 0
     count_256 = 0
     orig_tex_bytes = 0
