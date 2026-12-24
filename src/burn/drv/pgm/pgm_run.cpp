@@ -542,7 +542,7 @@ static UINT32 g_ps3_color_cache_errors = 0;
 
 UINT8 g_ps3_color_set_rr[PGM_PS3_COLOR_CACHE_SETS];
 
-#if defined(__PSL1GHT__)
+#if defined(__PSL1GHT__) && PS3_KOV2_PROFILE
 int g_kov2_prof_active = 0;
 UINT64 g_kov2_prof_spr_tb = 0;
 UINT64 g_kov2_prof_bg_tb = 0;
@@ -2023,7 +2023,9 @@ INT32 pgmInit()
 #if defined(__PSL1GHT__)
 	g_ps3_pgm_dma_ok = 0;
 	g_ps3_pgm_dma_fail = 0;
+#if PS3_KOV2_PROFILE
 	kov2_prof_reset(strcmp(BurnDrvGetTextA(DRV_NAME), "kov2") == 0 ? 1 : 0);
+#endif
 #endif
 
 	return 0;
@@ -2031,7 +2033,7 @@ INT32 pgmInit()
 
 INT32 pgmExit()
 {
-#if defined(__PSL1GHT__)
+#if defined(__PSL1GHT__) && PS3_KOV2_PROFILE
 	g_kov2_prof_active = 0;
 #endif
 	pgmExitDraw();
@@ -2216,7 +2218,7 @@ INT32 pgmFrame()
 #endif
 		nCyclesTotal[2] = ARM7_CYCS_PER_FRAME;
 
-#if defined(__PSL1GHT__)
+#if defined(__PSL1GHT__) && PS3_KOV2_PROFILE
 		UINT64 f_t0 = g_kov2_prof_active ? kov2_tb_now() : 0;
 		if (g_kov2_prof_active) {
 			for (INT32 i = 0; i < nInterleave; i++)
@@ -2252,7 +2254,7 @@ INT32 pgmFrame()
 				if (nEnableArm7) CPU_RUN_SYNCINT(2, Arm7);
 			}
 		}
-#if defined(__PSL1GHT__)
+#if defined(__PSL1GHT__) && PS3_KOV2_PROFILE
 		UINT64 s_t0 = g_kov2_prof_active ? kov2_tb_now() : 0;
 		BurnTimerEndFrame(nCyclesTotal[1]);
 		ics2115_update(nBurnSoundLen);

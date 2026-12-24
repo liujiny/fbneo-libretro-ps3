@@ -26,7 +26,7 @@ OUT_DIR = ROOT / "build-psl1ght-cv1k"
 SPU_EPIC12_DIR = ROOT / "build-epic12-spu-bell"
 SPU_YMZ_DIR = ROOT / "build-ymz770-spu"
 RA_DIR = Path(os.environ.get("RETROARCH_PSL1GHT_DIR", str(ROOT.parent / "retroarch-ps3-unified")))
-IMAGE = "ps3dev-gcc13:rsxfix"
+IMAGE = "ps3dev-official:psl1ght-2a8bcd3"
 
 CORE_ARCHIVE = "libcv1k_core_psl1ght.a"
 ELF_NAME = "fbneo_cv1k_libretro_psl1ght.elf"
@@ -273,7 +273,7 @@ def main() -> None:
         "-DSH3_DRC_BLOCK_LINK=1",
         "-DCV1K_NO_AUTOBOOT=1",
         "-include", "build-psl1ght-cv1k/cv1k_git_version.h",
-        "-I/opt/ps3dev-gcc13/ppu/include",
+        "-I/opt/ps3dev-official/ppu/include",
         "-Ibuild-psl1ght-cv1k",
         "-Isrc/burner/win32",
         "-Isrc/burner/libretro/libretro-common/include",
@@ -298,9 +298,9 @@ def main() -> None:
 
     all_tus = BASE_TUS + HOT_TUS
     mk_lines = [
-        "PPU_CC := /opt/ps3dev-gcc13/ppu/bin/ppu-gcc",
-        "PPU_CXX := /opt/ps3dev-gcc13/ppu/bin/ppu-g++",
-        "PPU_AR := /opt/ps3dev-gcc13/ppu/bin/ppu-ar",
+        "PPU_CC := /opt/ps3dev-official/ppu/bin/ppu-gcc",
+        "PPU_CXX := /opt/ps3dev-official/ppu/bin/ppu-g++",
+        "PPU_AR := /opt/ps3dev-official/ppu/bin/ppu-ar",
         f"COMMON_FLAGS := {flags_str}",
         "CFLAGS := $(COMMON_FLAGS) -std=gnu99 -Wno-char-subscripts",
         "CXXFLAGS := $(COMMON_FLAGS) -std=gnu++98 -Wno-write-strings -Wno-narrowing -Wno-unused-value",
@@ -365,17 +365,17 @@ def main() -> None:
     )
     link_cmd = (
         "set -e\n"
-        f"/opt/ps3dev-gcc13/ppu/bin/ppu-g++ -o /fbneo/build-psl1ght-cv1k/{ELF_NAME} "
+        f"/opt/ps3dev-official/ppu/bin/ppu-g++ -o /fbneo/build-psl1ght-cv1k/{ELF_NAME} "
         "-D__PSL1GHT__ -D__PS3__ -mcpu=cell -mno-sum-in-toc -fno-data-sections -fno-merge-constants "
         "-Wl,--no-toc-sort "
-        "-L/ra -L/opt/ps3dev-gcc13/portlibs/ppu/lib "
+        "-L/ra -L/opt/ps3dev-official/portlibs/ppu/lib "
         f"{' '.join(ra_objs)} "
         f"/fbneo/build-psl1ght-cv1k/{CORE_ARCHIVE} "
         f"{psl1ght_libs}\n"
-        f"/opt/ps3dev-gcc13/ppu/bin/ppu-strip /fbneo/build-psl1ght-cv1k/{ELF_NAME} "
+        f"/opt/ps3dev-official/ppu/bin/ppu-strip /fbneo/build-psl1ght-cv1k/{ELF_NAME} "
         f"-o /fbneo/build-psl1ght-cv1k/{ELF_NAME}.stripped\n"
-        f"/opt/ps3dev-gcc13/bin/sprxlinker /fbneo/build-psl1ght-cv1k/{ELF_NAME}.stripped\n"
-        f"/opt/ps3dev-gcc13/bin/make_self /fbneo/build-psl1ght-cv1k/{ELF_NAME}.stripped "
+        f"/opt/ps3dev-official/bin/sprxlinker /fbneo/build-psl1ght-cv1k/{ELF_NAME}.stripped\n"
+        f"/opt/ps3dev-official/bin/make_self /fbneo/build-psl1ght-cv1k/{ELF_NAME}.stripped "
         f"/fbneo/build-psl1ght-cv1k/{SELF_NAME}\n"
         f"rm -f /fbneo/build-psl1ght-cv1k/{ELF_NAME}.stripped\n"
         f"chmod 666 /fbneo/build-psl1ght-cv1k/{ELF_NAME} /fbneo/build-psl1ght-cv1k/{SELF_NAME}\n"

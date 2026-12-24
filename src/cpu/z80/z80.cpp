@@ -109,6 +109,7 @@ static Z80ReadProgHandler Z80ProgramRead;
 static Z80WriteProgHandler Z80ProgramWrite;
 static Z80ReadOpHandler Z80CPUReadOp;
 static Z80ReadOpArgHandler Z80CPUReadOpArg;
+extern UINT8 **g_z80_fast_memmap;
 
 #define Z80Vector Z80.vector
 
@@ -917,6 +918,15 @@ Z80_INLINE void OUT(UINT16 port, UINT8 value)
 //#define RM(addr) (UINT8)Z80ProgramRead(addr)
 Z80_INLINE UINT8 RM(UINT16 addr)
 {
+	if (__builtin_expect(m_ula_variant == ULA_VARIANT_NONE, 1)) {
+		UINT8 **mm = g_z80_fast_memmap;
+		if (__builtin_expect(mm != NULL, 1)) {
+			UINT8 *pr = mm[addr >> 8];
+			if (__builtin_expect(pr != NULL, 1))
+				return pr[addr & 0xff];
+		}
+		return Z80ProgramRead(addr);
+	}
 	UINT8 res = Z80ProgramRead(addr);
 	store_rwinfo(addr, res, RWINFO_READ|RWINFO_MEMORY, "rm");
 	return res;
@@ -937,6 +947,18 @@ Z80_INLINE void RM16( UINT32 addr, Z80_PAIR *r )
 //#define WM(addr,value) Z80ProgramWrite(addr,value)
 Z80_INLINE void WM(UINT16 addr, UINT8 value)
 {
+	if (__builtin_expect(m_ula_variant == ULA_VARIANT_NONE, 1)) {
+		UINT8 **mm = g_z80_fast_memmap;
+		if (__builtin_expect(mm != NULL, 1)) {
+			UINT8 *pr = mm[0x100 | (addr >> 8)];
+			if (__builtin_expect(pr != NULL, 1)) {
+				pr[addr & 0xff] = value;
+				return;
+			}
+		}
+		Z80ProgramWrite(addr, value);
+		return;
+	}
 	store_rwinfo(addr, value, RWINFO_WRITE|RWINFO_MEMORY, "wm");
 	Z80ProgramWrite(addr,value);
 }
@@ -962,6 +984,15 @@ Z80_INLINE UINT8 ROP(void)
 {
 	unsigned pc = PCD;
 	PC++;
+	if (__builtin_expect(m_ula_variant == ULA_VARIANT_NONE, 1)) {
+		UINT8 **mm = g_z80_fast_memmap;
+		if (__builtin_expect(mm != NULL, 1)) {
+			UINT8 *pr = mm[0x200 | ((pc >> 8) & 0xff)];
+			if (__builtin_expect(pr != NULL, 1))
+				return Z80lastop = pr[pc & 0xff];
+		}
+		return Z80lastop = cpu_readop(pc);
+	}
 	UINT8 res = Z80lastop = cpu_readop(pc);
 	store_rwinfo(((PAIR*)(&pc))->w.l, res, RWINFO_READ|RWINFO_MEMORY, "rop");
 	return res;
@@ -978,6 +1009,15 @@ Z80_INLINE UINT8 ARG(void)
 	unsigned pc = PCD;
 	PC++;
 
+	if (__builtin_expect(m_ula_variant == ULA_VARIANT_NONE, 1)) {
+		UINT8 **mm = g_z80_fast_memmap;
+		if (__builtin_expect(mm != NULL, 1)) {
+			UINT8 *pr = mm[0x300 | ((pc >> 8) & 0xff)];
+			if (__builtin_expect(pr != NULL, 1))
+				return pr[pc & 0xff];
+		}
+		return cpu_readop_arg(pc);
+	}
 	UINT8 res = cpu_readop_arg(pc);
 	store_rwinfo(((PAIR*)(&pc))->w.l, res, RWINFO_READ|RWINFO_MEMORY, "arg");
 
@@ -989,6 +1029,18 @@ Z80_INLINE UINT16 ARG16(void)
 	unsigned pc1 = PCD;
 	unsigned pc2 = (pc1+1)&0xffff;
 	PC += 2;
+	if (__builtin_expect(m_ula_variant == ULA_VARIANT_NONE, 1)) {
+		UINT8 **mm = g_z80_fast_memmap;
+		if (__builtin_expect(mm != NULL, 1)) {
+			UINT8 *pr1 = mm[0x300 | ((pc1 >> 8) & 0xff)];
+			UINT8 *pr2 = mm[0x300 | ((pc2 >> 8) & 0xff)];
+			if (__builtin_expect(pr1 != NULL && pr2 != NULL, 1))
+				return pr1[pc1 & 0xff] | (pr2[pc2 & 0xff] << 8);
+		}
+		UINT8 r1 = cpu_readop_arg(pc1);
+		UINT8 r2 = cpu_readop_arg(pc2);
+		return r1 | (r2 << 8);
+	}
 	UINT8 res1 = cpu_readop_arg(pc1);
 	store_rwinfo(((PAIR*)(&pc1))->w.l, res1, RWINFO_READ|RWINFO_MEMORY, "arg16 byte1");
 	UINT8 res2 = cpu_readop_arg(pc2);
@@ -4067,32 +4119,50 @@ int Z80Execute(int cycles)
 		Z80.nmi_pending = FALSE;
 	}
 
-	do
+	if (__builtin_expect(m_ula_variant == ULA_VARIANT_NONE, 1))
 	{
-		/* check for IRQs before each instruction */
-		if (Z80.irq_state != Z80_CLEAR_LINE && IFF1 && !Z80.after_ei)
-			take_interrupt();
-		Z80.after_ei = FALSE;
-
-		if (Z80.after_retn)
+		do
 		{
-			// https://floooh.github.io/2021/12/17/cycle-stepped-z80.html#the-ei-di-and-retiretn-instructions
-			IFF1 = IFF2; // happens during fetch of next opcode
-			Z80.after_retn = FALSE;
-		}
+			/* check for IRQs before each instruction */
+			if (__builtin_expect(Z80.irq_state != Z80_CLEAR_LINE && IFF1 && !Z80.after_ei, 0))
+				take_interrupt();
+			Z80.after_ei = FALSE;
 
-		PRVPC = PCD;
-//		CALL_DEBUGGER(PCD);
-		R++;
-		if (m_ula_variant == ULA_VARIANT_NONE)
-		{
+			if (__builtin_expect(Z80.after_retn, 0))
+			{
+				IFF1 = IFF2;
+				Z80.after_retn = FALSE;
+			}
+
+			PRVPC = PCD;
+			R++;
 			EXEC_INLINE(op,ROP());
-		} else {
+		} while( Z80.ICount > 0 && !Z80.end_run );
+	}
+	else
+	{
+		do
+		{
+			/* check for IRQs before each instruction */
+			if (Z80.irq_state != Z80_CLEAR_LINE && IFF1 && !Z80.after_ei)
+				take_interrupt();
+			Z80.after_ei = FALSE;
+
+			if (Z80.after_retn)
+			{
+				// https://floooh.github.io/2021/12/17/cycle-stepped-z80.html#the-ei-di-and-retiretn-instructions
+				IFF1 = IFF2; // happens during fetch of next opcode
+				Z80.after_retn = FALSE;
+			}
+
+			PRVPC = PCD;
+//			CALL_DEBUGGER(PCD);
+			R++;
 			capture_opcode_history_start((UINT16)BC,(UINT16)(I << 8));
 			EXEC_INLINE(op,ROP());
 			capture_opcode_history_finish();
-		}
-	} while( Z80.ICount > 0 && !Z80.end_run );
+		} while( Z80.ICount > 0 && !Z80.end_run );
+	}
 
 	cycles = cycles - Z80.ICount;
 

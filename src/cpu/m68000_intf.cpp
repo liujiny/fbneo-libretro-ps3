@@ -37,6 +37,13 @@ INT32 nSekCPUOffsetAddress[SEK_MAX];
 
 static UINT32 nSekAddressMask[SEK_MAX], nSekAddressMaskActive;
 
+#if defined(__PS3__) && !defined(FBNEO_DEBUG)
+extern "C" {
+UINT8 **g_sek_fast_memmap = NULL;
+UINT32  g_sek_fast_addr_mask = 0x00ffffffu;
+}
+#endif
+
 cpu_core_config SekConfig =
 {
 	"68k",
@@ -721,6 +728,164 @@ void __fastcall A68KChangePC(UINT32 pc)
 #endif
 
 #ifdef EMU_M68K
+#if defined(__PS3__) && !defined(FBNEO_DEBUG)
+/* Out-of-line cold slow paths so fast RAM/ROM accesses compile as true leaf
+ * functions on Cell PPU (zero stack frame, zero callee-saved spills, fused
+ * lhbrx/sthbrx/lwbrx/stwbrx, zero LHS). */
+static __attribute__((noinline)) UINT32 M68KReadByteSlow(UINT32 a, UINT8 *pr)
+{
+	return (UINT32)pSekExt->ReadByte[(uintptr_t)pr](a);
+}
+static __attribute__((noinline)) UINT32 M68KFetchByteSlow(UINT32 a, UINT8 *pr)
+{
+	return (UINT32)pSekExt->ReadByte[(uintptr_t)pr](a);
+}
+static __attribute__((noinline)) void M68KWriteByteSlow(UINT32 a, UINT32 d, UINT8 *pr)
+{
+	pSekExt->WriteByte[(uintptr_t)pr](a, (UINT8)d);
+}
+static __attribute__((noinline)) UINT32 M68KReadWordSlow(UINT32 a, UINT8 *pr)
+{
+	if ((uintptr_t)pr >= SEK_MAXHANDLER)
+		return (UINT32)((ReadByte(a + 0) << 8) | ReadByte(a + 1));
+	return (UINT32)pSekExt->ReadWord[(uintptr_t)pr](a);
+}
+static __attribute__((noinline)) UINT32 M68KFetchWordSlow(UINT32 a, UINT8 *pr)
+{
+	if ((uintptr_t)pr >= SEK_MAXHANDLER)
+		return (UINT32)((ReadByte(a + 0) << 8) | ReadByte(a + 1));
+	return (UINT32)pSekExt->ReadWord[(uintptr_t)pr](a);
+}
+static __attribute__((noinline)) void M68KWriteWordSlow(UINT32 a, UINT32 d, UINT8 *pr)
+{
+	if ((uintptr_t)pr >= SEK_MAXHANDLER) {
+		WriteByte(a + 0, (UINT8)(d >> 8));
+		WriteByte(a + 1, (UINT8)d);
+		return;
+	}
+	pSekExt->WriteWord[(uintptr_t)pr](a, (UINT16)d);
+}
+static __attribute__((noinline)) UINT32 M68KReadLongSlow(UINT32 a, UINT8 *pr)
+{
+	if ((uintptr_t)pr >= SEK_MAXHANDLER) {
+		UINT32 r  = (UINT32)ReadByte(a + 0) << 24;
+		r |= (UINT32)ReadByte(a + 1) << 16;
+		r |= (UINT32)ReadByte(a + 2) << 8;
+		r |= (UINT32)ReadByte(a + 3);
+		return r;
+	}
+	return pSekExt->ReadLong[(uintptr_t)pr](a);
+}
+static __attribute__((noinline)) UINT32 M68KFetchLongSlow(UINT32 a, UINT8 *pr)
+{
+	if ((uintptr_t)pr >= SEK_MAXHANDLER) {
+		UINT32 r  = (UINT32)ReadByte(a + 0) << 24;
+		r |= (UINT32)ReadByte(a + 1) << 16;
+		r |= (UINT32)ReadByte(a + 2) << 8;
+		r |= (UINT32)ReadByte(a + 3);
+		return r;
+	}
+	return pSekExt->ReadLong[(uintptr_t)pr](a);
+}
+static __attribute__((noinline)) void M68KWriteLongSlow(UINT32 a, UINT32 d, UINT8 *pr)
+{
+	if ((uintptr_t)pr >= SEK_MAXHANDLER) {
+		WriteByte(a + 0, (UINT8)(d >> 24));
+		WriteByte(a + 1, (UINT8)(d >> 16));
+		WriteByte(a + 2, (UINT8)(d >> 8));
+		WriteByte(a + 3, (UINT8)d);
+		return;
+	}
+	pSekExt->WriteLong[(uintptr_t)pr](a, d);
+}
+
+extern "C" {
+UINT32 __fastcall M68KReadByte(UINT32 a)
+{
+	a &= nSekAddressMaskActive;
+	UINT8 *pr = FIND_R(a);
+	if (__builtin_expect((uintptr_t)pr >= SEK_MAXHANDLER, 1))
+		return (UINT32)pr[(a ^ 1) & SEK_PAGEM];
+	return M68KReadByteSlow(a, pr);
+}
+UINT32 __fastcall M68KReadWord(UINT32 a)
+{
+	a &= nSekAddressMaskActive;
+	UINT8 *pr = FIND_R(a);
+	if (__builtin_expect((uintptr_t)pr >= SEK_MAXHANDLER && !(a & 1), 1))
+		return (UINT32)BURN_ENDIAN_SWAP_INT16(*(const UINT16 *)(pr + (a & SEK_PAGEM)));
+	return M68KReadWordSlow(a, pr);
+}
+UINT32 __fastcall M68KReadLong(UINT32 a)
+{
+	a &= nSekAddressMaskActive;
+	UINT8 *pr = FIND_R(a);
+	if (__builtin_expect((uintptr_t)pr >= SEK_MAXHANDLER && !(a & nSekCPUOffsetAddress[nSekActive]), 1)) {
+		UINT32 r = BURN_ENDIAN_SWAP_INT32(*(const UINT32 *)(pr + (a & SEK_PAGEM)));
+		return (r >> 16) | (r << 16);
+	}
+	return M68KReadLongSlow(a, pr);
+}
+
+UINT32 __fastcall M68KFetchByte(UINT32 a)
+{
+	a &= nSekAddressMaskActive;
+	UINT8 *pr = FIND_F(a);
+	if (__builtin_expect((uintptr_t)pr >= SEK_MAXHANDLER, 1))
+		return (UINT32)pr[(a ^ 1) & SEK_PAGEM];
+	return M68KFetchByteSlow(a, pr);
+}
+UINT32 __fastcall M68KFetchWord(UINT32 a)
+{
+	a &= nSekAddressMaskActive;
+	UINT8 *pr = FIND_F(a);
+	if (__builtin_expect((uintptr_t)pr >= SEK_MAXHANDLER && !(a & 1), 1))
+		return (UINT32)BURN_ENDIAN_SWAP_INT16(*(const UINT16 *)(pr + (a & SEK_PAGEM)));
+	return M68KFetchWordSlow(a, pr);
+}
+UINT32 __fastcall M68KFetchLong(UINT32 a)
+{
+	a &= nSekAddressMaskActive;
+	UINT8 *pr = FIND_F(a);
+	if (__builtin_expect((uintptr_t)pr >= SEK_MAXHANDLER && !(a & nSekCPUOffsetAddress[nSekActive]), 1)) {
+		UINT32 r = BURN_ENDIAN_SWAP_INT32(*(const UINT32 *)(pr + (a & SEK_PAGEM)));
+		return (r >> 16) | (r << 16);
+	}
+	return M68KFetchLongSlow(a, pr);
+}
+
+void __fastcall M68KWriteByte(UINT32 a, UINT32 d)
+{
+	a &= nSekAddressMaskActive;
+	UINT8 *pr = FIND_W(a);
+	if (__builtin_expect((uintptr_t)pr >= SEK_MAXHANDLER, 1)) {
+		pr[(a ^ 1) & SEK_PAGEM] = (UINT8)d;
+		return;
+	}
+	M68KWriteByteSlow(a, d, pr);
+}
+void __fastcall M68KWriteWord(UINT32 a, UINT32 d)
+{
+	a &= nSekAddressMaskActive;
+	UINT8 *pr = FIND_W(a);
+	if (__builtin_expect((uintptr_t)pr >= SEK_MAXHANDLER && !(a & 1), 1)) {
+		*(UINT16 *)(pr + (a & SEK_PAGEM)) = (UINT16)BURN_ENDIAN_SWAP_INT16(d);
+		return;
+	}
+	M68KWriteWordSlow(a, d, pr);
+}
+void __fastcall M68KWriteLong(UINT32 a, UINT32 d)
+{
+	a &= nSekAddressMaskActive;
+	UINT8 *pr = FIND_W(a);
+	if (__builtin_expect((uintptr_t)pr >= SEK_MAXHANDLER && !(a & nSekCPUOffsetAddress[nSekActive]), 1)) {
+		*(UINT32 *)(pr + (a & SEK_PAGEM)) = BURN_ENDIAN_SWAP_INT32((d >> 16) | (d << 16));
+		return;
+	}
+	M68KWriteLongSlow(a, d, pr);
+}
+}
+#else
 extern "C" {
 UINT32 __fastcall M68KReadByte(UINT32 a) { return (UINT32)ReadByte(a); }
 UINT32 __fastcall M68KReadWord(UINT32 a) { return (UINT32)ReadWord(a); }
@@ -755,6 +920,7 @@ void __fastcall M68KWriteByte(UINT32 a, UINT32 d) { WriteByte(a, d); }
 void __fastcall M68KWriteWord(UINT32 a, UINT32 d) { WriteWord(a, d); }
 void __fastcall M68KWriteLong(UINT32 a, UINT32 d) { WriteLong(a, d); }
 }
+#endif
 #endif
 
 #if defined EMU_A68K
@@ -1291,6 +1457,9 @@ void SekExit()
 	}
 
 	pSekExt = NULL;
+#if defined(__PS3__) && !defined(FBNEO_DEBUG)
+	g_sek_fast_memmap = NULL;
+#endif
 
 	nSekActive = -1;
 	nSekCount = -1;
@@ -1358,6 +1527,10 @@ void SekOpen(const INT32 i)
 		pSekExt = SekExt[nSekActive];						// Point to cpu context
 
 		nSekAddressMaskActive = nSekAddressMask[nSekActive];
+#if defined(__PS3__) && !defined(FBNEO_DEBUG)
+		g_sek_fast_memmap = pSekExt ? pSekExt->MemMap : NULL;
+		g_sek_fast_addr_mask = nSekAddressMaskActive;
+#endif
 
 #ifdef EMU_A68K
 		if (nSekCPUType[nSekActive] == 0) {
@@ -2014,6 +2187,9 @@ void SekSetAddressMask(UINT32 nAddressMask)
 #endif
 
 	nSekAddressMask[nSekActive] = nSekAddressMaskActive = nAddressMask;
+#if defined(__PS3__) && !defined(FBNEO_DEBUG)
+	g_sek_fast_addr_mask = nAddressMask;
+#endif
 }
 
 // Note - each page is 1 << SEK_BITS.

@@ -53,10 +53,17 @@ typedef union
 #elif defined(__PS3__)
 #include <ppu_intrinsics.h>
 #include <math.h>
-#define BURN_ENDIAN_SWAP_INT8(x)				(x^1)
+#define BURN_ENDIAN_SWAP_INT8(x)				((x)^1)
+#if defined(__GNUC__) && !defined(__SNC__)
+/* Pure register / fused lhbrx/sthbrx byteswap: avoids Cell PPU ~40-cycle stack LHS */
+#define BURN_ENDIAN_SWAP_INT16(x)				(__builtin_bswap16((uint16_t)(x)))
+#define BURN_ENDIAN_SWAP_INT32(x)				(__builtin_bswap32((uint32_t)(x)))
+#define BURN_ENDIAN_SWAP_INT64(x)				(__builtin_bswap64((uint64_t)(x)))
+#else
 #define BURN_ENDIAN_SWAP_INT16(x)				({uint16_t tt; __sthbrx(&tt, x); tt;})
 #define BURN_ENDIAN_SWAP_INT32(x)				({uint32_t tt; __stwbrx(&tt, x); tt;})
 #define NO_64BIT_BYTESWAP
+#endif
 // GC/Wii/WiiU
 //#elif defined(HW_RVL)
 //#define BURN_ENDIAN_SWAP_INT8(x)				(x^1)

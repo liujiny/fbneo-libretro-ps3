@@ -1512,12 +1512,12 @@ INT32 pgmDraw()
 		memset(SpritePrio, 0xff, total_px);
 	}
 
-#if defined(__PSL1GHT__)
+#if defined(__PSL1GHT__) && PS3_KOV2_PROFILE
 	UINT64 tb_draw0 = 0, tb_draw1 = 0, tb_draw2 = 0;
 	if (g_kov2_prof_active) { __asm__ __volatile__("mftb %0" : "=r"(tb_draw0)); }
 #endif
 	pgm_drawsprites();
-#if defined(__PSL1GHT__)
+#if defined(__PSL1GHT__) && PS3_KOV2_PROFILE
 	if (g_kov2_prof_active) { __asm__ __volatile__("mftb %0" : "=r"(tb_draw1)); g_kov2_prof_spr_tb += (tb_draw1 - tb_draw0); }
 #endif
 
@@ -1557,7 +1557,7 @@ INT32 pgmDraw()
 				draw_text();
 		} else {draw_text();}
 	}
-#if defined(__PSL1GHT__)
+#if defined(__PSL1GHT__) && PS3_KOV2_PROFILE
 	if (g_kov2_prof_active) { __asm__ __volatile__("mftb %0" : "=r"(tb_draw2)); g_kov2_prof_bg_tb += (tb_draw2 - tb_draw1); }
 #endif
 
@@ -1584,7 +1584,7 @@ INT32 pgmDraw()
 			BurnTransferCopy(RamCurPal);
 		}
 	}
-#if defined(__PSL1GHT__)
+#if defined(__PSL1GHT__) && PS3_KOV2_PROFILE
 	if (g_kov2_prof_active) { UINT64 tb_draw3; __asm__ __volatile__("mftb %0" : "=r"(tb_draw3)); g_kov2_prof_conv_tb += (tb_draw3 - tb_draw2); }
 #endif
 

@@ -152,9 +152,9 @@ struct ics2115_voice {
 
 	inline bool process_sample();
 
-	bool update_volume_envelope();
-	bool update_oscillator();
-	void update_ramp();
+	inline bool update_volume_envelope();
+	inline bool update_oscillator();
+	inline void update_ramp();
 };
 
 static const UINT16 revision = 0x1;
@@ -365,7 +365,7 @@ void ics2115_reset()
 	BurnTimerReset();
 }
 
-bool ics2115_voice::update_volume_envelope()
+inline bool ics2115_voice::update_volume_envelope()
 {
 	if (vol_ctrl.bitflags.done || vol_ctrl.bitflags.stop)
 		return false;
@@ -411,7 +411,7 @@ bool ics2115_voice::update_volume_envelope()
 	return vol_ctrl.bitflags.irq_pending;
 }
 
-bool ics2115_voice::update_oscillator()
+inline bool ics2115_voice::update_oscillator()
 {
 	if (osc_conf.bitflags.stop || osc.ctl != 0)
 		return false;
@@ -607,6 +607,38 @@ inline void ics2115_voice::update_ramp()
 #endif
 
 
+static inline UINT8 ics2115_rom_read_hoisted(const UINT8 *rom, UINT32 mask,
+	bool has_hole, UINT32 hole_start, UINT32 hole_end, UINT32 hole_size, UINT32 address)
+{
+	address &= mask;
+#ifdef __PS3__
+	if (has_hole) {
+		if (address >= hole_start && address < hole_end) return 0;
+		if (address >= hole_end) address -= hole_size;
+	}
+#else
+	(void)has_hole; (void)hole_start; (void)hole_end; (void)hole_size;
+#endif
+	return rom[address];
+}
+
+static inline INT32 ics2115_read_wavetable_hoisted(const UINT8 *rom, UINT32 mask,
+	bool has_hole, UINT32 hole_start, UINT32 hole_end, UINT32 hole_size,
+	bool is_ulaw, bool is_8bit, UINT32 curr_addr)
+{
+	if (is_ulaw) {
+		const UINT8 sample = ics2115_rom_read_hoisted(rom, mask, has_hole, hole_start, hole_end, hole_size, curr_addr);
+		return m_ulaw[sample];
+	}
+	if (is_8bit) {
+		const UINT8 sample = ics2115_rom_read_hoisted(rom, mask, has_hole, hole_start, hole_end, hole_size, curr_addr);
+		return ((INT8)sample << 8) | ((sample & 0x7F) << 1);
+	}
+	const UINT8 lo = ics2115_rom_read_hoisted(rom, mask, has_hole, hole_start, hole_end, hole_size, curr_addr);
+	const UINT8 hi = ics2115_rom_read_hoisted(rom, mask, has_hole, hole_start, hole_end, hole_size, curr_addr + 1);
+	return ((INT8)hi << 8) | lo;
+}
+
 static bool ics2115_fill_output(ics2115_voice& voice, INT32* outputs, INT32 samples)
 {
 	bool irq_invalid = false;
@@ -623,6 +655,94 @@ static bool ics2115_fill_output(ics2115_voice& voice, INT32* outputs, INT32 samp
 
 	UINT32 count = sample_count;
 	const bool use_linear = (nInterpolation < 3);
+
+#if !defined DO_PANNING && defined RAMP_DOWN
+	/* Register-ized fast path for active forward voices with static volume
+	 * envelope that do not cross osc.end during this block (dominant case). */
+	if (outputs != 0 && samples > 0
+		&& !voice.osc.ctl && !voice.osc_conf.bitflags.stop && !voice.osc_conf.bitflags.invert
+		&& voice.ramp == (1 << RAMP_BITS)
+		&& (voice.vol_ctrl.bitflags.done || voice.vol_ctrl.bitflags.stop || voice.vol.add == 0)
+		&& voice.int_fc > 0)
+	{
+		const UINT32 acc0 = voice.osc.acc;
+		const UINT32 end = voice.osc.end;
+		const UINT32 fc = (UINT32)voice.int_fc;
+		if (end > acc0) {
+			const UINT32 rem = end - acc0;
+			if (rem <= 0x7FFFFFFFu && (UINT64)fc * (UINT64)(UINT32)samples < (UINT64)rem) {
+				const UINT16 volume = m_volume[(voice.vol.acc >> 14) & 0x00000FFF];
+				if (volume == 0) {
+					const UINT32 acc_end = acc0 + fc * (UINT32)samples;
+					voice.osc.acc = acc_end;
+					voice.osc.left = (INT32)(end - acc_end);
+					return false;
+				}
+				const UINT8 *rom = m_rom;
+				const UINT32 rom_mask = (UINT32)m_rom_mask;
+#ifdef __PS3__
+				const UINT32 hole_start = m_rom_hole_start;
+				const UINT32 hole_end   = m_rom_hole_end;
+				const UINT32 hole_size  = hole_end - hole_start;
+				const bool has_hole     = (hole_end > hole_start);
+#else
+				const UINT32 hole_start = 0, hole_end = 0, hole_size = 0;
+				const bool has_hole = false;
+#endif
+				const UINT32 saddr_base = ((UINT32)voice.osc.saddr << 20) & 0x00FFFFFFu;
+				const bool is_ulaw = voice.osc_conf.bitflags.ulaw;
+				const bool is_8bit = voice.osc_conf.bitflags.eightbit;
+				UINT32 acc = acc0;
+				UINT32 prev_addr = voice.prev_addr;
+				if (use_linear) {
+					INT32 b2 = voice.int_buf[2];
+					INT32 b3 = voice.int_buf[3];
+					for (INT32 i = 0; i < samples; i++) {
+						const UINT32 curr_addr = saddr_base | (acc >> 12);
+						if (curr_addr != prev_addr) {
+							b2 = b3;
+							prev_addr = curr_addr;
+							b3 = ics2115_read_wavetable_hoisted(rom, rom_mask, has_hole, hole_start, hole_end, hole_size, is_ulaw, is_8bit, curr_addr);
+						}
+						const INT32 sample = b2 + (((b3 - b2) * (INT32)(acc & 0x0FFFu)) >> 12);
+						outputs[i] += (sample * volume) >> (5 + volume_bits - 16);
+						acc += fc;
+					}
+					voice.int_buf[2] = b2;
+					voice.int_buf[3] = b3;
+				} else {
+					const INT16 *pre = Precalc;
+					INT32 b0 = voice.int_buf[0];
+					INT32 b1 = voice.int_buf[1];
+					INT32 b2 = voice.int_buf[2];
+					INT32 b3 = voice.int_buf[3];
+					for (INT32 i = 0; i < samples; i++) {
+						const UINT32 curr_addr = saddr_base | (acc >> 12);
+						if (curr_addr != prev_addr) {
+							b0 = b1;
+							b1 = b2;
+							b2 = b3;
+							prev_addr = curr_addr;
+							b3 = ics2115_read_wavetable_hoisted(rom, rom_mask, has_hole, hole_start, hole_end, hole_size, is_ulaw, is_8bit, curr_addr);
+						}
+						const INT16 *p = pre + ((acc & 0x0FFFu) << 2);
+						const INT32 sample = (b0 * p[0] + b1 * p[1] + b2 * p[2] + b3 * p[3]) >> 14;
+						outputs[i] += (sample * volume) >> (5 + volume_bits - 16);
+						acc += fc;
+					}
+					voice.int_buf[0] = b0;
+					voice.int_buf[1] = b1;
+					voice.int_buf[2] = b2;
+					voice.int_buf[3] = b3;
+				}
+				voice.prev_addr = prev_addr;
+				voice.osc.acc = acc;
+				voice.osc.left = (INT32)(end - acc);
+				return false;
+			}
+		}
+	}
+#endif
 
 #if !defined RAMP_DOWN
 	if (outputs != 0 && voice.osc_conf.bitflags.stop &&

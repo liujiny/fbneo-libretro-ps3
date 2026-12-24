@@ -812,6 +812,50 @@ int m68k_check_shouldinterrupt(void)
 	return (CPU_INT_LEVEL > FLAG_INT_MASK);
 }
 
+#if defined(__PS3__) && !defined(FBNEO_DEBUG)
+extern unsigned char **g_sek_fast_memmap;
+extern unsigned int    g_sek_fast_addr_mask;
+
+INLINE uint m68ki_fetch_word_fast(uint addr)
+{
+	unsigned int a = addr & g_sek_fast_addr_mask;
+	unsigned char **mm = g_sek_fast_memmap;
+	if (__builtin_expect(mm != NULL, 1))
+	{
+		unsigned char *pr = mm[(a >> 10) + (1u << 14) * 2u];
+		if (__builtin_expect((uintptr_t)pr >= 10u && !(a & 1u), 1))
+			return (uint)__builtin_bswap16(*(const uint16_t *)(pr + (a & 0x3ffu)));
+	}
+	return m68k_read_immediate_16(a);
+}
+
+INLINE uint m68ki_read_imm_16_exec(void)
+{
+	m68ki_set_fc(FLAG_S | FUNCTION_CODE_USER_PROGRAM);
+	m68ki_check_address_error(REG_PC, MODE_READ, FLAG_S | FUNCTION_CODE_USER_PROGRAM);
+#if M68K_EMULATE_PREFETCH
+	{
+		uint result;
+		if (REG_PC != CPU_PREF_ADDR)
+		{
+			CPU_PREF_ADDR = REG_PC;
+			CPU_PREF_DATA = m68ki_fetch_word_fast(ADDRESS_68K(CPU_PREF_ADDR));
+		}
+		result = MASK_OUT_ABOVE_16(CPU_PREF_DATA);
+		REG_PC += 2;
+		CPU_PREF_ADDR = REG_PC;
+		CPU_PREF_DATA = m68ki_fetch_word_fast(ADDRESS_68K(CPU_PREF_ADDR));
+		return result;
+	}
+#else
+	REG_PC += 2;
+	return m68ki_fetch_word_fast(ADDRESS_68K(REG_PC - 2));
+#endif
+}
+#else
+#define m68ki_read_imm_16_exec() m68ki_read_imm_16()
+#endif
+
 /* Execute some instructions until we use up num_cycles clock cycles */
 /* ASG: removed per-instruction interrupt checks */
 int m68k_execute(int num_cycles)
@@ -825,58 +869,98 @@ int m68k_execute(int num_cycles)
 	SET_CYCLES(num_cycles);
 	m68ki_cpu.initial_cycles = num_cycles;
 
-	int insn_cycles = GET_CYCLES();
-
-	/* See if interrupts came in */
-	m68ki_check_interrupts();
-
-
-	insn_cb(insn_cycles - GET_CYCLES());
-
-	/* Make sure we're not stopped */
-	if(!CPU_STOPPED)
+	if (__builtin_expect(insn_cb == dummy_insn_cb, 1))
 	{
-		/* Return point if we had an address error */
-		m68ki_set_address_error_trap(); /* auto-disable (see m68kcpu.h) */
+		/* See if interrupts came in */
+		m68ki_check_interrupts();
 
-		/* Main loop.  Keep going until we run out of clock cycles */
-		do
+		/* Make sure we're not stopped */
+		if(!CPU_STOPPED)
 		{
-			insn_cycles = GET_CYCLES(); // dink
+			/* Return point if we had an address error */
+			m68ki_set_address_error_trap(); /* auto-disable (see m68kcpu.h) */
 
-			/* Set tracing accodring to T1. (T0 is done inside instruction) */
-			m68ki_trace_t1(); /* auto-disable (see m68kcpu.h) */
+			/* Main loop.  Keep going until we run out of clock cycles */
+			do
+			{
+				m68ki_trace_t1(); /* auto-disable (see m68kcpu.h) */
+				m68ki_use_data_space(); /* auto-disable (see m68kcpu.h) */
+				m68ki_instr_hook(REG_PC); /* auto-disable (see m68kcpu.h) */
 
-			/* Set the address space for reads */
-			m68ki_use_data_space(); /* auto-disable (see m68kcpu.h) */
+				REG_PPC = REG_PC;
+				#if defined (BUILD_WIN32)
+					if (pc_changed_cb) {
+						pc_changed_cb(REG_PC);
+					}
+				#endif
+				/* Read an instruction and call its handler */
+				REG_IR = m68ki_read_imm_16_exec();
+				m68ki_instruction_jump_table[REG_IR]();
+				USE_CYCLES(CYC_INSTRUCTION[REG_IR]);
 
-			/* Call external hook to peek at CPU */
-			m68ki_instr_hook(REG_PC); /* auto-disable (see m68kcpu.h) */
+				m68ki_exception_if_trace(); /* auto-disable (see m68kcpu.h) */
+			} while(GET_CYCLES() > 0 && !m68ki_cpu.end_run);
 
-			/* Record previous program counter */
 			REG_PPC = REG_PC;
-			#if defined (BUILD_WIN32)
-				if (pc_changed_cb) {
-					pc_changed_cb(REG_PC);
-				}
-			#endif
-			/* Read an instruction and call its handler */
-			REG_IR = m68ki_read_imm_16();
-			m68ki_instruction_jump_table[REG_IR]();
-			USE_CYCLES(CYC_INSTRUCTION[REG_IR]);
+		}
+		else
+			SET_CYCLES(0);
 
-			/* Trace m68k_exception, if necessary */
-			m68ki_exception_if_trace(); /* auto-disable (see m68kcpu.h) */
-
-			insn_cb(insn_cycles - GET_CYCLES()); // dink
-		} while(GET_CYCLES() > 0 && !m68ki_cpu.end_run);
-
-		/* set previous PC to current PC for the next entry into the loop */
-		REG_PPC = REG_PC;
+		return m68ki_cpu.initial_cycles - GET_CYCLES();
 	}
-	else
-		SET_CYCLES(0);
 
+	{
+		int insn_cycles = GET_CYCLES();
+
+		/* See if interrupts came in */
+		m68ki_check_interrupts();
+
+		insn_cb(insn_cycles - GET_CYCLES());
+
+		/* Make sure we're not stopped */
+		if(!CPU_STOPPED)
+		{
+			/* Return point if we had an address error */
+			m68ki_set_address_error_trap(); /* auto-disable (see m68kcpu.h) */
+
+			/* Main loop.  Keep going until we run out of clock cycles */
+			do
+			{
+				insn_cycles = GET_CYCLES(); // dink
+
+				/* Set tracing accodring to T1. (T0 is done inside instruction) */
+				m68ki_trace_t1(); /* auto-disable (see m68kcpu.h) */
+
+				/* Set the address space for reads */
+				m68ki_use_data_space(); /* auto-disable (see m68kcpu.h) */
+
+				/* Call external hook to peek at CPU */
+				m68ki_instr_hook(REG_PC); /* auto-disable (see m68kcpu.h) */
+
+				/* Record previous program counter */
+				REG_PPC = REG_PC;
+				#if defined (BUILD_WIN32)
+					if (pc_changed_cb) {
+						pc_changed_cb(REG_PC);
+					}
+				#endif
+				/* Read an instruction and call its handler */
+				REG_IR = m68ki_read_imm_16();
+				m68ki_instruction_jump_table[REG_IR]();
+				USE_CYCLES(CYC_INSTRUCTION[REG_IR]);
+
+				/* Trace m68k_exception, if necessary */
+				m68ki_exception_if_trace(); /* auto-disable (see m68kcpu.h) */
+
+				insn_cb(insn_cycles - GET_CYCLES()); // dink
+			} while(GET_CYCLES() > 0 && !m68ki_cpu.end_run);
+
+			/* set previous PC to current PC for the next entry into the loop */
+			REG_PPC = REG_PC;
+		}
+		else
+			SET_CYCLES(0);
+	}
 
 	/* return how many clocks we used */
 	return m68ki_cpu.initial_cycles - GET_CYCLES();

@@ -114,7 +114,11 @@ extern INT32 PGMSPRColPageTag[PGM_PS3_COLOR_CACHE_PAGES];
 extern UINT8 g_ps3_color_set_rr[PGM_PS3_COLOR_CACHE_SETS];
 extern INT32 nPGMSPRColFileCacheActive;
 
-#if defined(__PSL1GHT__)
+#ifndef PS3_KOV2_PROFILE
+#define PS3_KOV2_PROFILE 0
+#endif
+
+#if defined(__PSL1GHT__) && PS3_KOV2_PROFILE
 extern int g_kov2_prof_active;
 extern UINT64 g_kov2_prof_spr_tb;
 extern UINT64 g_kov2_prof_bg_tb;

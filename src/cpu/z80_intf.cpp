@@ -32,6 +32,7 @@ INT32 nZetCyclesTotal;
 static INT32 nOpenedCPU = -1;
 static INT32 nCPUCount = 0;
 INT32 nHasZet = -1;
+UINT8 **g_z80_fast_memmap = NULL;
 
 cpu_core_config ZetConfig =
 {
@@ -300,6 +301,7 @@ void ZetClose()
 	Z80GetContext(&ZetCPUContext[nOpenedCPU]->reg);
 	nZetCyclesDone[nOpenedCPU] = nZetCyclesTotal;
 
+	g_z80_fast_memmap = NULL;
 	nOpenedCPU = -1;
 }
 
@@ -315,6 +317,7 @@ void ZetOpen(INT32 nCPU)
 	Z80SetContext(&ZetCPUContext[nCPU]->reg);
 	nZetCyclesTotal = nZetCyclesDone[nCPU];
 
+	g_z80_fast_memmap = ZetCPUContext[nCPU]->pZetMemMap;
 	nOpenedCPU = nCPU;
 }
 
@@ -503,6 +506,7 @@ void ZetExit()
 		}
 	}
 
+	g_z80_fast_memmap = NULL;
 	nCPUCount = 0;
 	nHasZet = -1;
 	
