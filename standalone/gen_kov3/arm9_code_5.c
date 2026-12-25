@@ -5,8 +5,6 @@
 #define ARM9_BLK_ATTR
 #endif
 
-ARM9_BLK_ATTR void arm9_blk_10081923(Arm9VM *vm);
-ARM9_BLK_ATTR void arm9_blk_10081929(Arm9VM *vm);
 ARM9_BLK_ATTR void arm9_blk_1008192f(Arm9VM *vm);
 ARM9_BLK_ATTR void arm9_blk_10081935(Arm9VM *vm);
 ARM9_BLK_ATTR void arm9_blk_1008194d(Arm9VM *vm);
@@ -556,6 +554,8 @@ ARM9_BLK_ATTR void arm9_blk_10097d3d(Arm9VM *vm);
 ARM9_BLK_ATTR void arm9_blk_10097d41(Arm9VM *vm);
 ARM9_BLK_ATTR void arm9_blk_10097d45(Arm9VM *vm);
 ARM9_BLK_ATTR void arm9_blk_10097d4b(Arm9VM *vm);
+ARM9_BLK_ATTR void arm9_blk_10097d4d(Arm9VM *vm);
+ARM9_BLK_ATTR void arm9_blk_10097d4f(Arm9VM *vm);
 ARM9_BLK_ATTR void arm9_blk_10097d51(Arm9VM *vm);
 ARM9_BLK_ATTR void arm9_blk_10097d55(Arm9VM *vm);
 ARM9_BLK_ATTR void arm9_blk_10097d59(Arm9VM *vm);
@@ -577,6 +577,7 @@ ARM9_BLK_ATTR void arm9_blk_10097dad(Arm9VM *vm);
 ARM9_BLK_ATTR void arm9_blk_10097db7(Arm9VM *vm);
 ARM9_BLK_ATTR void arm9_blk_10097db9(Arm9VM *vm);
 ARM9_BLK_ATTR void arm9_blk_10097dc3(Arm9VM *vm);
+ARM9_BLK_ATTR void arm9_blk_10097dc5(Arm9VM *vm);
 ARM9_BLK_ATTR void arm9_blk_10097dd1(Arm9VM *vm);
 ARM9_BLK_ATTR void arm9_blk_10097ddd(Arm9VM *vm);
 ARM9_BLK_ATTR void arm9_blk_10097de9(Arm9VM *vm);
@@ -1207,37 +1208,9 @@ ARM9_BLK_ATTR void arm9_blk_100a4d91(Arm9VM *vm);
 ARM9_BLK_ATTR void arm9_blk_100a4da3(Arm9VM *vm);
 ARM9_BLK_ATTR void arm9_blk_100a4dbf(Arm9VM *vm);
 ARM9_BLK_ATTR void arm9_blk_100a4e0b(Arm9VM *vm);
-
-ARM9_BLK_ATTR void arm9_blk_10081923(Arm9VM *vm) {
-    uint32_t r0 = vm->r[0], r1 = vm->r[1], r2 = vm->r[2], r3 = vm->r[3], r4 = vm->r[4], r5 = vm->r[5], r6 = vm->r[6], r13 = vm->r[13], r14 = vm->r[14];
-    uint32_t cpsr = vm->cpsr;
-    { uint32_t sp = r13 - 32; r13 = sp;
-      arm9_write32(vm, sp, r0); sp += 4;
-      arm9_write32(vm, sp, r1); sp += 4;
-      arm9_write32(vm, sp, r2); sp += 4;
-      arm9_write32(vm, sp, r3); sp += 4;
-      arm9_write32(vm, sp, r4); sp += 4;
-      arm9_write32(vm, sp, r5); sp += 4;
-      arm9_write32(vm, sp, r6); sp += 4;
-      arm9_write32(vm, sp, r14);
-    }
-    r14 = 0x10081929u;
-    vm->pc = 0x1008191cu;
-    vm->r[0] = r0; vm->r[1] = r1; vm->r[2] = r2; vm->r[3] = r3; vm->r[4] = r4; vm->r[5] = r5; vm->r[6] = r6; vm->r[13] = r13; vm->r[14] = r14;
-    vm->cpsr = cpsr;
-    vm->cycles -= 6;
-}
-
-ARM9_BLK_ATTR void arm9_blk_10081929(Arm9VM *vm) {
-    uint32_t r0 = vm->r[0], r1 = vm->r[1], r4 = vm->r[4], r14 = vm->r[14];
-    uint32_t cpsr = vm->cpsr;
-    r4 = r0; cpsr = (cpsr & ~0xC0000000u) | (r4 & 0x80000000u) | (r4 ? 0u : 0x40000000u);
-    r14 = 0x1008192fu;
-    vm->pc = 0x10081916u;
-    vm->r[0] = r0; vm->r[1] = r1; vm->r[4] = r4; vm->r[14] = r14;
-    vm->cpsr = cpsr;
-    vm->cycles -= 6;
-}
+ARM9_BLK_ATTR void arm9_blk_100a4e37(Arm9VM *vm);
+ARM9_BLK_ATTR void arm9_blk_100a4e81(Arm9VM *vm);
+ARM9_BLK_ATTR void arm9_blk_100a4eb3(Arm9VM *vm);
 
 ARM9_BLK_ATTR void arm9_blk_1008192f(Arm9VM *vm) {
     uint32_t r0 = vm->r[0], r1 = vm->r[1], r5 = vm->r[5], r14 = vm->r[14];
@@ -4100,10 +4073,6 @@ ARM9_BLK_ATTR void arm9_blk_10085473(Arm9VM *vm) {
     vm->r[1] = r1; vm->r[8] = r8; vm->r[14] = r14;
     vm->cpsr = cpsr;
     vm->cycles -= 6;
-    if (__builtin_expect(vm->cycles > 0 && !vm->exit_code, 1)) {
-        const uint32_t npc_t = vm->pc | ((cpsr >> 5) & 1u);
-        if (npc_t == 0x10081923u) return arm9_blk_10081923(vm);
-    }
 }
 
 ARM9_BLK_ATTR void arm9_blk_10085479(Arm9VM *vm) {
@@ -10950,7 +10919,31 @@ ARM9_BLK_ATTR void arm9_blk_10097d4b(Arm9VM *vm) {
     vm->cycles -= 4;
     if (__builtin_expect(vm->cycles > 0 && !vm->exit_code, 1)) {
         const uint32_t npc_t = vm->pc | ((cpsr >> 5) & 1u);
+        if (npc_t == 0x10097d4fu) return arm9_blk_10097d4f(vm);
         if (npc_t == 0x10097da1u) return arm9_blk_10097da1(vm);
+    }
+}
+
+ARM9_BLK_ATTR void arm9_blk_10097d4d(Arm9VM *vm) {
+    uint32_t cpsr = vm->cpsr;
+    if (arm9_cond_ok(cpsr, 1)) { vm->pc = 0x10097da0u; } else { vm->pc = 0x10097d4eu; }
+    vm->cpsr = cpsr;
+    vm->cycles -= 2;
+    if (__builtin_expect(vm->cycles > 0 && !vm->exit_code, 1)) {
+        const uint32_t npc_t = vm->pc | ((cpsr >> 5) & 1u);
+        if (npc_t == 0x10097d4fu) return arm9_blk_10097d4f(vm);
+        if (npc_t == 0x10097da1u) return arm9_blk_10097da1(vm);
+    }
+}
+
+ARM9_BLK_ATTR void arm9_blk_10097d4f(Arm9VM *vm) {
+    uint32_t cpsr = vm->cpsr;
+    vm->pc = 0x10097dc4u;
+    vm->cpsr = cpsr;
+    vm->cycles -= 2;
+    if (__builtin_expect(vm->cycles > 0 && !vm->exit_code, 1)) {
+        const uint32_t npc_t = vm->pc | ((cpsr >> 5) & 1u);
+        if (npc_t == 0x10097dc5u) return arm9_blk_10097dc5(vm);
     }
 }
 
@@ -11007,6 +11000,10 @@ ARM9_BLK_ATTR void arm9_blk_10097d5d(Arm9VM *vm) {
     vm->r[1] = r1;
     vm->cpsr = cpsr;
     vm->cycles -= 4;
+    if (__builtin_expect(vm->cycles > 0 && !vm->exit_code, 1)) {
+        const uint32_t npc_t = vm->pc | ((cpsr >> 5) & 1u);
+        if (npc_t == 0x10097d4du) return arm9_blk_10097d4d(vm);
+    }
 }
 
 ARM9_BLK_ATTR void arm9_blk_10097d63(Arm9VM *vm) {
@@ -11093,6 +11090,10 @@ ARM9_BLK_ATTR void arm9_blk_10097d7d(Arm9VM *vm) {
     vm->r[1] = r1;
     vm->cpsr = cpsr;
     vm->cycles -= 4;
+    if (__builtin_expect(vm->cycles > 0 && !vm->exit_code, 1)) {
+        const uint32_t npc_t = vm->pc | ((cpsr >> 5) & 1u);
+        if (npc_t == 0x10097d4du) return arm9_blk_10097d4d(vm);
+    }
 }
 
 ARM9_BLK_ATTR void arm9_blk_10097d83(Arm9VM *vm) {
@@ -11149,6 +11150,10 @@ ARM9_BLK_ATTR void arm9_blk_10097d8f(Arm9VM *vm) {
     vm->r[0] = r0;
     vm->cpsr = cpsr;
     vm->cycles -= 6;
+    if (__builtin_expect(vm->cycles > 0 && !vm->exit_code, 1)) {
+        const uint32_t npc_t = vm->pc | ((cpsr >> 5) & 1u);
+        if (npc_t == 0x10097d4du) return arm9_blk_10097d4d(vm);
+    }
 }
 
 ARM9_BLK_ATTR void arm9_blk_10097d97(Arm9VM *vm) {
@@ -11234,6 +11239,19 @@ ARM9_BLK_ATTR void arm9_blk_10097dc3(Arm9VM *vm) {
         const uint32_t npc_t = vm->pc | ((cpsr >> 5) & 1u);
         if (npc_t == 0x10097fcdu) return arm9_blk_10097fcd(vm);
     }
+}
+
+ARM9_BLK_ATTR void arm9_blk_10097dc5(Arm9VM *vm) {
+    uint32_t r0 = vm->r[0], r1 = vm->r[1], r2 = vm->r[2], r13 = vm->r[13], r14 = vm->r[14];
+    uint32_t cpsr = vm->cpsr;
+    r2 = 0x06u; cpsr = (cpsr & ~0xC0000000u) | (r2 & 0x80000000u) | (r2 ? 0u : 0x40000000u);
+    r1 = 0x00u; cpsr = (cpsr & ~0xC0000000u) | (r1 & 0x80000000u) | (r1 ? 0u : 0x40000000u);
+    r0 = arm9_read32(vm, r13 + 0x1cu);
+    r14 = 0x10097dcfu;
+    vm->pc = 0x1000485eu;
+    vm->r[0] = r0; vm->r[1] = r1; vm->r[2] = r2; vm->r[13] = r13; vm->r[14] = r14;
+    vm->cpsr = cpsr;
+    vm->cycles -= 10;
 }
 
 ARM9_BLK_ATTR void arm9_blk_10097dd1(Arm9VM *vm) {
@@ -21612,4 +21630,67 @@ ARM9_BLK_ATTR void arm9_blk_100a4e0b(Arm9VM *vm) {
     vm->r[0] = r0; vm->r[1] = r1; vm->r[13] = r13;
     vm->cpsr = cpsr;
     vm->cycles -= 10;
+    if (__builtin_expect(vm->cycles > 0 && !vm->exit_code, 1)) {
+        const uint32_t npc_t = vm->pc | ((cpsr >> 5) & 1u);
+        if (npc_t == 0x100a4e37u) return arm9_blk_100a4e37(vm);
+    }
+}
+
+ARM9_BLK_ATTR void arm9_blk_100a4e37(Arm9VM *vm) {
+    uint32_t r0 = vm->r[0], r1 = vm->r[1], r13 = vm->r[13];
+    uint32_t cpsr = vm->cpsr;
+    r0 = arm9_read32(vm, r13 + 0x14u);
+    r0 = arm9_read32(vm, (r0 + 0x10u));
+    { uint32_t v = r0; uint32_t c = (v >> 1) & 1u; r0 = v << 31; cpsr = (cpsr & ~0xE0000000u) | (r0 & 0x80000000u) | (r0 ? 0u : 0x40000000u) | (c << 29); }
+    { uint32_t v = r0; uint32_t c = (v >> 30) & 1u; r0 = v >> 31; cpsr = (cpsr & ~0xE0000000u) | (r0 & 0x80000000u) | (r0 ? 0u : 0x40000000u) | (c << 29); }
+    if (arm9_cond_ok(cpsr, 0)) { vm->pc = 0x100a4e80u; } else { vm->pc = 0x100a4e40u; }
+    vm->r[0] = r0; vm->r[1] = r1; vm->r[13] = r13;
+    vm->cpsr = cpsr;
+    vm->cycles -= 10;
+    if (__builtin_expect(vm->cycles > 0 && !vm->exit_code, 1)) {
+        const uint32_t npc_t = vm->pc | ((cpsr >> 5) & 1u);
+        if (npc_t == 0x100a4e81u) return arm9_blk_100a4e81(vm);
+    }
+}
+
+ARM9_BLK_ATTR void arm9_blk_100a4e81(Arm9VM *vm) {
+    uint32_t r0 = vm->r[0], r1 = vm->r[1], r4 = vm->r[4], r5 = vm->r[5], r6 = vm->r[6], r7 = vm->r[7], r13 = vm->r[13];
+    uint32_t cpsr = vm->cpsr;
+    r1 = 0x00u; cpsr = (cpsr & ~0xC0000000u) | (r1 & 0x80000000u) | (r1 ? 0u : 0x40000000u);
+    arm9_write32(vm, r13 + 0x4u, r1);
+    r0 = arm9_read32(vm, r13 + 0x14u);
+    r0 = arm9_read32(vm, (r0 + 0xcu));
+    { uint32_t v = r0; uint32_t c = (v >> 2) & 1u; r0 = v << 30; cpsr = (cpsr & ~0xE0000000u) | (r0 & 0x80000000u) | (r0 ? 0u : 0x40000000u) | (c << 29); }
+    { uint32_t v = r0; uint32_t c = (v >> 30) & 1u; r4 = v >> 31; cpsr = (cpsr & ~0xE0000000u) | (r4 & 0x80000000u) | (r4 ? 0u : 0x40000000u) | (c << 29); }
+    r0 = arm9_read32(vm, r13 + 0x14u);
+    r0 = arm9_read32(vm, (r0 + 0xcu));
+    { uint32_t v = r0; uint32_t c = (v >> 3) & 1u; r0 = v << 29; cpsr = (cpsr & ~0xE0000000u) | (r0 & 0x80000000u) | (r0 ? 0u : 0x40000000u) | (c << 29); }
+    { uint32_t v = r0; uint32_t c = (v >> 30) & 1u; r5 = v >> 31; cpsr = (cpsr & ~0xE0000000u) | (r5 & 0x80000000u) | (r5 ? 0u : 0x40000000u) | (c << 29); }
+    r0 = arm9_read32(vm, r13 + 0x14u);
+    r0 = arm9_read32(vm, (r0 + 0xcu));
+    { uint32_t v = r0; uint32_t c = (v >> 4) & 1u; r0 = v << 28; cpsr = (cpsr & ~0xE0000000u) | (r0 & 0x80000000u) | (r0 ? 0u : 0x40000000u) | (c << 29); }
+    { uint32_t v = r0; uint32_t c = (v >> 30) & 1u; r6 = v >> 31; cpsr = (cpsr & ~0xE0000000u) | (r6 & 0x80000000u) | (r6 ? 0u : 0x40000000u) | (c << 29); }
+    r0 = arm9_read32(vm, r13 + 0x14u);
+    r0 = arm9_read32(vm, (r0 + 0xcu));
+    { uint32_t v = r0; uint32_t c = (v >> 5) & 1u; r0 = v << 27; cpsr = (cpsr & ~0xE0000000u) | (r0 & 0x80000000u) | (r0 ? 0u : 0x40000000u) | (c << 29); }
+    { uint32_t v = r0; uint32_t c = (v >> 30) & 1u; r7 = v >> 31; cpsr = (cpsr & ~0xE0000000u) | (r7 & 0x80000000u) | (r7 ? 0u : 0x40000000u) | (c << 29); }
+    { uint32_t a = r7, b = 0x00u; uint32_t res = a - b; uint32_t c = (a >= b) ? 1u : 0u; uint32_t v = (((a ^ b) & (a ^ res)) >> 31) & 1u; cpsr = (cpsr & ~0xF0000000u) | (res & 0x80000000u) | (res ? 0u : 0x40000000u) | (c << 29) | (v << 28); }
+    if (arm9_cond_ok(cpsr, 0)) { vm->pc = 0x100a4eb2u; } else { vm->pc = 0x100a4ea8u; }
+    vm->r[0] = r0; vm->r[1] = r1; vm->r[4] = r4; vm->r[5] = r5; vm->r[6] = r6; vm->r[7] = r7; vm->r[13] = r13;
+    vm->cpsr = cpsr;
+    vm->cycles -= 40;
+    if (__builtin_expect(vm->cycles > 0 && !vm->exit_code, 1)) {
+        const uint32_t npc_t = vm->pc | ((cpsr >> 5) & 1u);
+        if (npc_t == 0x100a4eb3u) return arm9_blk_100a4eb3(vm);
+    }
+}
+
+ARM9_BLK_ATTR void arm9_blk_100a4eb3(Arm9VM *vm) {
+    uint32_t r7 = vm->r[7];
+    uint32_t cpsr = vm->cpsr;
+    { uint32_t a = r7, b = 0x00u; uint32_t res = a - b; uint32_t c = (a >= b) ? 1u : 0u; uint32_t v = (((a ^ b) & (a ^ res)) >> 31) & 1u; cpsr = (cpsr & ~0xF0000000u) | (res & 0x80000000u) | (res ? 0u : 0x40000000u) | (c << 29) | (v << 28); }
+    if (arm9_cond_ok(cpsr, 0)) { vm->pc = 0x100a4ec0u; } else { vm->pc = 0x100a4eb6u; }
+    vm->r[7] = r7;
+    vm->cpsr = cpsr;
+    vm->cycles -= 4;
 }

@@ -8564,6 +8564,18 @@ extern void arm9_blk_1008198d(Arm9VM *vm);
 extern void arm9_blk_1003dcbb(Arm9VM *vm);
 extern void arm9_blk_1003da57(Arm9VM *vm);
 extern void arm9_blk_1003de0b(Arm9VM *vm);
+extern void arm9_blk_10097d4d(Arm9VM *vm);
+extern void arm9_blk_1003dab7(Arm9VM *vm);
+extern void arm9_blk_1003dd89(Arm9VM *vm);
+extern void arm9_blk_1010356b(Arm9VM *vm);
+extern void arm9_blk_1010355d(Arm9VM *vm);
+extern void arm9_blk_100046d7(Arm9VM *vm);
+extern void arm9_blk_1000466b(Arm9VM *vm);
+extern void arm9_blk_1010352f(Arm9VM *vm);
+extern void arm9_blk_10003049(Arm9VM *vm);
+extern void arm9_blk_100bd127(Arm9VM *vm);
+extern void arm9_blk_10006aaf(Arm9VM *vm);
+extern void arm9_blk_10006acb(Arm9VM *vm);
 extern void arm9_blk_10000295(Arm9VM *vm);
 extern void arm9_blk_100002bd(Arm9VM *vm);
 extern void arm9_blk_100002e3(Arm9VM *vm);
@@ -8587,6 +8599,8 @@ extern void arm9_blk_10003cb7(Arm9VM *vm);
 extern void arm9_blk_100040e1(Arm9VM *vm);
 extern void arm9_blk_10004505(Arm9VM *vm);
 extern void arm9_blk_1000452b(Arm9VM *vm);
+extern void arm9_blk_10004675(Arm9VM *vm);
+extern void arm9_blk_100046e5(Arm9VM *vm);
 extern void arm9_blk_100046f7(Arm9VM *vm);
 extern void arm9_blk_10004727(Arm9VM *vm);
 extern void arm9_blk_10004f53(Arm9VM *vm);
@@ -8608,6 +8622,7 @@ extern void arm9_blk_1000650d(Arm9VM *vm);
 extern void arm9_blk_1000664f(Arm9VM *vm);
 extern void arm9_blk_10006a25(Arm9VM *vm);
 extern void arm9_blk_10006a41(Arm9VM *vm);
+extern void arm9_blk_10006acf(Arm9VM *vm);
 extern void arm9_blk_10006b0f(Arm9VM *vm);
 extern void arm9_blk_10006b1d(Arm9VM *vm);
 extern void arm9_blk_10006b59(Arm9VM *vm);
@@ -8878,6 +8893,7 @@ extern void arm9_blk_1008e714(Arm9VM *vm);
 extern void arm9_blk_1008e73c(Arm9VM *vm);
 extern void arm9_blk_10097d21(Arm9VM *vm);
 extern void arm9_blk_10097d31(Arm9VM *vm);
+extern void arm9_blk_10097d4f(Arm9VM *vm);
 extern void arm9_blk_10097d63(Arm9VM *vm);
 extern void arm9_blk_10097e23(Arm9VM *vm);
 extern void arm9_blk_10099535(Arm9VM *vm);
@@ -8949,6 +8965,8 @@ extern void arm9_blk_100b94ad(Arm9VM *vm);
 extern void arm9_blk_100bb47b(Arm9VM *vm);
 extern void arm9_blk_100bba67(Arm9VM *vm);
 extern void arm9_blk_100bcb07(Arm9VM *vm);
+extern void arm9_blk_100bd12b(Arm9VM *vm);
+extern void arm9_blk_100bd12d(Arm9VM *vm);
 extern void arm9_blk_100c2c91(Arm9VM *vm);
 extern void arm9_blk_100e044d(Arm9VM *vm);
 extern void arm9_blk_100e04b7(Arm9VM *vm);
@@ -8964,6 +8982,7 @@ extern void arm9_blk_100ec29d(Arm9VM *vm);
 extern void arm9_blk_1010300b(Arm9VM *vm);
 extern void arm9_blk_10103029(Arm9VM *vm);
 extern void arm9_blk_1010302f(Arm9VM *vm);
+extern void arm9_blk_10103571(Arm9VM *vm);
 extern void arm9_blk_10000b77(Arm9VM *vm);
 extern void arm9_blk_10000d61(Arm9VM *vm);
 extern void arm9_blk_10000e3d(Arm9VM *vm);
@@ -8971,6 +8990,7 @@ extern void arm9_blk_10001055(Arm9VM *vm);
 extern void arm9_blk_1000111f(Arm9VM *vm);
 extern void arm9_blk_1000126d(Arm9VM *vm);
 extern void arm9_blk_10003cc1(Arm9VM *vm);
+extern void arm9_blk_10004679(Arm9VM *vm);
 extern void arm9_blk_100046fd(Arm9VM *vm);
 extern void arm9_blk_10004f61(Arm9VM *vm);
 extern void arm9_blk_1000500f(Arm9VM *vm);
@@ -9111,6 +9131,7 @@ extern void arm9_blk_100855dd(Arm9VM *vm);
 extern void arm9_blk_1008565d(Arm9VM *vm);
 extern void arm9_blk_10097d3b(Arm9VM *vm);
 extern void arm9_blk_10097d6d(Arm9VM *vm);
+extern void arm9_blk_10097dc5(Arm9VM *vm);
 extern void arm9_blk_10097dd1(Arm9VM *vm);
 extern void arm9_blk_10097e39(Arm9VM *vm);
 extern void arm9_blk_10097e4f(Arm9VM *vm);
@@ -9155,6 +9176,7 @@ extern void arm9_blk_100b3a13(Arm9VM *vm);
 extern void arm9_blk_100b9499(Arm9VM *vm);
 extern void arm9_blk_100bb483(Arm9VM *vm);
 extern void arm9_blk_100bb487(Arm9VM *vm);
+extern void arm9_blk_100bd137(Arm9VM *vm);
 extern void arm9_blk_100e0453(Arm9VM *vm);
 extern void arm9_blk_100e04cf(Arm9VM *vm);
 extern void arm9_blk_100e0c3f(Arm9VM *vm);
@@ -18191,6 +18213,18 @@ static const struct { uint32_t pc_t; Arm9BlockFn fn; } s_arm9_init[] = {
     { 0x1003dcbbu, arm9_blk_1003dcbb },
     { 0x1003da57u, arm9_blk_1003da57 },
     { 0x1003de0bu, arm9_blk_1003de0b },
+    { 0x10097d4du, arm9_blk_10097d4d },
+    { 0x1003dab7u, arm9_blk_1003dab7 },
+    { 0x1003dd89u, arm9_blk_1003dd89 },
+    { 0x1010356bu, arm9_blk_1010356b },
+    { 0x1010355du, arm9_blk_1010355d },
+    { 0x100046d7u, arm9_blk_100046d7 },
+    { 0x1000466bu, arm9_blk_1000466b },
+    { 0x1010352fu, arm9_blk_1010352f },
+    { 0x10003049u, arm9_blk_10003049 },
+    { 0x100bd127u, arm9_blk_100bd127 },
+    { 0x10006aafu, arm9_blk_10006aaf },
+    { 0x10006acbu, arm9_blk_10006acb },
     { 0x10000295u, arm9_blk_10000295 },
     { 0x100002bdu, arm9_blk_100002bd },
     { 0x100002e3u, arm9_blk_100002e3 },
@@ -18214,6 +18248,8 @@ static const struct { uint32_t pc_t; Arm9BlockFn fn; } s_arm9_init[] = {
     { 0x100040e1u, arm9_blk_100040e1 },
     { 0x10004505u, arm9_blk_10004505 },
     { 0x1000452bu, arm9_blk_1000452b },
+    { 0x10004675u, arm9_blk_10004675 },
+    { 0x100046e5u, arm9_blk_100046e5 },
     { 0x100046f7u, arm9_blk_100046f7 },
     { 0x10004727u, arm9_blk_10004727 },
     { 0x10004f53u, arm9_blk_10004f53 },
@@ -18235,6 +18271,7 @@ static const struct { uint32_t pc_t; Arm9BlockFn fn; } s_arm9_init[] = {
     { 0x1000664fu, arm9_blk_1000664f },
     { 0x10006a25u, arm9_blk_10006a25 },
     { 0x10006a41u, arm9_blk_10006a41 },
+    { 0x10006acfu, arm9_blk_10006acf },
     { 0x10006b0fu, arm9_blk_10006b0f },
     { 0x10006b1du, arm9_blk_10006b1d },
     { 0x10006b59u, arm9_blk_10006b59 },
@@ -18505,6 +18542,7 @@ static const struct { uint32_t pc_t; Arm9BlockFn fn; } s_arm9_init[] = {
     { 0x1008e73cu, arm9_blk_1008e73c },
     { 0x10097d21u, arm9_blk_10097d21 },
     { 0x10097d31u, arm9_blk_10097d31 },
+    { 0x10097d4fu, arm9_blk_10097d4f },
     { 0x10097d63u, arm9_blk_10097d63 },
     { 0x10097e23u, arm9_blk_10097e23 },
     { 0x10099535u, arm9_blk_10099535 },
@@ -18576,6 +18614,8 @@ static const struct { uint32_t pc_t; Arm9BlockFn fn; } s_arm9_init[] = {
     { 0x100bb47bu, arm9_blk_100bb47b },
     { 0x100bba67u, arm9_blk_100bba67 },
     { 0x100bcb07u, arm9_blk_100bcb07 },
+    { 0x100bd12bu, arm9_blk_100bd12b },
+    { 0x100bd12du, arm9_blk_100bd12d },
     { 0x100c2c91u, arm9_blk_100c2c91 },
     { 0x100e044du, arm9_blk_100e044d },
     { 0x100e04b7u, arm9_blk_100e04b7 },
@@ -18591,6 +18631,7 @@ static const struct { uint32_t pc_t; Arm9BlockFn fn; } s_arm9_init[] = {
     { 0x1010300bu, arm9_blk_1010300b },
     { 0x10103029u, arm9_blk_10103029 },
     { 0x1010302fu, arm9_blk_1010302f },
+    { 0x10103571u, arm9_blk_10103571 },
     { 0x10000b77u, arm9_blk_10000b77 },
     { 0x10000d61u, arm9_blk_10000d61 },
     { 0x10000e3du, arm9_blk_10000e3d },
@@ -18598,6 +18639,7 @@ static const struct { uint32_t pc_t; Arm9BlockFn fn; } s_arm9_init[] = {
     { 0x1000111fu, arm9_blk_1000111f },
     { 0x1000126du, arm9_blk_1000126d },
     { 0x10003cc1u, arm9_blk_10003cc1 },
+    { 0x10004679u, arm9_blk_10004679 },
     { 0x100046fdu, arm9_blk_100046fd },
     { 0x10004f61u, arm9_blk_10004f61 },
     { 0x1000500fu, arm9_blk_1000500f },
@@ -18738,6 +18780,7 @@ static const struct { uint32_t pc_t; Arm9BlockFn fn; } s_arm9_init[] = {
     { 0x1008565du, arm9_blk_1008565d },
     { 0x10097d3bu, arm9_blk_10097d3b },
     { 0x10097d6du, arm9_blk_10097d6d },
+    { 0x10097dc5u, arm9_blk_10097dc5 },
     { 0x10097dd1u, arm9_blk_10097dd1 },
     { 0x10097e39u, arm9_blk_10097e39 },
     { 0x10097e4fu, arm9_blk_10097e4f },
@@ -18782,6 +18825,7 @@ static const struct { uint32_t pc_t; Arm9BlockFn fn; } s_arm9_init[] = {
     { 0x100b9499u, arm9_blk_100b9499 },
     { 0x100bb483u, arm9_blk_100bb483 },
     { 0x100bb487u, arm9_blk_100bb487 },
+    { 0x100bd137u, arm9_blk_100bd137 },
     { 0x100e0453u, arm9_blk_100e0453 },
     { 0x100e04cfu, arm9_blk_100e04cf },
     { 0x100e0c3fu, arm9_blk_100e0c3f },

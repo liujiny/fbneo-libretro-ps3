@@ -1208,6 +1208,8 @@ ARM9_BLK_ATTR void arm9_blk_100308d1(Arm9VM *vm);
 ARM9_BLK_ATTR void arm9_blk_100308e5(Arm9VM *vm);
 ARM9_BLK_ATTR void arm9_blk_100308fd(Arm9VM *vm);
 ARM9_BLK_ATTR void arm9_blk_10030907(Arm9VM *vm);
+ARM9_BLK_ATTR void arm9_blk_10030913(Arm9VM *vm);
+ARM9_BLK_ATTR void arm9_blk_10030929(Arm9VM *vm);
 
 ARM9_BLK_ATTR void arm9_blk_10021d5b(Arm9VM *vm) {
     uint32_t r0 = vm->r[0], r1 = vm->r[1], r2 = vm->r[2], r5 = vm->r[5], r13 = vm->r[13], r14 = vm->r[14];
@@ -24490,4 +24492,43 @@ ARM9_BLK_ATTR void arm9_blk_10030907(Arm9VM *vm) {
     vm->r[0] = r0; vm->r[4] = r4;
     vm->cpsr = cpsr;
     vm->cycles -= 12;
+    if (__builtin_expect(vm->cycles > 0 && !vm->exit_code, 1)) {
+        const uint32_t npc_t = vm->pc | ((cpsr >> 5) & 1u);
+        if (npc_t == 0x10030913u) return arm9_blk_10030913(vm);
+        if (npc_t == 0x10030929u) return arm9_blk_10030929(vm);
+    }
+}
+
+ARM9_BLK_ATTR void arm9_blk_10030913(Arm9VM *vm) {
+    uint32_t r0 = vm->r[0], r1 = vm->r[1], r2 = vm->r[2], r4 = vm->r[4], r14 = vm->r[14];
+    uint32_t cpsr = vm->cpsr;
+    r2 = 0x08u; cpsr = (cpsr & ~0xC0000000u) | (r2 & 0x80000000u) | (r2 ? 0u : 0x40000000u);
+    r1 = 0x02u; cpsr = (cpsr & ~0xC0000000u) | (r1 & 0x80000000u) | (r1 ? 0u : 0x40000000u);
+    r0 = r4; cpsr = (cpsr & ~0xC0000000u) | (r0 & 0x80000000u) | (r0 ? 0u : 0x40000000u);
+    r14 = 0x1003091du;
+    vm->pc = 0x1002fb10u;
+    vm->r[0] = r0; vm->r[1] = r1; vm->r[2] = r2; vm->r[4] = r4; vm->r[14] = r14;
+    vm->cpsr = cpsr;
+    vm->cycles -= 10;
+    if (__builtin_expect(vm->cycles > 0 && !vm->exit_code, 1)) {
+        const uint32_t npc_t = vm->pc | ((cpsr >> 5) & 1u);
+        if (npc_t == 0x1002fb11u) return arm9_blk_1002fb11(vm);
+    }
+}
+
+ARM9_BLK_ATTR void arm9_blk_10030929(Arm9VM *vm) {
+    uint32_t r0 = vm->r[0], r1 = vm->r[1], r2 = vm->r[2], r4 = vm->r[4], r14 = vm->r[14];
+    uint32_t cpsr = vm->cpsr;
+    r2 = 0x04u; cpsr = (cpsr & ~0xC0000000u) | (r2 & 0x80000000u) | (r2 ? 0u : 0x40000000u);
+    r1 = 0x02u; cpsr = (cpsr & ~0xC0000000u) | (r1 & 0x80000000u) | (r1 ? 0u : 0x40000000u);
+    r0 = r4; cpsr = (cpsr & ~0xC0000000u) | (r0 & 0x80000000u) | (r0 ? 0u : 0x40000000u);
+    r14 = 0x10030933u;
+    vm->pc = 0x1002fb10u;
+    vm->r[0] = r0; vm->r[1] = r1; vm->r[2] = r2; vm->r[4] = r4; vm->r[14] = r14;
+    vm->cpsr = cpsr;
+    vm->cycles -= 10;
+    if (__builtin_expect(vm->cycles > 0 && !vm->exit_code, 1)) {
+        const uint32_t npc_t = vm->pc | ((cpsr >> 5) & 1u);
+        if (npc_t == 0x1002fb11u) return arm9_blk_1002fb11(vm);
+    }
 }
