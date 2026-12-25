@@ -195,7 +195,7 @@ void Arm9Reset()
 #if defined(KOV3_ARM9_STATIC_REC) && KOV3_ARM9_STATIC_REC
 #include "arm9_types.h"
 
-extern "C" void kov3_arm9_vm_ptrs(UINT8 **int_rom, UINT8 **arm_rom, UINT8 **arm_ram, UINT8 **vid_ram, UINT8 **ext_ram, int *ext_rom_ready);
+extern "C" void kov3_arm9_vm_ptrs(UINT8 **int_rom, UINT8 **arm_rom, UINT8 **arm_ram, UINT8 **vid_ram, UINT8 **ext_ram, int *int_rom_ready, int *ext_rom_ready);
 
 extern "C" uint8_t  arm9_mmio_read8(uint32_t addr)  { return Arm9ReadByte(addr); }
 extern "C" uint16_t arm9_mmio_read16(uint32_t addr) { return Arm9ReadWord(addr); }
@@ -204,6 +204,94 @@ extern "C" void arm9_mmio_write8(uint32_t addr, uint8_t val)   { Arm9WriteByte(a
 extern "C" void arm9_mmio_write16(uint32_t addr, uint16_t val) { Arm9WriteWord(addr, val); }
 extern "C" void arm9_mmio_write32(uint32_t addr, uint32_t val) { Arm9WriteLong(addr, val); }
 
+extern "C" {
+uint64_t g_kov3_rec_cyc = 0;
+uint64_t g_kov3_fb_cyc = 0;
+uint64_t g_kov3_rec_calls = 0;
+uint64_t g_kov3_fb_entries = 0;
+
+typedef struct {
+	uint32_t pc_t;
+	uint32_t hits;
+} Kov3FbPcEntry;
+
+static Kov3FbPcEntry s_kov3_fb_pcs[256];
+
+void kov3_arm9_reset_fb_pcs(void)
+{
+	memset(s_kov3_fb_pcs, 0, sizeof(s_kov3_fb_pcs));
+}
+
+int kov3_arm9_get_top_fb_pcs(uint32_t *out_pcs, uint32_t *out_hits, int max_n)
+{
+	int count = 0;
+	for (int k = 0; k < max_n; ++k) {
+		int best = -1;
+		uint32_t best_h = 0;
+		for (int i = 0; i < 256; ++i) {
+			if (s_kov3_fb_pcs[i].hits > best_h) {
+				int seen = 0;
+				for (int j = 0; j < count; ++j) {
+					if (out_pcs[j] == s_kov3_fb_pcs[i].pc_t) { seen = 1; break; }
+				}
+				if (!seen) {
+					best_h = s_kov3_fb_pcs[i].hits;
+					best = i;
+				}
+			}
+		}
+		if (best < 0) break;
+		out_pcs[count] = s_kov3_fb_pcs[best].pc_t;
+		out_hits[count] = s_kov3_fb_pcs[best].hits;
+		++count;
+	}
+	return count;
+}
+}
+
+static inline void kov3_record_fb_pc(uint32_t pc_t)
+{
+	uint32_t idx = ((pc_t >> 1) * 2654435761u) & 255u;
+	for (int p = 0; p < 8; ++p) {
+		Kov3FbPcEntry &e = s_kov3_fb_pcs[(idx + (uint32_t)p) & 255u];
+		if (e.pc_t == pc_t) { ++e.hits; return; }
+		if (e.hits == 0) { e.pc_t = pc_t; e.hits = 1; return; }
+	}
+}
+
+static inline void arm9_load_vm_regs(Arm9VM &vm)
+{
+	const int mode = GET_MODE;
+	if (__builtin_expect(mode == 0 || mode == 15, 1)) {
+		memcpy(vm.r, &arm9.sArmRegister[0], 15 * sizeof(uint32_t));
+	} else if (__builtin_expect(mode != 1, 1)) {
+		memcpy(vm.r, &arm9.sArmRegister[0], 13 * sizeof(uint32_t));
+		vm.r[13] = arm9.sArmRegister[sRegisterTable[mode][13]];
+		vm.r[14] = arm9.sArmRegister[sRegisterTable[mode][14]];
+	} else {
+		for (int i = 0; i < 15; ++i) vm.r[i] = arm9.sArmRegister[sRegisterTable[mode][i]];
+	}
+	vm.r[15] = arm9.sArmRegister[eR15];
+	vm.pc = arm9.sArmRegister[eR15];
+	vm.cpsr = arm9.sArmRegister[eCPSR];
+}
+
+static inline void arm9_store_vm_regs(const Arm9VM &vm)
+{
+	const int mode = GET_MODE;
+	if (__builtin_expect(mode == 0 || mode == 15, 1)) {
+		memcpy(&arm9.sArmRegister[0], vm.r, 15 * sizeof(uint32_t));
+	} else if (__builtin_expect(mode != 1, 1)) {
+		memcpy(&arm9.sArmRegister[0], vm.r, 13 * sizeof(uint32_t));
+		arm9.sArmRegister[sRegisterTable[mode][13]] = vm.r[13];
+		arm9.sArmRegister[sRegisterTable[mode][14]] = vm.r[14];
+	} else {
+		for (int i = 0; i < 15; ++i) arm9.sArmRegister[sRegisterTable[mode][i]] = vm.r[i];
+	}
+	arm9.sArmRegister[eR15] = vm.pc;
+	arm9.sArmRegister[eCPSR] = vm.cpsr;
+}
+
 static int Arm9Run_normal(int cycles)
 {
 #include "arm7/arm7exec.c"
@@ -211,21 +299,24 @@ static int Arm9Run_normal(int cycles)
 
 int Arm9Run(int cycles)
 {
-	if (burn_until_irq) {
+	if (__builtin_expect(burn_until_irq != 0, 0)) {
 		arm9_total_cycles += cycles;
 		return cycles;
 	}
-	arm7_check_irq_state();
 
 	UINT8 *int_rom = NULL, *arm_rom = NULL, *arm_ram = NULL, *vid_ram = NULL, *ext_ram = NULL;
+	int int_rom_ready = 0;
 	int ext_rom_ready = 0;
-	kov3_arm9_vm_ptrs(&int_rom, &arm_rom, &arm_ram, &vid_ram, &ext_ram, &ext_rom_ready);
+	kov3_arm9_vm_ptrs(&int_rom, &arm_rom, &arm_ram, &vid_ram, &ext_ram, &int_rom_ready, &ext_rom_ready);
+
+	if (!int_rom_ready && !ext_rom_ready) {
+		return Arm9Run_normal(cycles);
+	}
+
+	arm7_check_irq_state();
 
 	Arm9VM vm;
-	for (int i = 0; i < 15; ++i) vm.r[i] = GetRegister(i);
-	vm.r[15] = arm9.sArmRegister[eR15];
-	vm.pc = arm9.sArmRegister[eR15];
-	vm.cpsr = arm9.sArmRegister[eCPSR];
+	arm9_load_vm_regs(vm);
 	vm.cycles = cycles;
 	vm.exit_code = 0;
 	vm.int_rom = int_rom;
@@ -238,15 +329,18 @@ int Arm9Run(int cycles)
 	arm9_curr_cycles = 0;
 	arm9_icount = 0;
 	int fallback_cyc = 0;
+	uint32_t local_rec_calls = 0;
+	uint32_t local_fb_entries = 0;
 
 	while (vm.cycles > 0 && !arm9_end_run) {
 		const uint32_t phys = vm.pc & 0x7FFFFFFFu;
 		Arm9BlockFn fn = NULL;
-		if (phys < 0x00004000u || (ext_rom_ready && phys >= 0x10000000u && phys < 0x11000000u)) {
+		if ((int_rom_ready && phys < 0x00004000u) || (ext_rom_ready && phys >= 0x10000000u && phys < 0x11000000u)) {
 			const uint32_t pc_t = (vm.pc & ~1u) | ((vm.cpsr >> 5) & 1u);
 			fn = arm9_find_block(pc_t);
 		}
 		if (__builtin_expect(fn != NULL, 1)) {
+			++local_rec_calls;
 			vm.exit_code = 0;
 			fn(&vm);
 			if (__builtin_expect(vm.exit_code == 2, 0)) {
@@ -254,50 +348,44 @@ int Arm9Run(int cycles)
 				vm.cycles = 0;
 				break;
 			} else if (__builtin_expect(vm.exit_code != 0, 0)) {
-				for (int i = 0; i < 15; ++i) SetRegister(i, vm.r[i]);
-				arm9.sArmRegister[eR15] = vm.pc;
-				arm9.sArmRegister[eCPSR] = vm.cpsr;
+				arm9_store_vm_regs(vm);
 				int step = Arm9Run_normal(1);
 				vm.cycles -= step;
 				fallback_cyc += step;
-				for (int i = 0; i < 15; ++i) vm.r[i] = GetRegister(i);
-				vm.pc = arm9.sArmRegister[eR15];
-				vm.cpsr = arm9.sArmRegister[eCPSR];
+				arm9_load_vm_regs(vm);
 			} else if (__builtin_expect((arm9.pendingIrq && !(vm.cpsr & 0x80u)) || (arm9.pendingFiq && !(vm.cpsr & 0x40u)), 0)) {
-				for (int i = 0; i < 15; ++i) SetRegister(i, vm.r[i]);
-				arm9.sArmRegister[eR15] = vm.pc;
-				arm9.sArmRegister[eCPSR] = vm.cpsr;
+				arm9_store_vm_regs(vm);
 				arm7_check_irq_state();
-				for (int i = 0; i < 15; ++i) vm.r[i] = GetRegister(i);
-				vm.pc = arm9.sArmRegister[eR15];
-				vm.cpsr = arm9.sArmRegister[eCPSR];
+				arm9_load_vm_regs(vm);
 			}
 		} else {
-			for (int i = 0; i < 15; ++i) SetRegister(i, vm.r[i]);
-			arm9.sArmRegister[eR15] = vm.pc;
-			arm9.sArmRegister[eCPSR] = vm.cpsr;
+			++local_fb_entries;
+			if (ext_rom_ready && phys >= 0x10000000u && phys < 0x11000000u) {
+				kov3_record_fb_pc((vm.pc & ~1u) | ((vm.cpsr >> 5) & 1u));
+			}
+			arm9_store_vm_regs(vm);
 			do {
 				int step = Arm9Run_normal(1);
 				vm.cycles -= step;
 				fallback_cyc += step;
 				if (vm.cycles <= 0 || arm9_end_run) break;
 				const uint32_t np = arm9.sArmRegister[eR15] & 0x7FFFFFFFu;
-				if (np < 0x00004000u || (ext_rom_ready && np >= 0x10000000u && np < 0x11000000u)) {
+				if ((int_rom_ready && np < 0x00004000u) || (ext_rom_ready && np >= 0x10000000u && np < 0x11000000u)) {
 					const uint32_t npc_t = (arm9.sArmRegister[eR15] & ~1u) | ((arm9.sArmRegister[eCPSR] >> 5) & 1u);
 					if (arm9_find_block(npc_t) != NULL) break;
 				}
 			} while (1);
-			for (int i = 0; i < 15; ++i) vm.r[i] = GetRegister(i);
-			vm.pc = arm9.sArmRegister[eR15];
-			vm.cpsr = arm9.sArmRegister[eCPSR];
+			arm9_load_vm_regs(vm);
 		}
 	}
 
-	for (int i = 0; i < 15; ++i) SetRegister(i, vm.r[i]);
-	arm9.sArmRegister[eR15] = vm.pc;
-	arm9.sArmRegister[eCPSR] = vm.cpsr;
+	arm9_store_vm_regs(vm);
 	int done = cycles - vm.cycles;
 	arm9_total_cycles += (done - fallback_cyc);
+	g_kov3_rec_cyc += (uint64_t)(done - fallback_cyc);
+	g_kov3_fb_cyc += (uint64_t)fallback_cyc;
+	g_kov3_rec_calls += local_rec_calls;
+	g_kov3_fb_entries += local_fb_entries;
 	return done;
 }
 #else

@@ -813,20 +813,9 @@ int m68k_check_shouldinterrupt(void)
 }
 
 #if defined(__PS3__) && !defined(FBNEO_DEBUG)
-extern unsigned char **g_sek_fast_memmap;
-extern unsigned int    g_sek_fast_addr_mask;
-
 INLINE uint m68ki_fetch_word_fast(uint addr)
 {
-	unsigned int a = addr & g_sek_fast_addr_mask;
-	unsigned char **mm = g_sek_fast_memmap;
-	if (__builtin_expect(mm != NULL, 1))
-	{
-		unsigned char *pr = mm[(a >> 10) + (1u << 14) * 2u];
-		if (__builtin_expect((uintptr_t)pr >= 10u && !(a & 1u), 1))
-			return (uint)__builtin_bswap16(*(const uint16_t *)(pr + (a & 0x3ffu)));
-	}
-	return m68k_read_immediate_16(a);
+	return m68ki_tlb_fetch_16(addr);
 }
 
 INLINE uint m68ki_read_imm_16_exec(void)

@@ -41,6 +41,44 @@ static UINT32 nSekAddressMask[SEK_MAX], nSekAddressMaskActive;
 extern "C" {
 UINT8 **g_sek_fast_memmap = NULL;
 UINT32  g_sek_fast_addr_mask = 0x00ffffffu;
+
+typedef struct {
+	uint32_t  tag;
+	uint32_t  pad;
+	uintptr_t base;
+} SekTlbEntry;
+
+typedef struct {
+	SekTlbEntry r[4];
+	SekTlbEntry w[4];
+	SekTlbEntry f[4];
+	uint32_t    addr_mask;
+	uint32_t    long_align_mask;
+	uint8_t   **memmap;
+} SekTlbState;
+
+SekTlbState g_sek_tlb __attribute__((aligned(128))) = {
+	{ { 0xffffffffu, 0, 0 }, { 0xffffffffu, 0, 0 }, { 0xffffffffu, 0, 0 }, { 0xffffffffu, 0, 0 } },
+	{ { 0xffffffffu, 0, 0 }, { 0xffffffffu, 0, 0 }, { 0xffffffffu, 0, 0 }, { 0xffffffffu, 0, 0 } },
+	{ { 0xffffffffu, 0, 0 }, { 0xffffffffu, 0, 0 }, { 0xffffffffu, 0, 0 }, { 0xffffffffu, 0, 0 } },
+	0x00ffffffu, 1u, NULL
+};
+}
+
+static inline void sek_tlb_invalidate(void)
+{
+	g_sek_tlb.r[0].tag = 0xffffffffu;
+	g_sek_tlb.r[1].tag = 0xffffffffu;
+	g_sek_tlb.r[2].tag = 0xffffffffu;
+	g_sek_tlb.r[3].tag = 0xffffffffu;
+	g_sek_tlb.w[0].tag = 0xffffffffu;
+	g_sek_tlb.w[1].tag = 0xffffffffu;
+	g_sek_tlb.w[2].tag = 0xffffffffu;
+	g_sek_tlb.w[3].tag = 0xffffffffu;
+	g_sek_tlb.f[0].tag = 0xffffffffu;
+	g_sek_tlb.f[1].tag = 0xffffffffu;
+	g_sek_tlb.f[2].tag = 0xffffffffu;
+	g_sek_tlb.f[3].tag = 0xffffffffu;
 }
 #endif
 
@@ -884,6 +922,158 @@ void __fastcall M68KWriteLong(UINT32 a, UINT32 d)
 	}
 	M68KWriteLongSlow(a, d, pr);
 }
+
+UINT32 __fastcall M68KTlbReadByteMiss(UINT32 a)
+{
+	a &= nSekAddressMaskActive;
+	UINT8 *pr = FIND_R(a);
+	if (__builtin_expect((uintptr_t)pr >= SEK_MAXHANDLER, 1)) {
+		uint32_t page_key = a & ~0x3ffu;
+		uint32_t slot = (a >> 10) & 3u;
+		g_sek_tlb.r[slot].tag  = page_key;
+		g_sek_tlb.r[slot].base = (uintptr_t)pr - (uintptr_t)page_key;
+		return (UINT32)pr[(a ^ 1u) & SEK_PAGEM];
+	}
+	return M68KReadByteSlow(a, pr);
+}
+
+UINT32 __fastcall M68KTlbReadWordMiss(UINT32 a)
+{
+	a &= nSekAddressMaskActive;
+	UINT8 *pr = FIND_R(a);
+	if (__builtin_expect((uintptr_t)pr >= SEK_MAXHANDLER, 1)) {
+		uint32_t page_key = a & ~0x3ffu;
+		uint32_t slot = (a >> 10) & 3u;
+		g_sek_tlb.r[slot].tag  = page_key;
+		g_sek_tlb.r[slot].base = (uintptr_t)pr - (uintptr_t)page_key;
+		if (__builtin_expect(!(a & 1u), 1))
+			return (UINT32)BURN_ENDIAN_SWAP_INT16(*(const UINT16 *)(pr + (a & SEK_PAGEM)));
+	}
+	return M68KReadWordSlow(a, pr);
+}
+
+UINT32 __fastcall M68KTlbReadLongMiss(UINT32 a)
+{
+	a &= nSekAddressMaskActive;
+	UINT8 *pr = FIND_R(a);
+	if (__builtin_expect((uintptr_t)pr >= SEK_MAXHANDLER, 1)) {
+		uint32_t page_key = a & ~0x3ffu;
+		uint32_t slot = (a >> 10) & 3u;
+		g_sek_tlb.r[slot].tag  = page_key;
+		g_sek_tlb.r[slot].base = (uintptr_t)pr - (uintptr_t)page_key;
+		if (__builtin_expect(!(a & nSekCPUOffsetAddress[nSekActive]), 1)) {
+			if (__builtin_expect((a & SEK_PAGEM) <= 0x3fcu, 1)) {
+				UINT32 r = BURN_ENDIAN_SWAP_INT32(*(const UINT32 *)(pr + (a & SEK_PAGEM)));
+				return (r >> 16) | (r << 16);
+			}
+			return ((UINT32)ReadWord(a) << 16) | (UINT32)ReadWord(a + 2);
+		}
+	}
+	return M68KReadLongSlow(a, pr);
+}
+
+UINT32 __fastcall M68KTlbFetchByteMiss(UINT32 a)
+{
+	a &= nSekAddressMaskActive;
+	UINT8 *pr = FIND_F(a);
+	if (__builtin_expect((uintptr_t)pr >= SEK_MAXHANDLER, 1)) {
+		uint32_t page_key = a & ~0x3ffu;
+		uint32_t slot = (a >> 10) & 3u;
+		g_sek_tlb.f[slot].tag  = page_key;
+		g_sek_tlb.f[slot].base = (uintptr_t)pr - (uintptr_t)page_key;
+		return (UINT32)pr[(a ^ 1u) & SEK_PAGEM];
+	}
+	return M68KFetchByteSlow(a, pr);
+}
+
+UINT32 __fastcall M68KTlbFetchWordMiss(UINT32 a)
+{
+	a &= nSekAddressMaskActive;
+	UINT8 *pr = FIND_F(a);
+	if (__builtin_expect((uintptr_t)pr >= SEK_MAXHANDLER, 1)) {
+		uint32_t page_key = a & ~0x3ffu;
+		uint32_t slot = (a >> 10) & 3u;
+		g_sek_tlb.f[slot].tag  = page_key;
+		g_sek_tlb.f[slot].base = (uintptr_t)pr - (uintptr_t)page_key;
+		if (__builtin_expect(!(a & 1u), 1))
+			return (UINT32)BURN_ENDIAN_SWAP_INT16(*(const UINT16 *)(pr + (a & SEK_PAGEM)));
+	}
+	return M68KFetchWordSlow(a, pr);
+}
+
+UINT32 __fastcall M68KTlbFetchLongMiss(UINT32 a)
+{
+	a &= nSekAddressMaskActive;
+	UINT8 *pr = FIND_F(a);
+	if (__builtin_expect((uintptr_t)pr >= SEK_MAXHANDLER, 1)) {
+		uint32_t page_key = a & ~0x3ffu;
+		uint32_t slot = (a >> 10) & 3u;
+		g_sek_tlb.f[slot].tag  = page_key;
+		g_sek_tlb.f[slot].base = (uintptr_t)pr - (uintptr_t)page_key;
+		if (__builtin_expect(!(a & nSekCPUOffsetAddress[nSekActive]), 1)) {
+			if (__builtin_expect((a & SEK_PAGEM) <= 0x3fcu, 1)) {
+				UINT32 r = BURN_ENDIAN_SWAP_INT32(*(const UINT32 *)(pr + (a & SEK_PAGEM)));
+				return (r >> 16) | (r << 16);
+			}
+			return ((UINT32)FetchWord(a) << 16) | (UINT32)FetchWord(a + 2);
+		}
+	}
+	return M68KFetchLongSlow(a, pr);
+}
+
+void __fastcall M68KTlbWriteByteMiss(UINT32 a, UINT32 d)
+{
+	a &= nSekAddressMaskActive;
+	UINT8 *pr = FIND_W(a);
+	if (__builtin_expect((uintptr_t)pr >= SEK_MAXHANDLER, 1)) {
+		uint32_t page_key = a & ~0x3ffu;
+		uint32_t slot = (a >> 10) & 3u;
+		g_sek_tlb.w[slot].tag  = page_key;
+		g_sek_tlb.w[slot].base = (uintptr_t)pr - (uintptr_t)page_key;
+		pr[(a ^ 1u) & SEK_PAGEM] = (UINT8)d;
+		return;
+	}
+	M68KWriteByteSlow(a, d, pr);
+}
+
+void __fastcall M68KTlbWriteWordMiss(UINT32 a, UINT32 d)
+{
+	a &= nSekAddressMaskActive;
+	UINT8 *pr = FIND_W(a);
+	if (__builtin_expect((uintptr_t)pr >= SEK_MAXHANDLER, 1)) {
+		uint32_t page_key = a & ~0x3ffu;
+		uint32_t slot = (a >> 10) & 3u;
+		g_sek_tlb.w[slot].tag  = page_key;
+		g_sek_tlb.w[slot].base = (uintptr_t)pr - (uintptr_t)page_key;
+		if (__builtin_expect(!(a & 1u), 1)) {
+			*(UINT16 *)(pr + (a & SEK_PAGEM)) = (UINT16)BURN_ENDIAN_SWAP_INT16(d);
+			return;
+		}
+	}
+	M68KWriteWordSlow(a, d, pr);
+}
+
+void __fastcall M68KTlbWriteLongMiss(UINT32 a, UINT32 d)
+{
+	a &= nSekAddressMaskActive;
+	UINT8 *pr = FIND_W(a);
+	if (__builtin_expect((uintptr_t)pr >= SEK_MAXHANDLER, 1)) {
+		uint32_t page_key = a & ~0x3ffu;
+		uint32_t slot = (a >> 10) & 3u;
+		g_sek_tlb.w[slot].tag  = page_key;
+		g_sek_tlb.w[slot].base = (uintptr_t)pr - (uintptr_t)page_key;
+		if (__builtin_expect(!(a & nSekCPUOffsetAddress[nSekActive]), 1)) {
+			if (__builtin_expect((a & SEK_PAGEM) <= 0x3fcu, 1)) {
+				*(UINT32 *)(pr + (a & SEK_PAGEM)) = BURN_ENDIAN_SWAP_INT32((d >> 16) | (d << 16));
+				return;
+			}
+			WriteWord(a, (UINT16)(d >> 16));
+			WriteWord(a + 2, (UINT16)d);
+			return;
+		}
+	}
+	M68KWriteLongSlow(a, d, pr);
+}
 }
 #else
 extern "C" {
@@ -1383,6 +1573,9 @@ INT32 SekInit(INT32 nCount, INT32 nCPUType)
 #endif
 
 	nSekAddressMask[nCount] = 0xffffff;
+#if defined(__PS3__) && !defined(FBNEO_DEBUG)
+	sek_tlb_invalidate();
+#endif
 
 	nSekCycles[nCount] = 0;
 	nSekCyclesToDoCache[nCount] = 0;
@@ -1459,6 +1652,8 @@ void SekExit()
 	pSekExt = NULL;
 #if defined(__PS3__) && !defined(FBNEO_DEBUG)
 	g_sek_fast_memmap = NULL;
+	g_sek_tlb.memmap = NULL;
+	sek_tlb_invalidate();
 #endif
 
 	nSekActive = -1;
@@ -1530,6 +1725,10 @@ void SekOpen(const INT32 i)
 #if defined(__PS3__) && !defined(FBNEO_DEBUG)
 		g_sek_fast_memmap = pSekExt ? pSekExt->MemMap : NULL;
 		g_sek_fast_addr_mask = nSekAddressMaskActive;
+		g_sek_tlb.memmap = g_sek_fast_memmap;
+		g_sek_tlb.addr_mask = nSekAddressMaskActive;
+		g_sek_tlb.long_align_mask = (uint32_t)nSekCPUOffsetAddress[nSekActive];
+		sek_tlb_invalidate();
 #endif
 
 #ifdef EMU_A68K
@@ -1582,6 +1781,11 @@ void SekClose()
 	// Allow for SekRun() reentrance:
 	nSekCyclesToDoCache[nSekActive] = nSekCyclesToDo;
 	nSekm68k_ICount[nSekActive] = m68k_ICount;
+
+#if defined(__PS3__) && !defined(FBNEO_DEBUG)
+	g_sek_tlb.memmap = NULL;
+	sek_tlb_invalidate();
+#endif
 
 	nSekActive = -1;
 }
@@ -2189,6 +2393,8 @@ void SekSetAddressMask(UINT32 nAddressMask)
 	nSekAddressMask[nSekActive] = nSekAddressMaskActive = nAddressMask;
 #if defined(__PS3__) && !defined(FBNEO_DEBUG)
 	g_sek_fast_addr_mask = nAddressMask;
+	g_sek_tlb.addr_mask = nAddressMask;
+	sek_tlb_invalidate();
 #endif
 }
 
@@ -2210,7 +2416,9 @@ INT32 SekMapMemory(UINT8* pMemory, UINT32 nStart, UINT32 nEnd, INT32 nType)
 			pMemMap[0]			  = Ptr + i;
 			pMemMap[SEK_WADD * 2] = Ptr + i;
 		}
-
+#if defined(__PS3__) && !defined(FBNEO_DEBUG)
+		sek_tlb_invalidate();
+#endif
 		return 0;
 	}
 
@@ -2227,6 +2435,9 @@ INT32 SekMapMemory(UINT8* pMemory, UINT32 nStart, UINT32 nEnd, INT32 nType)
 		}
 	}
 
+#if defined(__PS3__) && !defined(FBNEO_DEBUG)
+	sek_tlb_invalidate();
+#endif
 	return 0;
 }
 
@@ -2253,6 +2464,9 @@ INT32 SekMapHandler(uintptr_t nHandler, UINT32 nStart, UINT32 nEnd, INT32 nType)
 		}
 	}
 
+#if defined(__PS3__) && !defined(FBNEO_DEBUG)
+	sek_tlb_invalidate();
+#endif
 	return 0;
 }
 

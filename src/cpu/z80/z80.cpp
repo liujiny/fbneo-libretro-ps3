@@ -5089,6 +5089,14 @@ static int get_memory_is_contended(UINT16 pc_address)
 
 static void eat_cycles(int type, int cycles)
 {
+	// Fast path for all non-Spectrum drivers (PGM, CPS, NeoGeo, etc.):
+	// avoids two indirect dummy m_raster_cb() calls on every single Z80 instruction
+	// when m_cycles_per_frame == 0.
+	if (__builtin_expect((type == CYCLES_EXEC) && (m_ula_variant == ULA_VARIANT_NONE), 1)) {
+		Z80.ICount -= cycles;
+		return;
+	}
+
 	// When this function is called and type CYCLES_CONTENDED or CYCLES_UNCONTENDED is set,
 	// it means the run_script function is processing the opcode history and that cycles are
 	// to be eaten immediately. Note. Only ever occurs when ULA_VARIANT_SINCLAIR or

@@ -818,9 +818,134 @@
 #define m68ki_read_imm_8() MASK_OUT_ABOVE_8(m68ki_read_imm_16())
 
 /* Map PC-relative reads */
+#if defined(__PS3__) && !defined(FBNEO_DEBUG)
+#include <stdint.h>
+typedef struct {
+	uint32_t  tag;
+	uint32_t  pad;
+	uintptr_t base;
+} SekTlbEntry;
+
+typedef struct {
+	SekTlbEntry r[4];
+	SekTlbEntry w[4];
+	SekTlbEntry f[4];
+	uint32_t    addr_mask;
+	uint32_t    long_align_mask;
+	uint8_t   **memmap;
+} SekTlbState;
+
+extern SekTlbState g_sek_tlb;
+extern unsigned int __fastcall M68KTlbReadByteMiss(unsigned int a);
+extern unsigned int __fastcall M68KTlbReadWordMiss(unsigned int a);
+extern unsigned int __fastcall M68KTlbReadLongMiss(unsigned int a);
+extern unsigned int __fastcall M68KTlbFetchByteMiss(unsigned int a);
+extern unsigned int __fastcall M68KTlbFetchWordMiss(unsigned int a);
+extern unsigned int __fastcall M68KTlbFetchLongMiss(unsigned int a);
+extern void __fastcall M68KTlbWriteByteMiss(unsigned int a, unsigned int d);
+extern void __fastcall M68KTlbWriteWordMiss(unsigned int a, unsigned int d);
+extern void __fastcall M68KTlbWriteLongMiss(unsigned int a, unsigned int d);
+
+INLINE uint m68ki_tlb_read_8(uint address)
+{
+	uint32_t a = (uint32_t)address & g_sek_tlb.addr_mask;
+	const SekTlbEntry *e = &g_sek_tlb.r[(a >> 10) & 3u];
+	if (__builtin_expect(e->tag == (a & ~0x3ffu), 1))
+		return (uint)*(const uint8_t *)(e->base + (uintptr_t)(a ^ 1u));
+	return M68KTlbReadByteMiss(a);
+}
+
+INLINE uint m68ki_tlb_read_16(uint address)
+{
+	uint32_t a = (uint32_t)address & g_sek_tlb.addr_mask;
+	const SekTlbEntry *e = &g_sek_tlb.r[(a >> 10) & 3u];
+	if (__builtin_expect(e->tag == (a & ~0x3feu), 1))
+		return (uint)__builtin_bswap16(*(const uint16_t *)(e->base + (uintptr_t)a));
+	return M68KTlbReadWordMiss(a);
+}
+
+INLINE uint m68ki_tlb_read_32(uint address)
+{
+	uint32_t a = (uint32_t)address & g_sek_tlb.addr_mask;
+	const SekTlbEntry *e = &g_sek_tlb.r[(a >> 10) & 3u];
+	if (__builtin_expect(e->tag == (a & ~0x3feu) && !(a & g_sek_tlb.long_align_mask) && (a & 0x3ffu) != 0x3feu, 1)) {
+		uint32_t r = __builtin_bswap32(*(const uint32_t *)(e->base + (uintptr_t)a));
+		return (uint)((r >> 16) | (r << 16));
+	}
+	return M68KTlbReadLongMiss(a);
+}
+
+INLINE uint m68ki_tlb_fetch_8(uint address)
+{
+	uint32_t a = (uint32_t)address & g_sek_tlb.addr_mask;
+	const SekTlbEntry *e = &g_sek_tlb.f[(a >> 10) & 3u];
+	if (__builtin_expect(e->tag == (a & ~0x3ffu), 1))
+		return (uint)*(const uint8_t *)(e->base + (uintptr_t)(a ^ 1u));
+	return M68KTlbFetchByteMiss(a);
+}
+
+INLINE uint m68ki_tlb_fetch_16(uint address)
+{
+	uint32_t a = (uint32_t)address & g_sek_tlb.addr_mask;
+	const SekTlbEntry *e = &g_sek_tlb.f[(a >> 10) & 3u];
+	if (__builtin_expect(e->tag == (a & ~0x3feu), 1))
+		return (uint)__builtin_bswap16(*(const uint16_t *)(e->base + (uintptr_t)a));
+	return M68KTlbFetchWordMiss(a);
+}
+
+INLINE uint m68ki_tlb_fetch_32(uint address)
+{
+	uint32_t a = (uint32_t)address & g_sek_tlb.addr_mask;
+	const SekTlbEntry *e = &g_sek_tlb.f[(a >> 10) & 3u];
+	if (__builtin_expect(e->tag == (a & ~0x3feu) && !(a & g_sek_tlb.long_align_mask) && (a & 0x3ffu) != 0x3feu, 1)) {
+		uint32_t r = __builtin_bswap32(*(const uint32_t *)(e->base + (uintptr_t)a));
+		return (uint)((r >> 16) | (r << 16));
+	}
+	return M68KTlbFetchLongMiss(a);
+}
+
+INLINE void m68ki_tlb_write_8(uint address, uint value)
+{
+	uint32_t a = (uint32_t)address & g_sek_tlb.addr_mask;
+	const SekTlbEntry *e = &g_sek_tlb.w[(a >> 10) & 3u];
+	if (__builtin_expect(e->tag == (a & ~0x3ffu), 1)) {
+		*(uint8_t *)(e->base + (uintptr_t)(a ^ 1u)) = (uint8_t)value;
+		return;
+	}
+	M68KTlbWriteByteMiss(a, value);
+}
+
+INLINE void m68ki_tlb_write_16(uint address, uint value)
+{
+	uint32_t a = (uint32_t)address & g_sek_tlb.addr_mask;
+	const SekTlbEntry *e = &g_sek_tlb.w[(a >> 10) & 3u];
+	if (__builtin_expect(e->tag == (a & ~0x3feu), 1)) {
+		*(uint16_t *)(e->base + (uintptr_t)a) = __builtin_bswap16((uint16_t)value);
+		return;
+	}
+	M68KTlbWriteWordMiss(a, value);
+}
+
+INLINE void m68ki_tlb_write_32(uint address, uint value)
+{
+	uint32_t a = (uint32_t)address & g_sek_tlb.addr_mask;
+	const SekTlbEntry *e = &g_sek_tlb.w[(a >> 10) & 3u];
+	if (__builtin_expect(e->tag == (a & ~0x3feu) && !(a & g_sek_tlb.long_align_mask) && (a & 0x3ffu) != 0x3feu, 1)) {
+		uint32_t v = ((uint32_t)value >> 16) | ((uint32_t)value << 16);
+		*(uint32_t *)(e->base + (uintptr_t)a) = __builtin_bswap32(v);
+		return;
+	}
+	M68KTlbWriteLongMiss(a, value);
+}
+
+#define m68ki_read_pcrel_8(A)  m68ki_tlb_fetch_8(A)
+#define m68ki_read_pcrel_16(A) m68ki_tlb_fetch_16(A)
+#define m68ki_read_pcrel_32(A) m68ki_tlb_fetch_32(A)
+#else
 #define m68ki_read_pcrel_8(A) m68k_read_pcrelative_8(A)
 #define m68ki_read_pcrel_16(A) m68k_read_pcrelative_16(A)
 #define m68ki_read_pcrel_32(A) m68k_read_pcrelative_32(A)
+#endif
 
 /* Read from the program space */
 #define m68ki_read_program_8(A) 	m68ki_read_8_fc(A, FLAG_S | FUNCTION_CODE_USER_PROGRAM)
@@ -1078,17 +1203,29 @@ INLINE uint m68ki_read_imm_16(void)
 	if(REG_PC != CPU_PREF_ADDR)
 	{
 		CPU_PREF_ADDR = REG_PC;
+#if defined(__PS3__) && !defined(FBNEO_DEBUG)
+		CPU_PREF_DATA = m68ki_tlb_fetch_16(ADDRESS_68K(CPU_PREF_ADDR));
+#else
 		CPU_PREF_DATA = m68k_read_immediate_16(ADDRESS_68K(CPU_PREF_ADDR));
+#endif
 	}
 	result = MASK_OUT_ABOVE_16(CPU_PREF_DATA);
 	REG_PC += 2;
 	CPU_PREF_ADDR = REG_PC;
+#if defined(__PS3__) && !defined(FBNEO_DEBUG)
+	CPU_PREF_DATA = m68ki_tlb_fetch_16(ADDRESS_68K(CPU_PREF_ADDR));
+#else
 	CPU_PREF_DATA = m68k_read_immediate_16(ADDRESS_68K(CPU_PREF_ADDR));
+#endif
 	return result;
 }
 #else
 	REG_PC += 2;
+#if defined(__PS3__) && !defined(FBNEO_DEBUG)
+	return m68ki_tlb_fetch_16(ADDRESS_68K(REG_PC-2));
+#else
 	return m68k_read_immediate_16(ADDRESS_68K(REG_PC-2));
+#endif
 #endif /* M68K_EMULATE_PREFETCH */
 }
 INLINE uint m68ki_read_imm_32(void)
@@ -1102,24 +1239,40 @@ INLINE uint m68ki_read_imm_32(void)
 	if(REG_PC != CPU_PREF_ADDR)
 	{
 		CPU_PREF_ADDR = REG_PC;
+#if defined(__PS3__) && !defined(FBNEO_DEBUG)
+		CPU_PREF_DATA = m68ki_tlb_fetch_16(ADDRESS_68K(CPU_PREF_ADDR));
+#else
 		CPU_PREF_DATA = m68k_read_immediate_16(ADDRESS_68K(CPU_PREF_ADDR));
+#endif
 	}
 	temp_val = MASK_OUT_ABOVE_16(CPU_PREF_DATA);
 	REG_PC += 2;
 	CPU_PREF_ADDR = REG_PC;
+#if defined(__PS3__) && !defined(FBNEO_DEBUG)
+	CPU_PREF_DATA = m68ki_tlb_fetch_16(ADDRESS_68K(CPU_PREF_ADDR));
+#else
 	CPU_PREF_DATA = m68k_read_immediate_16(ADDRESS_68K(CPU_PREF_ADDR));
+#endif
 
 	temp_val = MASK_OUT_ABOVE_32((temp_val << 16) | MASK_OUT_ABOVE_16(CPU_PREF_DATA));
 	REG_PC += 2;
 	CPU_PREF_ADDR = REG_PC;
+#if defined(__PS3__) && !defined(FBNEO_DEBUG)
+	CPU_PREF_DATA = m68ki_tlb_fetch_16(ADDRESS_68K(CPU_PREF_ADDR));
+#else
 	CPU_PREF_DATA = m68k_read_immediate_16(ADDRESS_68K(CPU_PREF_ADDR));
+#endif
 
 	return temp_val;
 #else
 	m68ki_set_fc(FLAG_S | FUNCTION_CODE_USER_PROGRAM); /* auto-disable (see m68kcpu.h) */
 	m68ki_check_address_error(REG_PC, MODE_READ, FLAG_S | FUNCTION_CODE_USER_PROGRAM); /* auto-disable (see m68kcpu.h) */
 	REG_PC += 4;
+#if defined(__PS3__) && !defined(FBNEO_DEBUG)
+	return m68ki_tlb_fetch_32(ADDRESS_68K(REG_PC-4));
+#else
 	return m68k_read_immediate_32(ADDRESS_68K(REG_PC-4));
+#endif
 #endif /* M68K_EMULATE_PREFETCH */
 }
 
@@ -1136,37 +1289,61 @@ INLINE uint m68ki_read_imm_32(void)
 INLINE uint m68ki_read_8_fc(uint address, uint fc)
 {
 	m68ki_set_fc(fc); /* auto-disable (see m68kcpu.h) */
+#if defined(__PS3__) && !defined(FBNEO_DEBUG)
+	return m68ki_tlb_read_8(ADDRESS_68K(address));
+#else
 	return m68k_read_memory_8(ADDRESS_68K(address));
+#endif
 }
 INLINE uint m68ki_read_16_fc(uint address, uint fc)
 {
 	m68ki_set_fc(fc); /* auto-disable (see m68kcpu.h) */
 	m68ki_check_address_error_010_less(address, MODE_READ, fc); /* auto-disable (see m68kcpu.h) */
+#if defined(__PS3__) && !defined(FBNEO_DEBUG)
+	return m68ki_tlb_read_16(ADDRESS_68K(address));
+#else
 	return m68k_read_memory_16(ADDRESS_68K(address));
+#endif
 }
 INLINE uint m68ki_read_32_fc(uint address, uint fc)
 {
 	m68ki_set_fc(fc); /* auto-disable (see m68kcpu.h) */
 	m68ki_check_address_error_010_less(address, MODE_READ, fc); /* auto-disable (see m68kcpu.h) */
+#if defined(__PS3__) && !defined(FBNEO_DEBUG)
+	return m68ki_tlb_read_32(ADDRESS_68K(address));
+#else
 	return m68k_read_memory_32(ADDRESS_68K(address));
+#endif
 }
 
 INLINE void m68ki_write_8_fc(uint address, uint fc, uint value)
 {
 	m68ki_set_fc(fc); /* auto-disable (see m68kcpu.h) */
+#if defined(__PS3__) && !defined(FBNEO_DEBUG)
+	m68ki_tlb_write_8(ADDRESS_68K(address), value);
+#else
 	m68k_write_memory_8(ADDRESS_68K(address), value);
+#endif
 }
 INLINE void m68ki_write_16_fc(uint address, uint fc, uint value)
 {
 	m68ki_set_fc(fc); /* auto-disable (see m68kcpu.h) */
 	m68ki_check_address_error_010_less(address, MODE_WRITE, fc); /* auto-disable (see m68kcpu.h) */
+#if defined(__PS3__) && !defined(FBNEO_DEBUG)
+	m68ki_tlb_write_16(ADDRESS_68K(address), value);
+#else
 	m68k_write_memory_16(ADDRESS_68K(address), value);
+#endif
 }
 INLINE void m68ki_write_32_fc(uint address, uint fc, uint value)
 {
 	m68ki_set_fc(fc); /* auto-disable (see m68kcpu.h) */
 	m68ki_check_address_error_010_less(address, MODE_WRITE, fc); /* auto-disable (see m68kcpu.h) */
+#if defined(__PS3__) && !defined(FBNEO_DEBUG)
+	m68ki_tlb_write_32(ADDRESS_68K(address), value);
+#else
 	m68k_write_memory_32(ADDRESS_68K(address), value);
+#endif
 }
 
 #if M68K_SIMULATE_PD_WRITES

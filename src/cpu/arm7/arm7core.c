@@ -139,11 +139,18 @@ static int burn_until_irq = 0;
 ARM7_INLINE void arm7_cpu_write32(UINT32 addr, UINT32 data)
 {
 	addr &= ~3;
-#if defined(__PS3__) && !ARM9_MODE
+#if defined(__PS3__) && (!defined(ARM9_MODE) || !ARM9_MODE)
 	UINT32 a = addr & 0x7FFFFFFFu;
 	UINT8 *p = g_arm7_tlb_ptr[1];
 	if (__builtin_expect((a >> 12) == g_arm7_tlb_tag[1] && p != NULL, 1)) {
 		arm7_ppc_st32(p, a & 0x0FFCu, data);
+		return;
+	}
+#elif defined(__PS3__) && defined(ARM9_MODE) && ARM9_MODE
+	UINT32 a = addr & 0x7FFFFFFFu;
+	UINT8 *p = g_arm9_tlb_ptr[1];
+	if (__builtin_expect((a >> 12) == g_arm9_tlb_tag[1] && p != NULL, 1)) {
+		arm9_ppc_st32(p, a & 0x0FFCu, data);
 		return;
 	}
 #endif
@@ -154,11 +161,18 @@ ARM7_INLINE void arm7_cpu_write32(UINT32 addr, UINT32 data)
 ARM7_INLINE void arm7_cpu_write16(UINT32 addr, UINT16 data)
 {
 	addr &= ~1;
-#if defined(__PS3__) && !ARM9_MODE
+#if defined(__PS3__) && (!defined(ARM9_MODE) || !ARM9_MODE)
 	UINT32 a = addr & 0x7FFFFFFFu;
 	UINT8 *p = g_arm7_tlb_ptr[1];
 	if (__builtin_expect((a >> 12) == g_arm7_tlb_tag[1] && p != NULL, 1)) {
 		arm7_ppc_st16(p, a & 0x0FFEu, data);
+		return;
+	}
+#elif defined(__PS3__) && defined(ARM9_MODE) && ARM9_MODE
+	UINT32 a = addr & 0x7FFFFFFFu;
+	UINT8 *p = g_arm9_tlb_ptr[1];
+	if (__builtin_expect((a >> 12) == g_arm9_tlb_tag[1] && p != NULL, 1)) {
+		arm9_ppc_st16(p, a & 0x0FFEu, data);
 		return;
 	}
 #endif
@@ -167,10 +181,17 @@ ARM7_INLINE void arm7_cpu_write16(UINT32 addr, UINT16 data)
 
 ARM7_INLINE void arm7_cpu_write8(UINT32 addr, UINT8 data)
 {
-#if defined(__PS3__) && !ARM9_MODE
+#if defined(__PS3__) && (!defined(ARM9_MODE) || !ARM9_MODE)
 	UINT32 a = addr & 0x7FFFFFFFu;
 	UINT8 *p = g_arm7_tlb_ptr[1];
 	if (__builtin_expect((a >> 12) == g_arm7_tlb_tag[1] && p != NULL, 1)) {
+		p[a & 0x0FFFu] = data;
+		return;
+	}
+#elif defined(__PS3__) && defined(ARM9_MODE) && ARM9_MODE
+	UINT32 a = addr & 0x7FFFFFFFu;
+	UINT8 *p = g_arm9_tlb_ptr[1];
+	if (__builtin_expect((a >> 12) == g_arm9_tlb_tag[1] && p != NULL, 1)) {
 		p[a & 0x0FFFu] = data;
 		return;
 	}
@@ -181,11 +202,21 @@ ARM7_INLINE void arm7_cpu_write8(UINT32 addr, UINT8 data)
 ARM7_INLINE UINT32 arm7_cpu_read32(UINT32 addr)
 {
     UINT32 result;
-#if defined(__PS3__) && !ARM9_MODE
+#if defined(__PS3__) && (!defined(ARM9_MODE) || !ARM9_MODE)
     UINT32 a = addr & 0x7FFFFFFCu;
     UINT8 *p = g_arm7_tlb_ptr[0];
     if (__builtin_expect((a >> 12) == g_arm7_tlb_tag[0] && p != NULL, 1))
         result = arm7_ppc_ld32(p, a & 0x0FFCu);
+    else
+        result = Arm7ReadLong(addr & ~3);
+    if (__builtin_expect(addr & 3, 0))
+        result = (result >> (8 * (addr & 3))) | (result << (32 - (8 * (addr & 3))));
+    return result;
+#elif defined(__PS3__) && defined(ARM9_MODE) && ARM9_MODE
+    UINT32 a = addr & 0x7FFFFFFCu;
+    UINT8 *p = g_arm9_tlb_ptr[0];
+    if (__builtin_expect((a >> 12) == g_arm9_tlb_tag[0] && p != NULL, 1))
+        result = arm9_ppc_ld32(p, a & 0x0FFCu);
     else
         result = Arm7ReadLong(addr & ~3);
     if (__builtin_expect(addr & 3, 0))
@@ -209,7 +240,7 @@ ARM7_INLINE UINT32 arm7_cpu_read32(UINT32 addr)
 ARM7_INLINE UINT32 arm7_cpu_read16(UINT32 addr)
 {
     UINT32 result;
-#if defined(__PS3__) && !ARM9_MODE
+#if defined(__PS3__) && (!defined(ARM9_MODE) || !ARM9_MODE)
     UINT32 a = addr & 0x7FFFFFFEu;
     UINT8 *p = g_arm7_tlb_ptr[0];
     if (__builtin_expect((a >> 12) == g_arm7_tlb_tag[0] && p != NULL, 1))
@@ -219,10 +250,19 @@ ARM7_INLINE UINT32 arm7_cpu_read16(UINT32 addr)
     if (__builtin_expect(addr & 1, 0))
         result = ((result >> 8) & 0xff) | ((result & 0xff) << 8);
     return result;
+#elif defined(__PS3__) && defined(ARM9_MODE) && ARM9_MODE
+    UINT32 a = addr & 0x7FFFFFFEu;
+    UINT8 *p = g_arm9_tlb_ptr[0];
+    if (__builtin_expect((a >> 12) == g_arm9_tlb_tag[0] && p != NULL, 1))
+        result = arm9_ppc_ld16(p, a & 0x0FFEu);
+    else
+        result = Arm7ReadWord(addr & ~1);
+    /* igs036 / arm946es makes no rotation to the result for byte-unaligned read16 */
+    return result;
 #else
     result = Arm7ReadWord(addr & ~1);
 
-#if ARM9_MODE
+#if defined(ARM9_MODE) && ARM9_MODE
 	// igs036 / arm946es makes no rotation to the result for byte-unaligned read16
 	return result;
 #endif
@@ -238,10 +278,15 @@ ARM7_INLINE UINT32 arm7_cpu_read16(UINT32 addr)
 
 ARM7_INLINE UINT8 arm7_cpu_read8(UINT32 addr)
 {
-#if defined(__PS3__) && !ARM9_MODE
+#if defined(__PS3__) && (!defined(ARM9_MODE) || !ARM9_MODE)
 	UINT32 a = addr & 0x7FFFFFFFu;
 	UINT8 *p = g_arm7_tlb_ptr[0];
 	if (__builtin_expect((a >> 12) == g_arm7_tlb_tag[0] && p != NULL, 1))
+		return p[a & 0x0FFFu];
+#elif defined(__PS3__) && defined(ARM9_MODE) && ARM9_MODE
+	UINT32 a = addr & 0x7FFFFFFFu;
+	UINT8 *p = g_arm9_tlb_ptr[0];
+	if (__builtin_expect((a >> 12) == g_arm9_tlb_tag[0] && p != NULL, 1))
 		return p[a & 0x0FFFu];
 #endif
 	UINT8 result = Arm7ReadByte(addr);
@@ -253,13 +298,25 @@ ARM7_INLINE UINT8 arm7_cpu_read8(UINT32 addr)
 ARM7_INLINE UINT32 cpu_readop32(UINT32 addr)
 {
     UINT32 result;
-#if defined(__PS3__) && !ARM9_MODE
+#if defined(__PS3__) && (!defined(ARM9_MODE) || !ARM9_MODE)
     UINT32 a = addr & 0x7FFFFFFCu;
     if (__builtin_expect(a == g_arm7_idle_loop, 0))
         Arm7RunEndEatCycles();
     UINT8 *p = g_arm7_tlb_ptr[2];
     if (__builtin_expect((a >> 12) == g_arm7_tlb_tag[2] && p != NULL, 1))
         result = arm7_ppc_ld32(p, a & 0x0FFCu);
+    else
+        result = Arm7FetchLong(addr & ~3);
+    if (__builtin_expect(addr & 3, 0))
+        result = (result >> (8 * (addr & 3))) | (result << (32 - (8 * (addr & 3))));
+    return result;
+#elif defined(__PS3__) && defined(ARM9_MODE) && ARM9_MODE
+    UINT32 a = addr & 0x7FFFFFFCu;
+    if (__builtin_expect(a == g_arm9_idle_loop, 0))
+        Arm7RunEndEatCycles();
+    UINT8 *p = g_arm9_tlb_ptr[2];
+    if (__builtin_expect((a >> 12) == g_arm9_tlb_tag[2] && p != NULL, 1))
+        result = arm9_ppc_ld32(p, a & 0x0FFCu);
     else
         result = Arm7FetchLong(addr & ~3);
     if (__builtin_expect(addr & 3, 0))
@@ -283,13 +340,25 @@ ARM7_INLINE UINT32 cpu_readop32(UINT32 addr)
 ARM7_INLINE UINT32 cpu_readop16(UINT32 addr)
 {
     UINT16 result;
-#if defined(__PS3__) && !ARM9_MODE
+#if defined(__PS3__) && (!defined(ARM9_MODE) || !ARM9_MODE)
     UINT32 a = addr & 0x7FFFFFFEu;
     if (__builtin_expect(a == g_arm7_idle_loop, 0))
         Arm7RunEndEatCycles();
     UINT8 *p = g_arm7_tlb_ptr[2];
     if (__builtin_expect((a >> 12) == g_arm7_tlb_tag[2] && p != NULL, 1))
         result = arm7_ppc_ld16(p, a & 0x0FFEu);
+    else
+        result = Arm7FetchWord(addr & ~1);
+    if (__builtin_expect(addr & 1, 0))
+        result = ((result >> 8) & 0xff) | ((result & 0xff) << 8);
+    return result;
+#elif defined(__PS3__) && defined(ARM9_MODE) && ARM9_MODE
+    UINT32 a = addr & 0x7FFFFFFEu;
+    if (__builtin_expect(a == g_arm9_idle_loop, 0))
+        Arm7RunEndEatCycles();
+    UINT8 *p = g_arm9_tlb_ptr[2];
+    if (__builtin_expect((a >> 12) == g_arm9_tlb_tag[2] && p != NULL, 1))
+        result = arm9_ppc_ld16(p, a & 0x0FFEu);
     else
         result = Arm7FetchWord(addr & ~1);
     if (__builtin_expect(addr & 1, 0))
