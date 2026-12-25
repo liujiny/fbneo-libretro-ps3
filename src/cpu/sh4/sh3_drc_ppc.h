@@ -1282,6 +1282,25 @@ struct Compiler {
   set_t(-1, true);
  }
 
+ // C2: Fastmem/RAM store self-modifying-code check.
+ // For ROM blocks on paths that already reject ROM writes, the store can never
+ // overlap the executing block. For RAM blocks, compute (r12 - src) mod 2^32 via
+ // addis+addi into dead scratch r11 (avoiding PowerPC r0-as-zero hazard in addi),
+ // saving 1-2 instructions and 1 serial ALU cycle per store vs lis+ori+subf.
+ void emit_code_write_check(int size, bool rom_protected) {
+  if (rom_protected && (block_pc & 0x1fffffffu) < 0x00400000u) return;
+  UINT32 src = source_begin & ~((UINT32)size - 1);
+  UINT32 neg_src = (UINT32)(0u - src);
+  INT16 lo = (INT16)(neg_src & 0xffffu);
+  INT16 hi = (INT16)((neg_src - (UINT32)(INT32)lo) >> 16);
+  emit(d(15, 11, 12, (int)hi));           // addis r11, r12, hi
+  if (lo) emit(d(14, 11, 11, (int)lo));   // addi  r11, r11, lo
+  CodeWriteCheck &w = write_checks[write_check_count++];
+  w.compare = out; w.size = size;
+  cmpi(11, 0, true);                      // cmplwi r11, len (patched by protect_code)
+  guard(0, false, 0);                     // blt exit
+ }
+
  // Effective guest address -> r11. Special base -1 = constant, -2 = G_GBR.
  void address(int base, int index, int disp, UINT32 absolute) {
   if (base == -1) imm(11, absolute);
@@ -1403,13 +1422,7 @@ struct Compiler {
     cmpi(0, 0);                // cmpwi r0,0
     guard(2, false, 0);
     add(12, 12, RAM_BASE_REG); // r12 = fastmem_base + phys
-    UINT32 src = source_begin & ~((UINT32)size - 1);
-    imm(0, src);
-    sub(0, 12, 0);
-    CodeWriteCheck &w = write_checks[write_check_count++];
-    w.compare = out; w.size = size;
-    cmpi(0, 0, true);
-    guard(0, false, 0);
+    emit_code_write_check(size, true);
     {
      CatGuard accessScope(*this, CAT_MEMACCESS);
      int fm_exit = ensure_exit(0);
@@ -1472,12 +1485,7 @@ struct Compiler {
     const unsigned extract_bits=(ram.backing_bits && ram.backing_bits<ram.span_bits)?ram.backing_bits:ram.span_bits;
     rotate(12,11,0,32-extract_bits,31);
     ram_bias(12);
-    UINT32 src=source_begin&~((UINT32)size-1);
-    imm(0,src);
-    sub(0,12,0);
-    CodeWriteCheck &w=write_checks[write_check_count++];
-    w.compare=out; w.size=size;
-    cmpi(0,0,true); guard(0,false);
+    emit_code_write_check(size, true);
     {
      CatGuard accessScope(*this, CAT_MEMACCESS);
      emit(d(size == 1 ? 38 : size == 2 ? 44 : 36, data, 12, 0));
@@ -1563,7 +1571,7 @@ struct Compiler {
     // use the tagged service exit; other handlers still fall back normally.
     load(0, SO(mirror_handler)); cmp(12, 0); guard(2, true,device_opcode);
     rotate(0, 11, 0, 0, 15); load(12, SO(mirror_page)); cmp(0, 12); guard(2, true,device_opcode);
-    if (size == 4) { load(12, SO(mirror_watch)); cmp(11, 12); guard_watch(service_opcode); }
+    if (size == 4 && needs_ram_watch()) { load(12, SO(mirror_watch)); cmp(11, 12); guard_watch(service_opcode); }
     load_ptr(12, SO(read_mirror)); cmpi(12, SH3_MAXHANDLER, true); guard(0, false, device_opcode);
     patch(mapped);
    }
@@ -1571,12 +1579,7 @@ struct Compiler {
    add(12, 12, 11);
   }
   if (write) {
-   UINT32 src=source_begin&~((UINT32)size-1);
-   imm(0,src);
-   sub(0,12,0);
-   CodeWriteCheck &w=write_checks[write_check_count++];
-   w.compare=out; w.size=size;
-   cmpi(0,0,true); guard(0,false);
+   emit_code_write_check(size, false);
   }
   {
   CatGuard accessScope(*this, CAT_MEMACCESS);

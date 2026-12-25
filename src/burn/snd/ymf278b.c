@@ -373,72 +373,127 @@ void ymf278b_pcm_update(int num, INT16 **outputs, int samples)
 
 			mixp = m_mix_buffer;
 
-			for (j = 0; j < samples; j++)
 			{
-				INT16 sample;
+				const int step_bounded = (endaddr > 0 && stepptr < endaddr && loopaddr < endaddr && (UINT64)step <= (endaddr - loopaddr));
+				const UINT32 max_idx = step_bounded ? (UINT32)((endaddr - 1) >> 16) : 0u;
 
-				if (stepptr >= endaddr)
-				{
-					stepptr = stepptr - endaddr + loopaddr;
-				}
+#define YMF278B_LOOP_TAIL() \
+					{ \
+						UINT32 ev = env_vol >> 23; \
+						mixp[0] += (sample * voltab[base_l + ev]) >> 17; \
+						mixp[1] += (sample * voltab[base_r + ev]) >> 17; \
+						mixp += 2; \
+					} \
+					stepptr += step; \
+					env_vol += env_vol_step; \
+					if (((INT32)(env_vol - env_vol_lim)) >= 0) { \
+						slot->env_vol = env_vol; \
+						slot->env_step++; \
+						compute_envelope(slot); \
+						env_vol = slot->env_vol; \
+						env_vol_step = slot->env_vol_step; \
+						env_vol_lim = slot->env_vol_lim; \
+						if (!slot->active) break; \
+					} else if (preverb && !slot->env_preverb && slot->env_step && env_vol > ((6*8)<<23)) { \
+						slot->env_vol = env_vol; \
+						compute_envelope(slot); \
+						env_vol = slot->env_vol; \
+						env_vol_step = slot->env_vol_step; \
+						env_vol_lim = slot->env_vol_lim; \
+						if (!slot->active) break; \
+					}
 
 				if (bits == 0)
 				{
-					sample = (INT16)(read_memory_fast(rom, romsize, startaddr + (UINT32)(stepptr >> 16)) << 8);
+					if (step_bounded && startaddr < romsize && max_idx < (romsize - startaddr))
+					{
+						const UINT8 *srom = rom + startaddr;
+						for (j = 0; j < samples; j++)
+						{
+							if (stepptr >= endaddr) stepptr = stepptr - endaddr + loopaddr;
+							INT16 sample = (INT16)(srom[(UINT32)(stepptr >> 16)] << 8);
+							YMF278B_LOOP_TAIL();
+						}
+					}
+					else
+					{
+						for (j = 0; j < samples; j++)
+						{
+							if (stepptr >= endaddr) stepptr = stepptr - endaddr + loopaddr;
+							INT16 sample = (INT16)(read_memory_fast(rom, romsize, startaddr + (UINT32)(stepptr >> 16)) << 8);
+							YMF278B_LOOP_TAIL();
+						}
+					}
 				}
 				else if (bits == 2)
 				{
-					UINT32 off = startaddr + ((UINT32)(stepptr >> 16) << 1);
-					sample = (INT16)((read_memory_fast(rom, romsize, off) << 8) | read_memory_fast(rom, romsize, off + 1));
+					if (step_bounded && startaddr < romsize && (((UINT64)max_idx << 1) + 1ULL) < (UINT64)(romsize - startaddr))
+					{
+						const UINT8 *srom = rom + startaddr;
+						for (j = 0; j < samples; j++)
+						{
+							if (stepptr >= endaddr) stepptr = stepptr - endaddr + loopaddr;
+							UINT32 off = (UINT32)(stepptr >> 16) << 1;
+							INT16 sample = (INT16)((srom[off] << 8) | srom[off + 1]);
+							YMF278B_LOOP_TAIL();
+						}
+					}
+					else
+					{
+						for (j = 0; j < samples; j++)
+						{
+							if (stepptr >= endaddr) stepptr = stepptr - endaddr + loopaddr;
+							UINT32 off = startaddr + ((UINT32)(stepptr >> 16) << 1);
+							INT16 sample = (INT16)((read_memory_fast(rom, romsize, off) << 8) | read_memory_fast(rom, romsize, off + 1));
+							YMF278B_LOOP_TAIL();
+						}
+					}
 				}
 				else if (bits == 1)
 				{
-					UINT32 off = startaddr + (UINT32)(stepptr >> 17) * 3;
-					if (stepptr & 0x10000)
-						sample = (INT16)((read_memory_fast(rom, romsize, off + 2) << 8) |
-							((read_memory_fast(rom, romsize, off + 1) << 4) & 0xf0));
+					if (step_bounded && startaddr < romsize && ((UINT64)(max_idx >> 1) * 3ULL + 2ULL) < (UINT64)(romsize - startaddr))
+					{
+						const UINT8 *srom = rom + startaddr;
+						for (j = 0; j < samples; j++)
+						{
+							INT16 sample;
+							if (stepptr >= endaddr) stepptr = stepptr - endaddr + loopaddr;
+							UINT32 off = (UINT32)(stepptr >> 17) * 3;
+							if (stepptr & 0x10000)
+								sample = (INT16)((srom[off + 2] << 8) | ((srom[off + 1] << 4) & 0xf0));
+							else
+								sample = (INT16)((srom[off] << 8) | (srom[off + 1] & 0xf0));
+							YMF278B_LOOP_TAIL();
+						}
+					}
 					else
-						sample = (INT16)((read_memory_fast(rom, romsize, off) << 8) |
-							(read_memory_fast(rom, romsize, off + 1) & 0xf0));
+					{
+						for (j = 0; j < samples; j++)
+						{
+							INT16 sample;
+							if (stepptr >= endaddr) stepptr = stepptr - endaddr + loopaddr;
+							UINT32 off = startaddr + (UINT32)(stepptr >> 17) * 3;
+							if (stepptr & 0x10000)
+								sample = (INT16)((read_memory_fast(rom, romsize, off + 2) << 8) |
+									((read_memory_fast(rom, romsize, off + 1) << 4) & 0xf0));
+							else
+								sample = (INT16)((read_memory_fast(rom, romsize, off) << 8) |
+									(read_memory_fast(rom, romsize, off + 1) & 0xf0));
+							YMF278B_LOOP_TAIL();
+						}
+					}
 				}
 				else
 				{
-					sample = 0;
+					for (j = 0; j < samples; j++)
+					{
+						INT16 sample = 0;
+						if (stepptr >= endaddr) stepptr = stepptr - endaddr + loopaddr;
+						YMF278B_LOOP_TAIL();
+					}
 				}
 
-				{
-					UINT32 ev = env_vol >> 23;
-					mixp[0] += (sample * voltab[base_l + ev]) >> 17;
-					mixp[1] += (sample * voltab[base_r + ev]) >> 17;
-					mixp += 2;
-				}
-
-				// update frequency
-				stepptr += step;
-
-				// update envelope
-				env_vol += env_vol_step;
-				if (((INT32)(env_vol - env_vol_lim)) >= 0)
-				{
-					slot->env_vol = env_vol;
-					slot->env_step++;
-					compute_envelope(slot);
-					env_vol = slot->env_vol;
-					env_vol_step = slot->env_vol_step;
-					env_vol_lim = slot->env_vol_lim;
-					if (!slot->active)
-						break;
-				}
-				else if (preverb && !slot->env_preverb && slot->env_step && env_vol > ((6*8)<<23))
-				{
-					slot->env_vol = env_vol;
-					compute_envelope(slot);
-					env_vol = slot->env_vol;
-					env_vol_step = slot->env_vol_step;
-					env_vol_lim = slot->env_vol_lim;
-					if (!slot->active)
-						break;
-				}
+#undef YMF278B_LOOP_TAIL
 			}
 
 			slot->stepptr = stepptr;

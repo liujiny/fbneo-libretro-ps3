@@ -316,9 +316,10 @@ static void pgm2_vram_dma_exit()
     }
 }
 
-static bool pgm2_vram_dma_read(UINT8 *dst, UINT32 local_off, UINT32 bytes)
+static bool pgm2_vram_dma_read_split(UINT8 *dst0, UINT8 *dst1, UINT32 local_off, UINT32 bytes0, UINT32 bytes1)
 {
-    if (!s_pgm2_dma_ready || !s_pgm2_dma_host || bytes == 0 || bytes > 65536u)
+    const UINT32 total = bytes0 + bytes1;
+    if (!s_pgm2_dma_ready || !s_pgm2_dma_host || total == 0 || total > 65536u)
         return false;
     gcmContextData *ctx = ps3_rsx_ensure_context();
     if (!ctx) return false;
@@ -340,7 +341,7 @@ static bool pgm2_vram_dma_read(UINT8 *dst, UINT32 local_off, UINT32 bytes)
     cmd[2] = s_pgm2_dma_host_offset + 4096u;
     cmd[3] = 0u; /* PITCH_IN: contiguous */
     cmd[4] = 0u; /* PITCH_OUT: contiguous */
-    cmd[5] = bytes;
+    cmd[5] = total;
     cmd[6] = 1u;
     cmd[7] = (1u << 8) | 1u; /* FORMAT: outbytes=1, inbytes=1 */
     cmd[8] = 0u; /* BUF_NOTIFY */
@@ -359,13 +360,19 @@ static bool pgm2_vram_dma_read(UINT8 *dst, UINT32 local_off, UINT32 bytes)
         __asm__ volatile("or 1,1,1" ::: "memory");
     }
     if (ok) {
-        memcpy(dst, s_pgm2_dma_host + 4096u, bytes);
+        if (bytes0) memcpy(dst0, s_pgm2_dma_host + 4096u, bytes0);
+        if (bytes1) memcpy(dst1, s_pgm2_dma_host + 4096u + bytes0, bytes1);
         g_pgm2_vram_dma_xfers++;
     } else {
         __asm__ volatile("or 2,2,2" ::: "memory");
     }
     ps3_rsx_ctx_unlock();
     return ok;
+}
+
+static bool pgm2_vram_dma_read(UINT8 *dst, UINT32 local_off, UINT32 bytes)
+{
+    return pgm2_vram_dma_read_split(dst, NULL, local_off, bytes, 0u);
 }
 #endif
 
@@ -704,15 +711,11 @@ static inline void pgm2_plru_promote(UINT8 *set_lru, UINT32 set, UINT32 way)
 static void pgm2_fetch_vram_2pages_raw(UINT8 *dst0, UINT8 *dst1, const Pgm2VramBacking *vb, UINT32 page, UINT8 *ra_buf)
 {
     const UINT32 vram_off = page * PGM2_PS3_PAGE_SIZE;
-    const UINT32 batch_bytes = 2u * PGM2_PS3_PAGE_SIZE;
+    (void)ra_buf;
 #if defined(__PSL1GHT__)
-    if (pgm2_vram_dma_read(ra_buf, vb->local_offset + vram_off, batch_bytes)) {
-        memcpy(dst0, ra_buf, PGM2_PS3_PAGE_SIZE);
-        memcpy(dst1, ra_buf + PGM2_PS3_PAGE_SIZE, PGM2_PS3_PAGE_SIZE);
+    if (pgm2_vram_dma_read_split(dst0, dst1, vb->local_offset + vram_off, PGM2_PS3_PAGE_SIZE, PGM2_PS3_PAGE_SIZE)) {
         return;
     }
-#else
-    (void)ra_buf;
 #endif
     pgm2_copy_vram_cpu(dst0, vb->vram + vram_off, PGM2_PS3_PAGE_SIZE);
     pgm2_copy_vram_cpu(dst1, vb->vram + vram_off + PGM2_PS3_PAGE_SIZE, PGM2_PS3_PAGE_SIZE);
