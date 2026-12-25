@@ -902,11 +902,15 @@ static void gfx_upload_shadow_copy(UINT32 *addr)
 	const UINT32 dimx = (COPY_NEXT_WORD(addr) & 0x1fff) + 1;
 	const UINT32 dimy = (COPY_NEXT_WORD(addr) & 0x0fff) + 1;
 
-	for (UINT32 y = 0; y < dimy; y++)
-	{
-		for (UINT32 x = 0; x < dimx; x++)
+	if (m_ram16_copy == m_ram16) {
+		*addr += dimx * dimy * 2;
+	} else {
+		for (UINT32 y = 0; y < dimy; y++)
 		{
-			COPY_NEXT_WORD(addr);
+			for (UINT32 x = 0; x < dimx; x++)
+			{
+				COPY_NEXT_WORD(addr);
+			}
 		}
 	}
 
@@ -956,8 +960,10 @@ static void gfx_upload(UINT32 *addr)
 	dst_x_start &= 0x1fff;
 	dst_y_start &= 0x0fff;
 
-	dimx = (READ_NEXT_WORD(addr) & 0x1fff) + 1;
-	dimy = (READ_NEXT_WORD(addr) & 0x0fff) + 1;
+	const UINT32 raw_dimx = (READ_NEXT_WORD(addr) & 0x1fff) + 1;
+	const UINT32 raw_dimy = (READ_NEXT_WORD(addr) & 0x0fff) + 1;
+	dimx = raw_dimx;
+	dimy = raw_dimy;
 
 	if (dst_x_start + dimx > 8192) dimx = 8192 - dst_x_start;
 	if (dst_y_start + dimy > 4096) dimy = 4096 - dst_y_start;
@@ -971,32 +977,62 @@ static void gfx_upload(UINT32 *addr)
 
 	//bprintf(0, _T("GFX COPY: DST %02X,%02X,%03X DIM %02X,%03X\n"), dst_p,dst_x_start,dst_y_start, dimx,dimy);
 
+#ifdef __PS3__
+	{
+		const UINT32 read_mask = (UINT32)EPIC12_READ_MASK;
+		const UINT32 word_cap  = (read_mask >> 1) + 1u;
+		const UINT32 word_mask = word_cap - 1u;
+		const UINT32 row_bytes = raw_dimx * 2u;
+
+		for (y = 0; y < dimy; y++)
+		{
+			dst = epic12_get_write_row(dst_y_start + y);
+			if (!dst) {
+				*addr += row_bytes;
+				continue;
+			}
+			dst += dst_x_start;
+
+			/* Fast row-level memcpy from immutable snapshot / main RAM directly into
+			 * 1:5:5:5 VRAM row, splitting only when wrapping around the power-of-two mask. */
+			UINT32 wpos = ((*addr & read_mask) >> 1);
+			UINT32 rem = dimx;
+			UINT16 *row_dst = dst;
+			while (rem) {
+				UINT32 avail = word_cap - wpos;
+				UINT32 chunk = (rem < avail) ? rem : avail;
+				memcpy(row_dst, m_ram16_copy + wpos, (size_t)chunk * sizeof(UINT16));
+				row_dst += chunk;
+				rem -= chunk;
+				wpos = (wpos + chunk) & word_mask;
+			}
+			*addr += row_bytes;
+		}
+		if (dimy < raw_dimy) {
+			*addr += (raw_dimy - dimy) * row_bytes;
+		}
+	}
+#else
 	for (y = 0; y < dimy; y++)
 	{
-		//dst = &m_bitmaps->pix(dst_y_start + y, 0);
-#ifdef __PS3__
-		dst = epic12_get_write_row(dst_y_start + y);
-		if (!dst) {
-			/* Consume the upload even when its destination is unavailable,
-			 * otherwise the next command starts in the pixel payload. */
-			for (x = 0; x < dimx; x++) {
-				READ_NEXT_WORD(addr);
-			}
-			continue;
-		}
-		dst += dst_x_start;
-#else
 		dst = m_bitmaps + (dst_y_start + y) * 0x2000;
 		dst += dst_x_start;
-#endif
 
 		for (x = 0; x < dimx; x++)
 		{
 			UINT16 pendat = READ_NEXT_WORD(addr);
-			/* VRAM holds the hardware word verbatim (1:5:5:5). */
 			*dst++ = pendat;
 		}
+		if (dimx < raw_dimx) {
+			*addr += (raw_dimx - dimx) * 2u;
+		}
 	}
+	if (dimy < raw_dimy) {
+		*addr += (raw_dimy - dimy) * raw_dimx * 2u;
+	}
+#endif
+	(void)x;
+	(void)dst_p;
 }
 
 #define draw_params &m_clip, m_bitmaps,src_x,src_y, x,y, dimx,dimy, flipy, s_alpha, d_alpha, &tint_clr

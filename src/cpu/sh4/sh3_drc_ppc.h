@@ -15,6 +15,7 @@
 #include <unistd.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <malloc.h>
 #include <sys/memory.h>
 #if defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3
 #include "sh3_drc_fastmem_ps3.h"
@@ -105,66 +106,77 @@ static const UINT32 sh3_drc_text_probe[2]
 #define SALVIA_CV1K_STAMP_PROBE 0
 #endif
 
+typedef char Sh3Ps3PtrIs8Bytes[(sizeof(void*) == 8) ? 1 : -1];
+
 static int sh3_ppc_enter(void *code, struct Sh3PpcState *st)
 {
  int ret;
+ int icount_in = st ? st->icount : 0;
+ __asm__ __volatile__(
+   "mtctr %1\n\t"
+   "mr 3,%2\n\t"
+   "ld 24,%3(3)\n\t"
+   "ld 4,%4(3)\n\t"
+   "cmpdi 4,0\n\t"
+   "bne 1f\n\t"
+   "mr 4,24\n\t"
+   "1:\n\t"
+   "lwz 22,%5(3)\n\t"
 #if SALVIA_CV1K_STAMP_PROBE
- void *stamp = st ? (void*)st->code_stamp : NULL;
- __asm__ __volatile__(
-   "mtctr %1\n\t"
-   "mr 3,%2\n\t"
-   "mr 20,%3\n\t"
-   "bctrl\n\t"
-   "mr %0,3\n\t"
-   : "=&r"(ret)
-   : "r"(code), "r"(st), "r"(stamp)
-   : "r0", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
-     "r14", "r15", "r16", "r17", "r18", "r19", "r20", "r21",
-     "lr", "ctr", "cr0", "xer", "memory");
-#else
- __asm__ __volatile__(
-   "mtctr %1\n\t"
-   "mr 3,%2\n\t"
-   "bctrl\n\t"
-   "mr %0,3\n\t"
-   : "=&r"(ret)
-   : "r"(code), "r"(st)
-   : "r0", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
-     "r14", "r15", "r16", "r17", "r18", "r19", "r21",
-     "lr", "ctr", "cr0", "xer", "memory");
+   "ld 20,%6(3)\n\t"
 #endif
+   "li 25,1\n\t"
+   "bctrl\n\t"
+   "mr %0,3\n\t"
+   "stw 22,%5(%2)\n\t"
+   : "=&r"(ret)
+   : "r"(code), "b"(st),
+     "i"(offsetof(struct Sh3PpcState, ram_base)),
+     "i"(offsetof(struct Sh3PpcState, fastmem_base)),
+     "i"(offsetof(struct Sh3PpcState, icount)),
+     "i"(offsetof(struct Sh3PpcState, code_stamp))
+   : "r0", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+     "r14", "r15", "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23", "r24", "r25",
+     "lr", "ctr", "cr0", "xer", "memory");
+ if (st) st->total += (icount_in - st->icount);
  return ret;
 }
 
-static inline int sh3_ppc_call(int (*entry)(struct Sh3PpcState*), struct Sh3PpcState *st)
+static inline int sh3_ppc_call(int (*entry)(struct Sh3PpcState*), struct Sh3PpcState *st, void *dyn_ic_base = NULL)
 {
  int ret;
+ int icount_in = st->icount;
  void *code = (void*)entry;
+ __asm__ __volatile__(
+   "mtctr %1\n\t"
+   "mr 3,%2\n\t"
+   "ld 24,%4(3)\n\t"
+   "ld 4,%5(3)\n\t"
+   "cmpdi 4,0\n\t"
+   "bne 1f\n\t"
+   "mr 4,24\n\t"
+   "1:\n\t"
+   "lwz 22,%6(3)\n\t"
 #if SALVIA_CV1K_STAMP_PROBE
- void *stamp = st ? (void*)st->code_stamp : NULL;
- __asm__ __volatile__(
-   "mtctr %1\n\t"
-   "mr 3,%2\n\t"
-   "mr 20,%3\n\t"
-   "bctrl\n\t"
-   "mr %0,3\n\t"
-   : "=&r"(ret)
-   : "r"(code), "r"(st), "r"(stamp)
-   : "r0", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
-     "r14", "r15", "r16", "r17", "r18", "r19", "r20", "r21",
-     "lr", "ctr", "cr0", "xer", "memory");
-#else
- __asm__ __volatile__(
-   "mtctr %1\n\t"
-   "mr 3,%2\n\t"
-   "bctrl\n\t"
-   "mr %0,3\n\t"
-   : "=&r"(ret)
-   : "r"(code), "r"(st)
-   : "r0", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
-     "r14", "r15", "r16", "r17", "r18", "r19", "r21",
-     "lr", "ctr", "cr0", "xer", "memory");
+   "ld 20,%7(3)\n\t"
 #endif
+#if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
+   "mr 23,%3\n\t"
+#endif
+   "li 25,1\n\t"
+   "bctrl\n\t"
+   "mr %0,3\n\t"
+   "stw 22,%6(%2)\n\t"
+   : "=&r"(ret)
+   : "r"(code), "b"(st), "r"(dyn_ic_base),
+     "i"(offsetof(struct Sh3PpcState, ram_base)),
+     "i"(offsetof(struct Sh3PpcState, fastmem_base)),
+     "i"(offsetof(struct Sh3PpcState, icount)),
+     "i"(offsetof(struct Sh3PpcState, code_stamp))
+   : "r0", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+     "r14", "r15", "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23", "r24", "r25",
+     "lr", "ctr", "cr0", "xer", "memory");
+ st->total += (icount_in - st->icount);
  return ret;
 }
 
@@ -249,12 +261,16 @@ enum { CACHE_BYTES = SH3_PPC_CACHE_BYTES, TABLE_SIZE = SH3_PPC_TABLE_SIZE, WAYS 
 enum { SECTOR_WORDS = (SH3_PPC_SECTOR_BYTES >= SH3_PPC_CACHE_BYTES) ? CACHE_WORDS : SH3_PPC_SECTOR_BYTES / 4,
        SECTOR_COUNT = (CACHE_WORDS + SECTOR_WORDS - 1) / SECTOR_WORDS };
 // Host general registers used by the generated code: r3 is the state pointer,
-// r4 keeps the registered RAM window base for the whole block, r5..r10 and r14..r19
-// are the 12 cached guest register slots, r20 holds the resident code_stamp base
-// (preloaded by sh3_ppc_enter/sh3_ppc_call on PS3; preserved by block links and
-// DYN_IC), r21 carries the intra-block JIT T COPY bit across CR0 clobbers, and
-// r11/r12 and r0 are the address/immediate scratch.
-enum { RAM_BASE_REG = 4, STAMP_BASE_REG = 20, T_COPY_REG = 21 };
+// r4 keeps fastmem_base (if active) or registered ram_base (preloaded on PS3),
+// r5..r10 and r14..r19 are the 12 cached guest register slots, r20 holds the
+// resident code_stamp base, r21 carries the intra-block JIT T COPY bit across
+// CR0 clobbers, r22 holds resident icount (committed once on exit to dispatcher
+// with total fixup), r23 holds DYN_IC base, r24 holds host ram_base, r25 holds
+// constant 1 for mark_store, and r11/r12/r0 are address/immediate scratch.
+enum {
+ RAM_BASE_REG = 4, STAMP_BASE_REG = 20, T_COPY_REG = 21,
+ ICOUNT_REG = 22, DYN_IC_BASE_REG = 23, HOST_RAM_BASE_REG = 24, CONST_ONE_REG = 25
+};
 // Level 1 COLD SPLIT: 32 KiB bidirectional sub-windows inside each 1 MiB sector.
 // Hot code grows upward from win_start (16 B aligned); cold exits + shared tail
 // grow downward from win_end. 8160 words = 32,640 B < +32,764 B max bc +BD
@@ -302,6 +318,36 @@ static Block *blocks;
 // whole copy is one line, one miss and one dcbt, where the record it replaces
 // costs two record lines plus the set line. The padding is not decoration --
 // every offset above it is inside the first line on purpose.
+#if defined(__PS3__)
+// On PS3 LP64, all user/heap/.text pointers fit in 32 bits (< 0xE0000000).
+// Storing source/entry as UINT32 keeps Shadow at an exact 128-byte Cell cache line
+// (down from 144 bytes, eliminating cross-line splits on every shadow hit).
+struct Shadow {
+ UINT32 pc;
+ UINT32 source;
+ UINT32 entry;
+ UINT16 words, cycles;
+ UINT8 check_read_map;
+ UINT8 sector;
+ UINT8 reason;
+ UINT8 stores;
+ UINT32 epoch;
+ UINT32 next_pc;
+ UINT16 original[MAX_INSNS + 1];
+ UINT8 pad[128 - 28 - (MAX_INSNS + 1) * 2];
+};
+typedef char ShadowIsOneCacheLine[(sizeof(Shadow) == 128) ? 1 : -1];
+static inline bool sh3_shadow_source_eq(const Shadow &s, const UINT16 *src) {
+ return s.source == (UINT32)(uintptr_t)src;
+}
+static inline int (*sh3_shadow_entry(const Shadow &s))(Sh3PpcState*) {
+ return (int (*)(Sh3PpcState*))(uintptr_t)s.entry;
+}
+static inline void sh3_shadow_set_ptrs(Shadow &s, const UINT16 *src, int (*ent)(Sh3PpcState*)) {
+ s.source = (UINT32)(uintptr_t)src;
+ s.entry  = (UINT32)(uintptr_t)ent;
+}
+#else
 struct Shadow {
  UINT32 pc;
  const UINT16 *source;
@@ -322,6 +368,17 @@ struct Shadow {
 // The 32-bit record must be one console cache line; the host fixture builds
 // 64-bit and does not model that line.
 typedef char ShadowIsOneCacheLine[(sizeof(void*) != 4 || sizeof(Shadow) == 128) ? 1 : -1];
+static inline bool sh3_shadow_source_eq(const Shadow &s, const UINT16 *src) {
+ return s.source == src;
+}
+static inline int (*sh3_shadow_entry(const Shadow &s))(Sh3PpcState*) {
+ return s.entry;
+}
+static inline void sh3_shadow_set_ptrs(Shadow &s, const UINT16 *src, int (*ent)(Sh3PpcState*)) {
+ s.source = src;
+ s.entry  = ent;
+}
+#endif
 static Shadow *shadow;
 #if defined(_XBOX)
 // dcbt r0,r3: inline prefetch using the XDK compiler intrinsic, avoiding naked function call/blr overhead.
@@ -525,6 +582,7 @@ struct BlockExit {
  int count, cycles;
  UINT32 pc, target;
  bool delay_slot, conditional;
+ UINT8 delay_target_mode; // 0 = already in SO(pc), 1 = static `target`, 2 = dynamic in T_COPY_REG (r21)
  unsigned service_opcode;
 };
 struct CodeWriteCheck { UINT32 *compare; unsigned size; };
@@ -639,11 +697,16 @@ struct Compiler {
  // have been written back. Exits are cold, so the extra branch costs nothing
  // on the hot path; what it removes is a large share of the emitted words.
  struct BranchRef { UINT16 off; UINT8 in_cold; };
- BranchRef tail_pc_jump[MAX_INSNS*3+4], tail_nopc_jump[MAX_INSNS*3+4];
- int tail_pc_jumps, tail_nopc_jumps;
- int tail_pc_off, tail_nopc_off, tail_entry_off;
+ BranchRef tail_guard_pc_jump[MAX_INSNS*3+4], tail_guard_nopc_jump[MAX_INSNS*3+4];
+ BranchRef tail_done_pc_jump[MAX_INSNS*3+4], tail_done_nopc_jump[MAX_INSNS*3+4], tail_done_ret1_jump[MAX_INSNS*3+4];
+ int tail_guard_pc_jumps, tail_guard_nopc_jumps;
+ int tail_done_pc_jumps, tail_done_nopc_jumps, tail_done_ret1_jumps;
+ int tail_guard_pc_off, tail_guard_nopc_off;
+ int tail_done_pc_off, tail_done_nopc_off, tail_done_ret1_off, tail_entry_off;
  int dyn_ic_off;
  bool fastmem_active;
+ UINT8 delay_target_mode;
+ UINT32 delay_static_target;
  enum TState { T_UNKNOWN = 0, T_ZERO, T_ONE, T_CR0, T_COPY };
  int t_state, t_cr0_bit;
  bool t_cr0_set, tcopy_arm;
@@ -654,9 +717,12 @@ struct Compiler {
  UINT32 exit_addr[MAX_INSNS * 3];
 #endif
 #if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
- struct PendingLink { UINT16 patch_off; UINT8 in_cold; UINT8 set_pc; UINT32 target_pc; };
+ struct PendingLink { UINT16 patch_off; UINT8 in_cold; UINT8 bail_mode; UINT16 cost; UINT32 target_pc; };
  PendingLink pending_links[MAX_INSNS + 8];
  int pending_link_count;
+ struct ConstExit { UINT16 patch_off; UINT8 in_cold; UINT8 bail_mode; UINT16 cost; UINT32 target_pc; UINT16 cold_off; };
+ ConstExit const_exits[MAX_INSNS + 8];
+ int const_exit_count;
 #endif
 
  Compiler(UINT32 *hot_dest, UINT32 *cold_dest, UINT32 address, const UINT16 *source)
@@ -665,13 +731,17 @@ struct Compiler {
     pc(address), block_pc(address), clock(0), cycles(0), exit_count(0), write_check_count(0),
     max_taken(0), ended(false), folded_slot(false), in_delay_slot(false),
     fuse_active(false), fuse_left(0),
-    tail_pc_jumps(0), tail_nopc_jumps(0), tail_pc_off(-1), tail_nopc_off(-1), tail_entry_off(-1),
-    dyn_ic_off(-1), fastmem_active(false), t_state(T_UNKNOWN), t_cr0_bit(2), t_cr0_set(true), tcopy_arm(false)
+    tail_guard_pc_jumps(0), tail_guard_nopc_jumps(0),
+    tail_done_pc_jumps(0), tail_done_nopc_jumps(0), tail_done_ret1_jumps(0),
+    tail_guard_pc_off(-1), tail_guard_nopc_off(-1),
+    tail_done_pc_off(-1), tail_done_nopc_off(-1), tail_done_ret1_off(-1), tail_entry_off(-1),
+    dyn_ic_off(-1), fastmem_active(false), delay_target_mode(0u), delay_static_target(0u),
+    t_state(T_UNKNOWN), t_cr0_bit(2), t_cr0_set(true), tcopy_arm(false)
 #if defined(__PS3__) && defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3
   , pending_fm_count(0)
 #endif
 #if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
-  , pending_link_count(0)
+  , pending_link_count(0), const_exit_count(0)
 #endif
  {
   source_begin = (UINT32)(uintptr_t)source;
@@ -685,8 +755,11 @@ struct Compiler {
   cat = CAT_MEMADDR;
 #if defined(__PS3__) && defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3
   fastmem_active = (g_sh3_fm.ready != 0 && sh3_ppc_state.fastmem_base != NULL && ram_window.base != NULL);
-  if (fastmem_active) load_ptr(RAM_BASE_REG, SO(fastmem_base));
-  else load_ptr(RAM_BASE_REG, SO(ram_base));
+  // On PS3, r4 (fastmem_base or ram_base), r20 (code_stamp), r22 (icount),
+  // r23 (sh3_dyn_ic), r24 (ram_base), and r25 (const 1) are preloaded once by
+  // sh3_ppc_call() and preserved across every static link & DYN_IC chain.
+#elif defined(__PS3__)
+  // On PS3 without fastmem, r4 (ram_base) is preloaded by sh3_ppc_call().
 #else
   load_ptr(RAM_BASE_REG, SO(ram_base));
 #endif
@@ -861,26 +934,85 @@ struct Compiler {
  // Called right after the value is produced in the slot register.
  void dirty(int host) { store(host, reg_offset(slots[REG_TO_SLOT[host]].guest)); }
  void charge(int count) {
+#if defined(__PS3__)
+  addi(ICOUNT_REG, ICOUNT_REG, -count);
+#else
   load(11, SO(total)); addi(11, 11, count); store(11, SO(total));
   load(11, SO(icount)); addi(11, 11, -count); store(11, SO(icount));
+#endif
+ }
+ void emit_const_link_exit(UINT32 target, int cost, UINT8 bail_mode) {
+#if defined(__PS3__) && defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
+  if (const_exit_count < (MAX_INSNS + 8) && pending_link_count < (MAX_INSNS + 8) &&
+      cost >= 0 && cost <= 32767) {
+   UINT16 off = (UINT16)(in_cold ? (out - cold_buf_ptr) : (out - hot_buf_ptr));
+   UINT8 ic = in_cold ? 1u : 0u;
+   jump(); // 1-word branch: patched in finalize() -> cold_ce; patched on link -> link_stub
+   ConstExit &ce = const_exits[const_exit_count++];
+   ce.patch_off = off;
+   ce.in_cold   = ic;
+   ce.bail_mode = bail_mode;
+   ce.cost      = (UINT16)cost;
+   ce.target_pc = target;
+   ce.cold_off  = 0;
+   PendingLink &pl = pending_links[pending_link_count++];
+   pl.patch_off = off;
+   pl.in_cold   = ic;
+   pl.bail_mode = bail_mode;
+   pl.cost      = (UINT16)cost;
+   pl.target_pc = target;
+   return;
+  }
+#endif
+  imm(0, target);
+  imm(12, cost);
+  tail_done_jump(bail_mode);
  }
  void finish(UINT32 next, int cost, int result, bool set_pc = true, bool linkable = false) {
   CatGuard catScope(*this, cat == CAT_EXIT ? CAT_EXIT : CAT_COMPLETE);
-  imm(0,next);
-  imm(12,cost);
-  imm(5,result);
-  tail_jump(set_pc, next, linkable && set_pc && result == 1); // the shared tail stores pc/ppc, charges and returns
+#if defined(__PS3__) && defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
+  if (linkable && set_pc && result == 1) {
+   emit_const_link_exit(next, cost, SH3_LINK_BAIL_PC_PPC);
+   return;
+  }
+#endif
+  if (result == 1) {
+   imm(0, next);
+   imm(12, cost);
+   tail_done_jump(set_pc ? 1u : 0u, next, linkable && set_pc, cost);
+  } else {
+   imm(0, next);
+   imm(12, cost);
+   imm(5, result);
+   tail_guard_jump(set_pc);
+  }
  }
- void tail_jump(bool set_pc, UINT32 link_target = 0, bool linkable = false) {
+ void tail_guard_jump(bool set_pc) {
   BranchRef ref;
   ref.off = (UINT16)(in_cold ? (out - cold_buf_ptr) : (out - hot_buf_ptr));
   ref.in_cold = in_cold ? 1u : 0u;
   jump();
   if (set_pc) {
-   if (tail_pc_jumps < MAX_INSNS*3+4) tail_pc_jump[tail_pc_jumps++] = ref;
+   if (tail_guard_pc_jumps < MAX_INSNS*3+4) tail_guard_pc_jump[tail_guard_pc_jumps++] = ref;
    else overflowed = true;
   } else {
-   if (tail_nopc_jumps < MAX_INSNS*3+4) tail_nopc_jump[tail_nopc_jumps++] = ref;
+   if (tail_guard_nopc_jumps < MAX_INSNS*3+4) tail_guard_nopc_jump[tail_guard_nopc_jumps++] = ref;
+   else overflowed = true;
+  }
+ }
+ void tail_done_jump(UINT8 bail_mode, UINT32 link_target = 0, bool linkable = false, int cost = 0) {
+  BranchRef ref;
+  ref.off = (UINT16)(in_cold ? (out - cold_buf_ptr) : (out - hot_buf_ptr));
+  ref.in_cold = in_cold ? 1u : 0u;
+  jump();
+  if (bail_mode == 1u) {
+   if (tail_done_pc_jumps < MAX_INSNS*3+4) tail_done_pc_jump[tail_done_pc_jumps++] = ref;
+   else overflowed = true;
+  } else if (bail_mode == 0u) {
+   if (tail_done_nopc_jumps < MAX_INSNS*3+4) tail_done_nopc_jump[tail_done_nopc_jumps++] = ref;
+   else overflowed = true;
+  } else {
+   if (tail_done_ret1_jumps < MAX_INSNS*3+4) tail_done_ret1_jump[tail_done_ret1_jumps++] = ref;
    else overflowed = true;
   }
 #if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
@@ -888,48 +1020,76 @@ struct Compiler {
    PendingLink &pl = pending_links[pending_link_count++];
    pl.patch_off = ref.off;
    pl.in_cold   = ref.in_cold;
-   pl.set_pc    = set_pc ? 1u : 0u;
+   pl.bail_mode = bail_mode;
+   pl.cost      = (UINT16)cost;
    pl.target_pc = link_target;
   }
 #else
-  (void)link_target; (void)linkable;
+  (void)link_target; (void)linkable; (void)cost;
 #endif
  }
- // One per block, shared by every guard exit and by the block's completion.
- // Emitted into cold_buf; finalize() patches all hot/cold tail jumps and the
- // 2-word hot_va literal for last_block_entry once the window slot is chosen.
+ // Split guard/service tail (returns r5, skips last_block_entry) and completion
+ // tail (hardcodes li r3,1 so completion exits drop `imm(5,1)`).
  void emit_tail() {
-  if (!tail_pc_jumps && !tail_nopc_jumps) return;
   CatGuard catScope(*this, CAT_EXIT);
-  if (tail_pc_jumps) {
-   tail_pc_off = (int)(out - cold_buf_ptr);
-   store(0, SO(pc));
-  }
-  tail_nopc_off = (int)(out - cold_buf_ptr);
-  store(0, SO(ppc));
-#if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
-  // Cold exit back to dispatcher: record which block actually exited so chains
-  // A -> B -> ... -> K can patch K's unlinked static exit cleanly!
-  // Fixed 2-word lis+ori placeholder, patched with exact hot_va in finalize().
-  tail_entry_off = (int)(out - cold_buf_ptr);
-  emit(d(15, 11, 0, 0));
-  emit(d(24, 11, 11, 0));
-  store(11, SO(last_block_entry));
+  if (tail_guard_pc_jumps || tail_guard_nopc_jumps) {
+   if (tail_guard_pc_jumps) {
+    tail_guard_pc_off = (int)(out - cold_buf_ptr);
+    store(0, SO(pc));
+   }
+   tail_guard_nopc_off = (int)(out - cold_buf_ptr);
+   store(0, SO(ppc));
+#if defined(__PS3__)
+   sub(ICOUNT_REG, ICOUNT_REG, 12);
+#else
+   load(11, SO(total)); load(6, SO(icount));
+   add(11, 11, 12); sub(6, 6, 12);
+   store(11, SO(total)); store(6, SO(icount));
 #endif
-  load(11, SO(total)); load(6, SO(icount));
-  add(11, 11, 12); sub(6, 6, 12);
-  store(11, SO(total)); store(6, SO(icount));
-  move(3, 5);
-  emit(0x4e800020); // blr
+   move(3, 5);
+   emit(0x4e800020); // blr
+  }
+  if (tail_done_pc_jumps || tail_done_nopc_jumps || tail_done_ret1_jumps) {
+   if (tail_done_pc_jumps) {
+    tail_done_pc_off = (int)(out - cold_buf_ptr);
+    store(0, SO(pc));
+   }
+   if (tail_done_pc_jumps || tail_done_nopc_jumps) {
+    tail_done_nopc_off = (int)(out - cold_buf_ptr);
+    store(0, SO(ppc));
+   }
+   tail_done_ret1_off = (int)(out - cold_buf_ptr);
+#if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
+   // Cold unlinked completion back to dispatcher: record block hot_va for patching.
+   tail_entry_off = (int)(out - cold_buf_ptr);
+   emit(d(15, 11, 0, 0));
+   emit(d(24, 11, 11, 0));
+   store(11, SO(last_block_entry));
+#endif
+#if defined(__PS3__)
+   sub(ICOUNT_REG, ICOUNT_REG, 12);
+#else
+   load(11, SO(total)); load(6, SO(icount));
+   add(11, 11, 12); sub(6, 6, 12);
+   store(11, SO(total)); store(6, SO(icount));
+#endif
+   imm(3, 1);
+   emit(0x4e800020); // blr
+  }
  }
  // Branch out of the straight-line fast path only when a guard fails.
  // All guards for one memory operation share an exit before that operation.
  int ensure_exit(unsigned service_opcode=0) {
+  UINT8 dtm = in_delay_slot ? delay_target_mode : 0u;
+  UINT32 dst = (in_delay_slot && dtm == 1u) ? delay_static_target : 0u;
   if (!exit_count || exits[exit_count-1].pc != pc || exits[exit_count-1].conditional ||
-      exits[exit_count-1].service_opcode!=service_opcode || exits[exit_count-1].delay_slot!=in_delay_slot) {
+      exits[exit_count-1].service_opcode!=service_opcode || exits[exit_count-1].delay_slot!=in_delay_slot ||
+      exits[exit_count-1].delay_target_mode != dtm || exits[exit_count-1].target != dst) {
    BlockExit &e = exits[exit_count++];
    e.count = 0; e.pc = pc; e.cycles = cycles;
    e.delay_slot = in_delay_slot;
+   e.delay_target_mode = dtm;
+   e.target = dst;
    e.conditional = false; e.service_opcode=service_opcode;
   }
   return exit_count - 1;
@@ -953,31 +1113,74 @@ struct Compiler {
   out = cold_buf_ptr;
   CatGuard catScope(*this, CAT_EXIT);
   for (int i = 0; i < exit_count; i++) {
-   if (out - cold_buf_ptr + 16 > MAX_COLD_WORDS) { overflowed = true; return false; }
+   if (out - cold_buf_ptr + 20 > MAX_COLD_WORDS) { overflowed = true; return false; }
    BlockExit &e = exits[i];
    exit_off[i] = (UINT16)(out - cold_buf_ptr);
    if (e.conditional) {
-    // pc and ea carry the taken target, ppc keeps the fall-through address.
-    // ppc is the only value the shared tail can publish here, because pc and
-    // ea differ from it; r0 holds e.pc when the tail runs.
+    // pc carries the taken target, ppc keeps the fall-through address.
     imm(0,e.target); store(0,SO(pc));
     imm(0,e.pc); store(0,SO(ppc));
-    imm(12,e.cycles); imm(5,1);
-    tail_jump(false, e.target, true);
+#if defined(__PS3__) && defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
+    if (pending_link_count < (MAX_INSNS + 8) && e.cycles >= 0 && e.cycles <= 32767) {
+     PendingLink &pl = pending_links[pending_link_count++];
+     pl.patch_off = (UINT16)(out - cold_buf_ptr);
+     pl.in_cold   = 1u;
+     pl.bail_mode = SH3_LINK_BAIL_RET1;
+     pl.cost      = (UINT16)e.cycles;
+     pl.target_pc = e.target;
+     emit(0x48000004u); // b .+4 unlinked; patched to `b link_stub` when linked
+    }
+    imm(12, e.cycles);
+    tail_done_jump(2u);
+#else
+    imm(12,e.cycles);
+    tail_done_jump(0u, e.target, true, e.cycles);
+#endif
     continue;
    }
-   // The branch has already committed its target and PR. Publish the
-   // pending slot only on this slow path, so the interpreter executes it
-   // exactly once with the state it would see after interpreting the branch.
-   if (e.delay_slot) constant(SO(delay),e.pc);
-   else imm(0,e.pc);
-   imm(12,e.cycles);
-   imm(5,e.service_opcode ? (int)(2u|(e.service_opcode<<2)) : 0);
-   tail_jump(!e.delay_slot);
+   // The branch has already committed its target (or deferred it to delay_target_mode)
+   // and PR. Publish the pending slot only on this slow path.
+   if (e.delay_slot) {
+    if (e.delay_target_mode == 1u) constant(SO(pc), e.target);
+    else if (e.delay_target_mode == 2u) store(T_COPY_REG, SO(pc));
+    constant(SO(delay), e.pc);
+   } else {
+    imm(0, e.pc);
+   }
+   imm(12, e.cycles);
+   imm(5, e.service_opcode ? (int)(2u|(e.service_opcode<<2)) : 0);
+   tail_guard_jump(!e.delay_slot);
   }
-  if (out - cold_buf_ptr + 16 > MAX_COLD_WORDS) { overflowed = true; return false; }
+#if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
+  for (int i = 0; i < const_exit_count; i++) {
+   if (out - cold_buf_ptr + 8 > MAX_COLD_WORDS) { overflowed = true; return false; }
+   ConstExit &ce = const_exits[i];
+   ce.cold_off = (UINT16)(out - cold_buf_ptr);
+   imm(0, ce.target_pc);
+   imm(12, ce.cost);
+   tail_done_jump(ce.bail_mode);
+  }
+#endif
+  if (out - cold_buf_ptr + 24 > MAX_COLD_WORDS) { overflowed = true; return false; }
   emit_tail();
   return !overflowed;
+ }
+ bool patch_branch_refs(const BranchRef *refs, int n, int target_off,
+                        UINT32 hot_va, UINT32 cold_va, unsigned hwords, unsigned cwords) {
+  if (!n) return true;
+  if (target_off < 0 || (unsigned)target_off >= cwords) return false;
+  UINT32 tgt_va = cold_va + (UINT32)target_off * 4u;
+  for (int i = 0; i < n; ++i) {
+   BranchRef ref = refs[i];
+   UINT32 *buf_ptr = ref.in_cold ? cold_buf_ptr : hot_buf_ptr;
+   unsigned lim = ref.in_cold ? cwords : hwords;
+   if (ref.off >= lim) return false;
+   UINT32 site_va = (ref.in_cold ? cold_va : hot_va) + (UINT32)ref.off * 4u;
+   INT64 disp = (INT64)tgt_va - (INT64)site_va;
+   if (disp < -0x01fffffcLL || disp > 0x01fffffcLL || (disp & 3)) return false;
+   buf_ptr[ref.off] = (buf_ptr[ref.off] & ~0x03fffffcu) | ((UINT32)disp & 0x03fffffcu);
+  }
+  return true;
  }
  // Relocate staged hot_buf/cold_buf into [hot_dst, hot_dst+hot_words) and
  // [cold_dst, cold_dst+cold_words), validating every cross-buffer bc (±32 KiB)
@@ -999,6 +1202,18 @@ struct Compiler {
    if (rel < -0x01fffffcLL || rel > 0x01fffffcLL || (rel & 3)) return false;
    hot_buf_ptr[dyn_ic_off] = 0x48000000u | ((UINT32)rel & 0x03fffffcu);
   }
+  for (int i = 0; i < const_exit_count; ++i) {
+   const ConstExit &ce = const_exits[i];
+   if (ce.cold_off >= cwords) return false;
+   UINT32 *buf_ptr = ce.in_cold ? cold_buf_ptr : hot_buf_ptr;
+   unsigned lim = ce.in_cold ? cwords : hwords;
+   if (ce.patch_off >= lim) return false;
+   UINT32 site_va = (ce.in_cold ? cold_va : hot_va) + (UINT32)ce.patch_off * 4u;
+   UINT32 tgt_va  = cold_va + (UINT32)ce.cold_off * 4u;
+   INT64 disp = (INT64)tgt_va - (INT64)site_va;
+   if (disp < -0x01fffffcLL || disp > 0x01fffffcLL || (disp & 3)) return false;
+   buf_ptr[ce.patch_off] = (buf_ptr[ce.patch_off] & ~0x03fffffcu) | ((UINT32)disp & 0x03fffffcu);
+  }
 #endif
   for (int i = 0; i < exit_count; ++i) {
    BlockExit &e = exits[i];
@@ -1016,34 +1231,11 @@ struct Compiler {
     hot_buf_ptr[hoff] = (hot_buf_ptr[hoff] & ~0xfffcu) | ((UINT32)disp & 0xfffcu);
    }
   }
-  if (tail_pc_jumps) {
-   if (tail_pc_off < 0 || (unsigned)tail_pc_off >= cwords) return false;
-   UINT32 tgt_va = cold_va + (UINT32)tail_pc_off * 4u;
-   for (int i = 0; i < tail_pc_jumps; ++i) {
-    BranchRef ref = tail_pc_jump[i];
-    UINT32 *buf_ptr = ref.in_cold ? cold_buf_ptr : hot_buf_ptr;
-    unsigned lim = ref.in_cold ? cwords : hwords;
-    if (ref.off >= lim) return false;
-    UINT32 site_va = (ref.in_cold ? cold_va : hot_va) + (UINT32)ref.off * 4u;
-    INT64 disp = (INT64)tgt_va - (INT64)site_va;
-    if (disp < -0x01fffffcLL || disp > 0x01fffffcLL || (disp & 3)) return false;
-    buf_ptr[ref.off] = (buf_ptr[ref.off] & ~0x03fffffcu) | ((UINT32)disp & 0x03fffffcu);
-   }
-  }
-  if (tail_nopc_jumps) {
-   if (tail_nopc_off < 0 || (unsigned)tail_nopc_off >= cwords) return false;
-   UINT32 tgt_va = cold_va + (UINT32)tail_nopc_off * 4u;
-   for (int i = 0; i < tail_nopc_jumps; ++i) {
-    BranchRef ref = tail_nopc_jump[i];
-    UINT32 *buf_ptr = ref.in_cold ? cold_buf_ptr : hot_buf_ptr;
-    unsigned lim = ref.in_cold ? cwords : hwords;
-    if (ref.off >= lim) return false;
-    UINT32 site_va = (ref.in_cold ? cold_va : hot_va) + (UINT32)ref.off * 4u;
-    INT64 disp = (INT64)tgt_va - (INT64)site_va;
-    if (disp < -0x01fffffcLL || disp > 0x01fffffcLL || (disp & 3)) return false;
-    buf_ptr[ref.off] = (buf_ptr[ref.off] & ~0x03fffffcu) | ((UINT32)disp & 0x03fffffcu);
-   }
-  }
+  if (!patch_branch_refs(tail_guard_pc_jump, tail_guard_pc_jumps, tail_guard_pc_off, hot_va, cold_va, hwords, cwords)) return false;
+  if (!patch_branch_refs(tail_guard_nopc_jump, tail_guard_nopc_jumps, tail_guard_nopc_off, hot_va, cold_va, hwords, cwords)) return false;
+  if (!patch_branch_refs(tail_done_pc_jump, tail_done_pc_jumps, tail_done_pc_off, hot_va, cold_va, hwords, cwords)) return false;
+  if (!patch_branch_refs(tail_done_nopc_jump, tail_done_nopc_jumps, tail_done_nopc_off, hot_va, cold_va, hwords, cwords)) return false;
+  if (!patch_branch_refs(tail_done_ret1_jump, tail_done_ret1_jumps, tail_done_ret1_off, hot_va, cold_va, hwords, cwords)) return false;
   if (hwords && hot_dst) memcpy(hot_dst, hot_buf_ptr, (size_t)hwords * 4u);
   if (cwords && cold_dst) memcpy(cold_dst, cold_buf_ptr, (size_t)cwords * 4u);
   return true;
@@ -1113,8 +1305,13 @@ struct Compiler {
  // r4 keeps the registered base for the whole block; an out-of-sync registration
  // falls back to one load from the state instead of trusting the register.
  void ram_bias(int rd) {
+#if defined(__PS3__)
+  if (ram_base_registered()) add(rd, rd, HOST_RAM_BASE_REG);
+  else { load_ptr(11, SO(ram_base)); add(rd, rd, 11); }
+#else
   if (!fastmem_active && ram_base_registered()) add(rd, rd, RAM_BASE_REG);
   else { load_ptr(11, SO(ram_base)); add(rd, rd, 11); }
+#endif
  }
 #if SALVIA_CV1K_STAMP_PROBE
  // r12 holds the host address this store is about to write.
@@ -1129,12 +1326,21 @@ struct Compiler {
    if (idx_bits > STAMP_INDEX_BITS) idx_bits = STAMP_INDEX_BITS;
    rotate(0, 12, 32 - STAMP_SHIFT, 32 - idx_bits, 31);
   } else {
+#if defined(__PS3__)
+   if (ram_base_registered()) sub(0, 12, HOST_RAM_BASE_REG);
+   else { load_ptr(0, SO(ram_base)); sub(0, 12, 0); }
+#else
    load_ptr(0, SO(ram_base));
    sub(0, 12, 0);                                             // r0 = window offset
+#endif
    rotate(0, 0, 32 - STAMP_SHIFT, 32 - STAMP_INDEX_BITS, 31);  // r0 = line index
   }
+#if defined(__PS3__)
+  emit(x(CONST_ONE_REG, STAMP_BASE_REG, 0, 215));             // stbx r25,r20,r0
+#else
   imm(11, 1);
-  emit(x(11, STAMP_BASE_REG, 0, 215));                       // stbx r11,r20,r0
+  emit(x(11, STAMP_BASE_REG, 0, 215));                        // stbx r11,r20,r0
+#endif
  }
 #endif
  bool memory(bool write, int size, int value, int base, int index, int disp,
@@ -1652,28 +1858,45 @@ struct Compiler {
   return false;
  }
 
- bool delay_instruction(int op) {
+ bool delay_instruction(int op, UINT8 target_mode = 0u, UINT32 static_target = 0u) {
   if (op < 0) return false;
   // DT peeks at the next opcode for the interpreter's idle shortcut.
   // Control/system ops are not in instruction().
   if ((op&0xf0ff)==0x4010) return false;
   pc += 2;
   in_delay_slot = true;
+  delay_target_mode = target_mode;
+  delay_static_target = static_target;
+  tcopy_arm = false;
   bool ok = instruction((UINT16)op);
   in_delay_slot = false;
+  delay_target_mode = 0u;
+  delay_static_target = 0u;
   pc -= 2;
   if (ok) cycles++;
   return ok;
  }
 
- void finish_delay(bool loop, UINT32 link_target = 0, bool linkable = false, bool indirect_ic = false) {
+ void finish_delay(bool loop, UINT32 link_target = 0, bool linkable = false,
+                   bool indirect_ic = false, bool static_target = false, bool dyn_in_r21 = false) {
   CatGuard catScope(*this, cat == CAT_EXIT ? CAT_EXIT : CAT_COMPLETE);
   if (!loop) {
-   // A completed slot leaves PC at the target and PPC at that same value.
-   // This is the shared tail's no-pc entry with the block pc as its value,
-   // which is what load(0,SO(pc)) produced inline before.
-   load(0,SO(pc));
-   imm(12,cycles);
+#if defined(__PS3__) && defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
+   if (static_target && linkable) {
+    // Constantized static delayed-branch exit: 1 single `b` in hot code!
+    // No SO(pc) store, no SO(pc) reload (eliminates 15-cycle store-load stall), no imm(5,1).
+    emit_const_link_exit(link_target, cycles, SH3_LINK_BAIL_PC_PPC);
+    return;
+   }
+#endif
+   if (static_target) {
+    imm(0, link_target);
+   } else if (dyn_in_r21) {
+    move(0, T_COPY_REG);
+   } else {
+    load(0, SO(pc));
+   }
+   imm(12, cycles);
 #if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
    if (indirect_ic && sh3_dyn_ic_ready && code) {
     INT64 d0 = (INT64)(uintptr_t)sh3_dyn_ic_code - (INT64)(uintptr_t)code;
@@ -1689,18 +1912,27 @@ struct Compiler {
 #else
    (void)indirect_ic;
 #endif
-   imm(5,1);
-   tail_jump(false, link_target, linkable);
+   tail_done_jump((static_target || dyn_in_r21) ? 1u : 0u, link_target, linkable, cycles);
    return;
   }
   charge(cycles);
+#if defined(__PS3__)
+  cmpi(ICOUNT_REG,cycles);
+#else
   // charge() leaves the remaining budget in r11 for the loop-back test.
   cmpi(11,cycles);
+#endif
   UINT32 *done=branch(0,true);
   emit(0x48000000 | ((UINT32)((char*)start-(char*)out)&0x03fffffc));
   patch(done);
   // A completed slot leaves PC at the target, and PPC at that same value.
-  load(0,SO(pc)); store(0,SO(ppc));
+  if (static_target) {
+   imm(0, link_target); store(0, SO(pc)); store(0, SO(ppc));
+  } else if (dyn_in_r21) {
+   store(T_COPY_REG, SO(pc)); store(T_COPY_REG, SO(ppc));
+  } else {
+   load(0, SO(pc)); store(0, SO(ppc));
+  }
   imm(3,1); emit(0x4e800020);
  }
 
@@ -1732,12 +1964,11 @@ struct Compiler {
    UINT32 *taken = NULL;
    if (is_known && will_take) {
     if (delayed && target != block_pc) {
-     constant(SO(pc), target);
      cycles += 2;
      tcopy_arm = false; t_state = on_t ? T_ONE : T_ZERO;
-     folded_slot = delay_instruction(slot);
-     if (folded_slot) finish_delay(false, target, true);
-     else { constant(SO(delay), pc + 2); finish(pc + 2, cycles, 1, false); }
+     folded_slot = delay_instruction(slot, 1u, target);
+     if (folded_slot) finish_delay(false, target, true, false, true);
+     else { constant(SO(pc), target); constant(SO(delay), pc + 2); finish(pc + 2, cycles, 1, false); }
      ended = true;
      return true;
     }
@@ -1757,7 +1988,7 @@ struct Compiler {
     // for the common fallthrough case. Both paths keep their exact costs.
     BlockExit &e=exits[exit_count++];
     e.branches[0]=(UINT16)(taken - hot_buf_ptr); e.count=1; e.pc=pc+2; e.target=target;
-    e.cycles=cycles+3; e.delay_slot=false; e.conditional=true; e.service_opcode=0;
+    e.cycles=cycles+3; e.delay_slot=false; e.delay_target_mode=0u; e.conditional=true; e.service_opcode=0;
     cycles++;
     tcopy_arm = false; t_state = on_t ? T_ZERO : T_ONE;
     return true;
@@ -1765,29 +1996,16 @@ struct Compiler {
    if (delayed && target!=block_pc) {
     // A delayed conditional whose condition is false is a no-op: BFS/BTS only
     // touch the pending slot and PC inside their taken branch, so the
-    // interpreter runs straight on at pc+2 with m_delay still zero. Continue
-    // that fall-through -- the delay instruction and everything after it -- in
-    // this block, exactly as the non-delayed case above does, and keep the
-    // taken edge out of line so the fall-through pays nothing for it beyond the
-    // jump that skips it. The taken edge costs one cycle more than the
-    // fall-through's single EAT; the out-of-line path still folds the delay
-    // instruction natively when the emitter can compile it (finish_delay adds
-    // that instruction's own cycle), and otherwise leaves the slot pending for
-    // the interpreter exactly as before.
+    // interpreter runs straight on at pc+2 with m_delay still zero.
     UINT32 *not_taken=jump();
     patch(taken);
-    constant(SO(pc),target);
     {
-     // The out-of-line path is entered with the register file as it stands at
-     // the branch, but compiling it drives the slot cache in ways the skipped
-     // fall-through must not inherit. Keep the branch-time cache for the
-     // continuation and publish the cost of the worst path.
      Slot saved[HOST_REGS]; memcpy(saved,slots,sizeof(slots)); const int saved_clock=clock;
      const int branch_cycles=cycles;
      cycles=branch_cycles+2;
      tcopy_arm = false; t_state = on_t ? T_ONE : T_ZERO;
-     if (delay_instruction(slot)) finish_delay(false, target, true);
-     else { constant(SO(delay),pc+2); finish(pc+2,cycles,1,false); }
+     if (delay_instruction(slot, 1u, target)) finish_delay(false, target, true, false, true);
+     else { constant(SO(pc),target); constant(SO(delay),pc+2); finish(pc+2,cycles,1,false); }
      if(cycles>max_taken) max_taken=cycles;
      memcpy(slots,saved,sizeof(slots)); clock=saved_clock;
      cycles=branch_cycles+1;
@@ -1805,16 +2023,15 @@ struct Compiler {
     finish(pc+(folded_slot?4:2),cycles+(folded_slot?2:1),1,true,true);
    if (taken) patch(taken);
    if(loop) {
-    // The original opcode bytes were checked on entry. No native store may
-    // touch this block's code bytes, and devices/timers run outside it.
-    // Stay in generated code for short loops instead of redispatching every
-    // few SH3 instructions. A NOP delay slot can be folded without changing
-    // the interpreter's PC-relative or interrupt semantics.
     int cost=cycles+3;
     CatGuard catScope(*this, CAT_COMPLETE);
     charge(cost);
+#if defined(__PS3__)
+    cmpi(ICOUNT_REG,cost);
+#else
     // charge leaves the remaining budget in r11.
     cmpi(11,cost);
+#endif
     UINT32 *done=branch(0,true);
     emit(0x48000000 | ((UINT32)((char*)start-(char*)out)&0x03fffffc));
     patch(done);
@@ -1823,12 +2040,12 @@ struct Compiler {
     imm(3,1); emit(0x4e800020);
     cycles=cost;
    } else {
-    constant(SO(pc),target);
     cycles+=delayed?2:3;
     tcopy_arm = false; t_state = on_t ? T_ONE : T_ZERO;
-    folded_slot=delayed && delay_instruction(slot);
-    if (folded_slot) finish_delay(target==block_pc, target, target!=block_pc);
+    folded_slot=delayed && delay_instruction(slot, 1u, target);
+    if (folded_slot) finish_delay(target==block_pc, target, target!=block_pc, false, true);
     else {
+     constant(SO(pc),target);
      if (delayed) constant(SO(delay),pc+2);
      finish(pc+2,cycles,1,false);
     }
@@ -1843,16 +2060,26 @@ struct Compiler {
    if ((op&0xffff)==0xaffe) return false;
    unlock();
    bool call=(op&0xf000)==0xb000||(op&0xf0ff)==0x0003||(op&0xf0ff)==0x400b;
-   UINT32 rel_target = 0;
-   if (relative) { INT32 disp=(INT32)(op&0xfff); if(disp&0x800)disp-=0x1000; rel_target = pc+4+disp*2; imm(12,rel_target); }
-   else if (op==0x000b) { int pr=reg(G_PR); move(12,pr); }
-   else { int a=reg(n); if(regrel) { imm(12,pc+4); add(12,12,a); } else move(12,a); }
-   store(12,SO(pc));
-   if(call) { int pr=reg(G_PR,false); imm(pr,pc+4); dirty(pr); }
-   cycles+=((op&0xf0ff)==0x402b)?1:2;
-   folded_slot=delay_instruction(slot);
-   if (folded_slot) finish_delay(false, rel_target, relative, !relative);
-   else { constant(SO(delay),pc+2); finish(pc+2,cycles,1,false); }
+   tcopy_arm = false; t_state = T_UNKNOWN;
+   if (relative) {
+    INT32 disp=(INT32)(op&0xfff); if(disp&0x800)disp-=0x1000;
+    UINT32 rel_target = pc+4+disp*2;
+    if(call) { int pr=reg(G_PR,false); imm(pr,pc+4); dirty(pr); }
+    cycles+=2;
+    folded_slot=delay_instruction(slot, 1u, rel_target);
+    if (folded_slot) finish_delay(false, rel_target, true, false, true);
+    else { constant(SO(pc), rel_target); constant(SO(delay), pc+2); finish(pc+2, cycles, 1, false); }
+   } else {
+    // Keep dynamic target live in T_COPY_REG (r21) across delay slot:
+    // eliminates both `stw SO(pc)` and `lwz SO(pc)` store-to-load forwarding stall!
+    if (op==0x000b) { int pr=reg(G_PR); move(T_COPY_REG, pr); }
+    else { int a=reg(n); if(regrel) { imm(T_COPY_REG, pc+4); add(T_COPY_REG, T_COPY_REG, a); } else move(T_COPY_REG, a); }
+    if(call) { int pr=reg(G_PR,false); imm(pr,pc+4); dirty(pr); }
+    cycles+=((op&0xf0ff)==0x402b)?1:2;
+    folded_slot=delay_instruction(slot, 2u, 0u);
+    if (folded_slot) finish_delay(false, 0u, false, true, false, true);
+    else { store(T_COPY_REG, SO(pc)); constant(SO(delay), pc+2); finish(pc+2, cycles, 1, false); }
+   }
    ended=true; return true;
   }
   return false;
@@ -1883,7 +2110,12 @@ static bool allocate()
  if(slot_sector)memset(slot_sector,0xFF,TABLE_SIZE); // no slot has code yet
  slot_stores=(UINT8*)calloc(TABLE_SIZE,1);
 #if SALVIA_CV1K_SHADOW
+#if defined(__PS3__)
+ shadow=(Shadow*)memalign(128, CACHE_SETS*sizeof(Shadow));
+ if (shadow) memset(shadow, 0, CACHE_SETS*sizeof(Shadow));
+#else
  shadow=(Shadow*)calloc(CACHE_SETS,sizeof(Shadow));
+#endif
 #endif
 #if SALVIA_CV1K_STAMP_PROBE
  code_stamp=(UINT8*)calloc(STAMP_LINES,1);
@@ -2203,7 +2435,7 @@ static void compile(Block &block, UINT32 pc, const UINT16 *source)
     for (int i = 0; i < c.pending_link_count; ++i) {
      const Compiler::PendingLink &pl = c.pending_links[i];
      UINT32 *psite = (pl.in_cold ? cold_va : hot_va) + pl.patch_off;
-     sh3_link_register_exit(hot_va, pl.target_pc, psite, (UINT8)cur_sector, pl.set_pc);
+     sh3_link_register_exit(hot_va, pl.target_pc, psite, (UINT8)cur_sector, pl.bail_mode, pl.cost);
     }
 #endif
     if (win_end > sh3_drc_work.arena_peak) sh3_drc_work.arena_peak = win_end;

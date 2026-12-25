@@ -532,6 +532,29 @@ static void epic12_spu_batch_flush(unsigned reason=9){
  for(unsigned y=0;y<height;++y)memcpy(e12_before+y*width,epic12_get_read_row(r.y0+y)+r.x0,width*2);
 #endif
 #if EPIC12_SPU_BATCH_REPLACE && !EPIC12_SPU_E13Q
+#if EPIC12_SPU_MULTI_WORKERS > 1
+ /* Overlap PPU hazard planning on double-buffered e12_jobs[active_buf] with
+  * the previous inflight SPU batch (reading e12_jobs[active_buf ^ 1]).
+  * e12_rows refresh still runs strictly after wait_inflight(). */
+ E12PlanSeg segs[E12_SPU_BATCH_CAP];
+ unsigned nsegs = 0;
+ if (count < 12u || height < 12u) {
+  ++r.skip_small;
+  segs[0].start = 0;
+  segs[0].end = (uint16_t)count;
+  segs[0].multi = 0;
+  segs[0].workers = 1;
+  nsegs = 1;
+ } else {
+#if defined(CV1K_FPS_STATS) && CV1K_FPS_STATS
+  E12PlanStats *pstats = &e12_plan_stats;
+#else
+  E12PlanStats *pstats = r.log ? &e12_plan_stats : NULL;
+#endif
+  nsegs = e12_plan_segments(e12_jobs, count, EPIC12_SPU_MULTI_WORKERS, segs, pstats);
+  if (nsegs > 1u) ++e12_batches_split;
+ }
+#endif
  r.wait_inflight();
 #endif
 #if defined(EPIC12_CACHE_SPU_ROWS)
@@ -550,20 +573,6 @@ static void epic12_spu_batch_flush(unsigned reason=9){
  r.batch_full_pixels=0;
  r.batch_blit_delay=0;
 #if EPIC12_SPU_MULTI_WORKERS > 1
- E12PlanSeg segs[E12_SPU_BATCH_CAP];
- unsigned nsegs = 0;
- if (count < 12u || height < 12u) {
-  ++r.skip_small;
-  segs[0].start = 0;
-  segs[0].end = (uint16_t)count;
-  segs[0].multi = 0;
-  segs[0].workers = 1;
-  nsegs = 1;
- } else {
-  nsegs = e12_plan_segments(e12_jobs, count, EPIC12_SPU_MULTI_WORKERS, segs, &e12_plan_stats);
-  if (nsegs > 1u) ++e12_batches_split;
- }
-
  bool batch_used_multi = false;
  for (unsigned s = 0; s < nsegs; ++s) {
   const E12PlanSeg &seg = segs[s];

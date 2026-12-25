@@ -242,7 +242,7 @@ template<bool Chained, bool Count> static SH3_DISPATCH_INLINE bool sh3_drc_dispa
   const Shadow *copy=NULL;
   if(shadow) {
    const Shadow &cand=shadow[index];
-   if(cand.pc==pc && cand.source==source && sector_epoch[cand.sector]==cand.epoch &&
+   if(cand.pc==pc && sh3_shadow_source_eq(cand, source) && sector_epoch[cand.sector]==cand.epoch &&
       (!cand.check_read_map || sh3_drc_check_read_map(phys, page))) {
 #if SALVIA_CV1K_STAMP_PROBE >= 2
     if (sh3_stamp_clean_or_rom(source, phys, cand.words)) {
@@ -264,7 +264,7 @@ template<bool Chained, bool Count> static SH3_DISPATCH_INLINE bool sh3_drc_dispa
   }
   if(copy) {
    if(Count) ++sh3_drc_work.shadow_hits;
-   entry=copy->entry; cycles=copy->cycles; words=copy->words;
+   entry=sh3_shadow_entry(*copy); cycles=copy->cycles; words=copy->words;
    reason=copy->reason; stores=copy->stores;
    block_check_read_map=(copy->check_read_map!=0);
   } else
@@ -452,7 +452,7 @@ template<bool Chained, bool Count> static SH3_DISPATCH_INLINE bool sh3_drc_dispa
    // The record now describes the bytes at this pc, so this is the moment to
    // take the copy the next entry to this pc will read instead of it.
    Shadow &dst=shadow[index];
-   dst.pc=b.pc; dst.source=b.source; dst.entry=b.entry;
+   dst.pc=b.pc; sh3_shadow_set_ptrs(dst, b.source, b.entry);
    dst.words=b.words; dst.cycles=b.cycles;
    dst.check_read_map=b.check_read_map?1:0;
    dst.sector=(UINT8)arena_sector_of(b.entry);
@@ -544,7 +544,11 @@ template<bool Chained, bool Count> static SH3_DISPATCH_INLINE bool sh3_drc_dispa
   if(shadow) sh3_shadow_touch(shadow[index].next_pc);
 #endif
 #if defined(__PS3__)
-  int completed = sh3_ppc_call(entry, &sh3_ppc_state);
+#if defined(SH3_DRC_BLOCK_LINK) && SH3_DRC_BLOCK_LINK
+  int completed = sh3_ppc_call(entry, &sh3_ppc_state, (void*)&sh3_dyn_ic[0]);
+#else
+  int completed = sh3_ppc_call(entry, &sh3_ppc_state, NULL);
+#endif
 #else
   const int completed=entry(&sh3_ppc_state);
 #endif

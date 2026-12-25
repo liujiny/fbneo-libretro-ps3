@@ -5317,6 +5317,7 @@ INT32 Sh3FastmemInit(UINT32 ram_bytes, UINT32 rom_bytes, UINT8 **ram_out, UINT8 
 #if defined(__PS3__) && defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3
 	int ok = sh3_fastmem_init(ram_bytes, rom_bytes, ram_out, rom_out);
 	sh3_ppc_state.fastmem_base = ok ? (UINT8 *)(uintptr_t)g_sh3_fm.win : NULL;
+	sh3_drc_reset();
 	return ok;
 #else
 	(void)ram_bytes; (void)rom_bytes; (void)ram_out; (void)rom_out;
@@ -5327,6 +5328,7 @@ void Sh3FastmemExit(void)
 {
 #if defined(__PS3__) && defined(SH3_DRC_FASTMEM_PS3) && SH3_DRC_FASTMEM_PS3
 	sh3_ppc_state.fastmem_base = NULL;
+	sh3_drc_reset();
 	sh3_fastmem_shutdown();
 #endif
 }

@@ -123,15 +123,18 @@ static inline unsigned e12_plan_segments(
      }
     }
    }
-   /* WAR: job i writes to a region read by an earlier job p in [seg_start, i). */
+   /* WAR: job i writes to a region read by an earlier job p in [seg_start, i).
+    * When stats == NULL, identity-Y readers never populate seg_src_mask and are
+    * skipped immediately, avoiding O(n) scans when only identity-Y jobs precede i. */
    if (!hazard && (seg_src_mask & dmask[i])) {
     const unsigned idx0 = dx0[i], idx1 = dx1[i];
     const unsigned idy0 = dy0[i], idy1 = dy1[i];
     for (unsigned p = seg_start; p < i; ++p) {
+     if (!stats && id_y[p]) continue;
      if (idx0 < sx1[p] && idx1 > sx0[p]) {
       if ((idy0 < sy1[p] && idy1 > sy0[p]) || (wrap_h[p] && idy0 < wrap_h[p])) {
        if (id_y[p]) {
-        if (stats) ++stats->id_y_saved;
+        ++stats->id_y_saved;
        } else {
         hazard = 2;
         break;
@@ -163,7 +166,7 @@ static inline unsigned e12_plan_segments(
   }
 
   seg_dst_mask |= dmask[i];
-  seg_src_mask |= smask[i];
+  if (stats || !id_y[i]) seg_src_mask |= smask[i];
   if (dy0[i] < seg_y0) seg_y0 = dy0[i];
   if ((unsigned)(dy1[i] - 1u) > seg_y1) seg_y1 = dy1[i] - 1u;
  }

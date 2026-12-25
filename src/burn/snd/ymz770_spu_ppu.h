@@ -77,6 +77,7 @@ struct YmzSpuRuntime {
 	uint32_t inflight_seq;
 	uint32_t cur_slot;
 	uint32_t inflight_slot;
+	uint32_t inflight_samples;
 	uint32_t frame_id;
 
 	uint32_t stat_cmds;
@@ -85,6 +86,10 @@ struct YmzSpuRuntime {
 
 	INT32 (*cpu_cycles_cb)();
 	INT32 cpu_mhz;
+	mutable INT32    cached_fps;
+	mutable INT32    cached_sound_len;
+	mutable uint32_t cached_fl;
+	mutable uint64_t cached_pos_mul_q32;
 
 #if YMZ770_SPU_SHADOW_CHECK
 	uint32_t shadow_frames;
@@ -105,13 +110,22 @@ struct YmzSpuRuntime {
 	inline uint32_t calc_src_pos() const {
 		if (!cpu_cycles_cb || cpu_mhz <= 0 || nBurnSoundLen <= 0 || nBurnFPS <= 0)
 			return frame_src_pos;
-		uint32_t fl = framelen_for(nBurnSoundLen);
-		double denom = (double)cpu_mhz / ((double)nBurnFPS / 100.0);
-		if (denom <= 0.0) return frame_src_pos;
-		int32_t pos = (int32_t)((double)fl * ((double)cpu_cycles_cb() / denom));
-		if (pos < (int32_t)frame_src_pos) pos = (int32_t)frame_src_pos;
-		if (pos > (int32_t)fl) pos = (int32_t)fl;
-		return (uint32_t)pos;
+		if (__builtin_expect(nBurnFPS != cached_fps || nBurnSoundLen != cached_sound_len, 0)) {
+			cached_fps = nBurnFPS;
+			cached_sound_len = nBurnSoundLen;
+			cached_fl = framelen_for(nBurnSoundLen);
+			double denom = (double)cpu_mhz / ((double)nBurnFPS / 100.0);
+			cached_pos_mul_q32 = (denom > 0.0)
+				? (uint64_t)(((double)cached_fl * 4294967296.0) / denom)
+				: 0ULL;
+		}
+		if (!cached_pos_mul_q32) return frame_src_pos;
+		INT32 cyc = cpu_cycles_cb();
+		if (cyc <= 0) return frame_src_pos;
+		uint32_t pos = (uint32_t)(((uint64_t)(uint32_t)cyc * cached_pos_mul_q32) >> 32);
+		if (pos < frame_src_pos) pos = frame_src_pos;
+		if (pos > cached_fl) pos = cached_fl;
+		return pos;
 	}
 
 	bool wait_inflight() {
@@ -124,8 +138,8 @@ struct YmzSpuRuntime {
 			if ((++spins & 255u) == 0u) {
 				if (!t0) t0 = ymz_sys_time_us();
 				uint64_t elapsed = ymz_sys_time_us() - t0;
-				if (elapsed > 5000000ULL) { timed_out = true; break; }
-				if (elapsed > 200ULL) ymz_usleep(30);
+				if (elapsed > 50000ULL) { timed_out = true; break; }
+				if (elapsed > 500ULL) ymz_usleep(30);
 			}
 		}
 		acquire_fence();
@@ -388,7 +402,13 @@ struct YmzSpuRuntime {
 		/* 1-frame overlapped pipeline: consume previous frame's completed PCM, then kick current frame */
 		if (frame_inflight) {
 			if (!wait_inflight()) return false;
-			memcpy(output, g_ymz_spu_pcm.slots[inflight_slot].lr, copy_bytes);
+			uint32_t avail_samples = (inflight_samples > 0u && inflight_samples <= (uint32_t)samples_len)
+				? inflight_samples : (uint32_t)samples_len;
+			size_t avail_bytes = (size_t)avail_samples * 4u;
+			memcpy(output, g_ymz_spu_pcm.slots[inflight_slot].lr, avail_bytes);
+			if (avail_bytes < copy_bytes) {
+				memset((uint8_t *)output + avail_bytes, 0, copy_bytes - avail_bytes);
+			}
 		} else {
 			if (!wait_inflight()) return false;
 			memset(output, 0, copy_bytes);
@@ -396,6 +416,7 @@ struct YmzSpuRuntime {
 		uint32_t slot = cur_slot;
 		cur_slot = (cur_slot + 1u) & YMZ_PCM_SLOT_MASK;
 		inflight_slot = slot;
+		inflight_samples = (uint32_t)samples_len;
 		frame_inflight = true;
 		frame_src_pos = 0u;
 		kick_cmd(YMZ_CMD_RENDER_FRAME, fl, fl, (uint32_t)samples_len, slot, fid);
