@@ -12,9 +12,17 @@ ROOT = Path("/home/humor/src/fbneo-libretro-ps3")
 ROM_DIR = ROOT / "roms/kov3"
 OUT_DIR = ROOT / "standalone/gen_kov3"
 NUM_SHARDS = 8
-MAX_BLOCKS = 9500  # Base 7,310 + 4-hop direct-branch closure from hot seeds (hits >= 1000)
-CLOSURE_SEED_MIN_HITS = 1000
-CLOSURE_MAX_HOPS = 4
+MAX_BLOCKS = 12000  # Base 7,310 + live top_fb_pcs + 6-hop ext-ROM direct-branch closure (hits >= 100)
+CLOSURE_SEED_MIN_HITS = 100
+CLOSURE_MAX_HOPS = 6
+EXT_ROM_BASE = 0x10000000
+
+# Mandatory hot fallback Thumb PCs captured from real PS3 kov3_perf.txt runs
+EXTRA_SEEDS = (
+    0x1003DD65, 0x10097D2F, 0x1003E395, 0x100BB477,
+    0x100040FB, 0x1008562D, 0x100855D5, 0x10085671,
+    0x1008198D, 0x1003DCBB, 0x1003DA57, 0x1003DE0B,
+)
 
 
 def read_u32_le(buf: bytes, off: int) -> int:
@@ -795,18 +803,26 @@ def main() -> None:
         if rom.can_fetch(pc_t & ~1):
             hot_rows.append((int(hits_s), pc_t))
     hot_rows.sort(reverse=True)
-    blocks = [pc_t for _, pc_t in hot_rows[:MAX_BLOCKS]]
-    block_set = set(blocks)
+    def decode_checked(pc_t: int) -> tuple[bool, list[int]]:
+        if pc_t & 1:
+            body, tgts, cyc = decode_thumb_block(rom, pc_t & ~1)
+        else:
+            body, tgts, cyc = decode_arm_block(rom, pc_t)
+        if cyc <= 0 or any("exit_code = 1" in ln for ln in body):
+            return False, tgts
+        return True, tgts
 
-    # Expand 4-hop direct-branch closure from hot seeds (hits >= CLOSURE_SEED_MIN_HITS)
-    # so cold/unobserved branch targets inside hot loops/demonstration paths stay in static rec.
-    frontier = {pc_t for hits, pc_t in hot_rows if hits >= CLOSURE_SEED_MIN_HITS and pc_t in block_set}
-    added_closure = 0
-    for _hop in range(CLOSURE_MAX_HOPS):
-        if not frontier or len(blocks) >= MAX_BLOCKS:
+    blocks: list[int] = [pc_t for _, pc_t in hot_rows[:MAX_BLOCKS]]
+    block_set: set[int] = set(blocks)
+
+    # First preserve exact HEAD 4-hop closure from hits >= 1000 (including existing int_rom blocks)
+    # so zero previously verified blocks are ever dropped.
+    base_frontier = {pc_t for hits, pc_t in hot_rows if hits >= 1000 and pc_t in block_set}
+    for _hop in range(4):
+        if not base_frontier or len(blocks) >= MAX_BLOCKS:
             break
         nxt: set[int] = set()
-        for pc_t in frontier:
+        for pc_t in base_frontier:
             if pc_t & 1:
                 _, tgts, _ = decode_thumb_block(rom, pc_t & ~1)
             else:
@@ -819,9 +835,47 @@ def main() -> None:
                 break
             block_set.add(t)
             blocks.append(t)
+        base_frontier = nxt
+
+    # Add real-PS3 top_fb_pcs seeds (strictly external arm_rom >= 0x10000000, non-zero cycles only)
+    added_extra = 0
+    for pc_t in EXTRA_SEEDS:
+        if pc_t >= EXT_ROM_BASE and pc_t not in block_set and rom.can_fetch(pc_t & ~1):
+            ok, _ = decode_checked(pc_t)
+            if ok:
+                block_set.add(pc_t)
+                blocks.append(pc_t)
+                added_extra += 1
+
+    # Expand 6-hop direct-branch closure strictly within external arm_rom (>= 0x10000000):
+    # - Never add new int_rom (< 0x10000000) blocks beyond the verified baseline.
+    # - Never chase r14/LR blindly (Thumb switch-table helpers place jump-table data at r14).
+    # - Reject 0-cycle / unhandled (exit_code = 1) blocks.
+    frontier = {pc_t for pc_t in EXTRA_SEEDS if pc_t >= EXT_ROM_BASE and pc_t in block_set}
+    frontier |= {pc_t for hits, pc_t in hot_rows if hits >= CLOSURE_SEED_MIN_HITS and pc_t >= EXT_ROM_BASE and pc_t in block_set}
+    added_closure = 0
+    for _hop in range(CLOSURE_MAX_HOPS):
+        if not frontier or len(blocks) >= MAX_BLOCKS:
+            break
+        nxt = set()
+        for pc_t in frontier:
+            _, tgts = decode_checked(pc_t)
+            for t in tgts:
+                if t >= EXT_ROM_BASE and t not in block_set and rom.can_fetch(t & ~1):
+                    ok, _ = decode_checked(t)
+                    if ok:
+                        nxt.add(t)
+        for t in sorted(nxt):
+            if len(blocks) >= MAX_BLOCKS:
+                break
+            block_set.add(t)
+            blocks.append(t)
             added_closure += 1
         frontier = nxt
-    print(f"ARM9 closure (hits>={CLOSURE_SEED_MIN_HITS}, {CLOSURE_MAX_HOPS} hops): +{added_closure} blocks -> {len(blocks)} total")
+    print(
+        f"ARM9 closure (EXTRA=+{added_extra}/{len(EXTRA_SEEDS)}, ext-ROM hits>={CLOSURE_SEED_MIN_HITS}, "
+        f"{CLOSURE_MAX_HOPS} hops, no new int_rom/0-cyc): +{added_closure} blocks -> {len(blocks)} total"
+    )
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -1123,13 +1177,13 @@ static inline void arm9_reg_shift(uint32_t val, uint32_t sh, uint32_t stype, uin
             c_lines.append("")
         (OUT_DIR / f"arm9_code_{sh}.c").write_text("\n".join(c_lines), encoding="utf-8")
 
-    # Write arm9_dispatch_table.c (16384-slot open-addressed hash table + 2048-slot L1)
+    # Write arm9_dispatch_table.c (32768-slot open-addressed hash table + 2048-slot L1)
     disp = ['#include "arm9_types.h"', ""]
     for pc_t in blocks:
         disp.append(f"extern void arm9_blk_{pc_t:08x}(Arm9VM *vm);")
     disp.append("")
     disp.append("typedef struct { uint32_t pc_t; Arm9BlockFn fn; } Arm9HashSlot;")
-    disp.append("static Arm9HashSlot s_arm9_hash[16384];")
+    disp.append("static Arm9HashSlot s_arm9_hash[32768];")
     disp.append("static Arm9HashSlot s_arm9_l1[2048];")
     disp.append("static int s_arm9_hash_ready = 0;")
     disp.append("static const struct { uint32_t pc_t; Arm9BlockFn fn; } s_arm9_init[] = {")
@@ -1140,8 +1194,8 @@ static inline void arm9_reg_shift(uint32_t val, uint32_t sh, uint32_t stype, uin
 static void arm9_hash_init(void) {
     for (size_t i = 0; i < sizeof(s_arm9_init) / sizeof(s_arm9_init[0]); ++i) {
         uint32_t k = s_arm9_init[i].pc_t;
-        uint32_t idx = ((k >> 1) * 2654435761u) & 16383u;
-        while (s_arm9_hash[idx].pc_t) idx = (idx + 1u) & 16383u;
+        uint32_t idx = ((k >> 1) * 2654435761u) & 32767u;
+        while (s_arm9_hash[idx].pc_t) idx = (idx + 1u) & 32767u;
         s_arm9_hash[idx].pc_t = k;
         s_arm9_hash[idx].fn = s_arm9_init[i].fn;
     }
@@ -1152,14 +1206,14 @@ Arm9BlockFn arm9_find_block(uint32_t pc_t) {
     uint32_t l1 = ((pc_t >> 1) ^ (pc_t >> 12)) & 2047u;
     if (__builtin_expect(s_arm9_l1[l1].pc_t == pc_t, 1)) return s_arm9_l1[l1].fn;
     if (__builtin_expect(!s_arm9_hash_ready, 0)) arm9_hash_init();
-    uint32_t idx = ((pc_t >> 1) * 2654435761u) & 16383u;
+    uint32_t idx = ((pc_t >> 1) * 2654435761u) & 32767u;
     while (s_arm9_hash[idx].pc_t) {
         if (s_arm9_hash[idx].pc_t == pc_t) {
             s_arm9_l1[l1].pc_t = pc_t;
             s_arm9_l1[l1].fn = s_arm9_hash[idx].fn;
             return s_arm9_hash[idx].fn;
         }
-        idx = (idx + 1u) & 16383u;
+        idx = (idx + 1u) & 32767u;
     }
     return NULL;
 }

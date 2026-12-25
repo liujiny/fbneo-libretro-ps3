@@ -701,6 +701,24 @@ static inline void pgm2_plru_promote(UINT8 *set_lru, UINT32 set, UINT32 way)
     set_lru[set] = v;
 }
 
+static void pgm2_fetch_vram_2pages_raw(UINT8 *dst0, UINT8 *dst1, const Pgm2VramBacking *vb, UINT32 page, UINT8 *ra_buf)
+{
+    const UINT32 vram_off = page * PGM2_PS3_PAGE_SIZE;
+    const UINT32 batch_bytes = 2u * PGM2_PS3_PAGE_SIZE;
+#if defined(__PSL1GHT__)
+    if (pgm2_vram_dma_read(ra_buf, vb->local_offset + vram_off, batch_bytes)) {
+        memcpy(dst0, ra_buf, PGM2_PS3_PAGE_SIZE);
+        memcpy(dst1, ra_buf + PGM2_PS3_PAGE_SIZE, PGM2_PS3_PAGE_SIZE);
+        return;
+    }
+#else
+    (void)ra_buf;
+#endif
+    pgm2_copy_vram_cpu(dst0, vb->vram + vram_off, PGM2_PS3_PAGE_SIZE);
+    pgm2_copy_vram_cpu(dst1, vb->vram + vram_off + PGM2_PS3_PAGE_SIZE, PGM2_PS3_PAGE_SIZE);
+    g_pgm2_vram_cpu_xfers += 2u;
+}
+
 static UINT32 pgm2CacheMissCommon(pgm2_cache_fh_t fp, const Pgm2VramBacking *vramBacking, UINT8 *cacheBuf, INT32 *tags, UINT8 *set_lru,
     UINT32 numSlots, UINT32 page, UINT32 totalLen, UINT32 &misses, UINT32 &errors, UINT8 *ra_buf)
 {
@@ -726,6 +744,39 @@ static UINT32 pgm2CacheMissCommon(pgm2_cache_fh_t fp, const Pgm2VramBacking *vra
         if (w == 4u) w = pgm2_plru_victim(set_lru[set]);
         UINT32 slot = base + w;
         UINT8 *dst = cacheBuf + (slot << PGM2_PS3_PAGE_SHIFT);
+
+        /* Sequential 2-page (32 KiB) batch M2MF DMA prefetch for audio (snd) streams:
+         * halves snd_miss and RSX mutex acquisitions vs single-page fetches, using LIP
+         * insertion for page+1 so speculative neighbors never evict hot ways. */
+        if (vramBacking == &g_pgm2_snd_vram && ra_buf != NULL
+            && vramBacking->vram != NULL
+            && vramBacking->pack_mode == PGM2_VRAM_PACK_RAW
+            && vramBacking->page_stride == PGM2_PS3_PAGE_SIZE
+            && (page + 1u) < vramBacking->active_pages
+            && ((page + 2u) * PGM2_PS3_PAGE_SIZE) <= vramBacking->vram_bytes)
+        {
+            const UINT32 next_page = page + 1u;
+            const UINT32 nset = next_page & set_mask;
+            const UINT32 nbase = nset << 2;
+            bool next_present = false;
+            UINT32 nempty = 4u;
+            for (UINT32 i = 0; i < 4u; ++i) {
+                if (tags[nbase + i] == (INT32)next_page) { next_present = true; break; }
+                if (nempty == 4u && tags[nbase + i] < 0) nempty = i;
+            }
+            if (!next_present && nset != set) {
+                const UINT32 nw = (nempty < 4u) ? nempty : pgm2_plru_victim(set_lru[nset]);
+                const UINT32 nslot = nbase + nw;
+                UINT8 *ndst = cacheBuf + (nslot << PGM2_PS3_PAGE_SHIFT);
+                pgm2_fetch_vram_2pages_raw(dst, ndst, vramBacking, page, ra_buf);
+                tags[slot] = (INT32)page;
+                pgm2_plru_promote(set_lru, set, w);
+                tags[nslot] = (INT32)next_page;
+                /* LIP: leave speculative next_page at victim position (no promote) */
+                return slot;
+            }
+        }
+
         pgm2_fetch_vram_page(dst, vramBacking, page);
         tags[slot] = (INT32)page;
         pgm2_plru_promote(set_lru, set, w);
