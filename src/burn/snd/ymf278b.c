@@ -331,13 +331,24 @@ static void compute_envelope(YMF278BSlot *slot)
 //  sound_stream_update - handle a stream update
 //-------------------------------------------------
 
+static inline UINT8 read_memory_fast(const UINT8 *rom, UINT32 romsize, UINT32 offset)
+{
+	return (offset < romsize) ? rom[offset] : 0xff;
+}
+
 void ymf278b_pcm_update(int num, INT16 **outputs, int samples)
 {
 	int i, j;
 	YMF278BSlot *slot = NULL;
-	INT16 sample = 0;
 	INT32 *mixp;
 	INT32 vl, vr;
+	const UINT8 *rom = m_rom;
+	const UINT32 romsize = m_romsize;
+	const INT32 *voltab = m_volume;
+
+	(void)num;
+	if (samples <= 0)
+		return;
 
 	memset(m_mix_buffer, 0, sizeof(m_mix_buffer[0])*samples*2);
 
@@ -347,73 +358,106 @@ void ymf278b_pcm_update(int num, INT16 **outputs, int samples)
 
 		if (slot->active)
 		{
+			UINT64 stepptr = slot->stepptr;
+			const UINT32 step = slot->step;
+			const UINT64 endaddr = (UINT64)slot->endaddr;
+			const UINT64 loopaddr = (UINT64)slot->loopaddr;
+			const UINT32 startaddr = slot->startaddr;
+			const INT32 base_l = slot->TL + m_pan_left[slot->pan];
+			const INT32 base_r = slot->TL + m_pan_right[slot->pan];
+			UINT32 env_vol = slot->env_vol;
+			UINT32 env_vol_step = slot->env_vol_step;
+			UINT32 env_vol_lim = slot->env_vol_lim;
+			const INT8 bits = slot->bits;
+			const INT8 preverb = slot->preverb;
+
 			mixp = m_mix_buffer;
 
 			for (j = 0; j < samples; j++)
 			{
-				if (slot->stepptr >= slot->endaddr)
-				{
-					slot->stepptr = slot->stepptr - slot->endaddr + slot->loopaddr;
+				INT16 sample;
 
-					// NOTE: loop overflow is still possible here if (slot->stepptr >= slot->endaddr)
-					// This glitch may be (ab)used to your advantage to create pseudorandom noise.
+				if (stepptr >= endaddr)
+				{
+					stepptr = stepptr - endaddr + loopaddr;
 				}
 
-				switch (slot->bits)
+				if (bits == 0)
 				{
-					// 8 bit
-					case 0:
-						sample = read_memory(slot->startaddr + (slot->stepptr>>16))<<8;
-						break;
-
-					// 12 bit
-					case 1:
-						if (slot->stepptr & 0x10000)
-							sample = read_memory(slot->startaddr + (slot->stepptr>>17)*3+2)<<8 |
-								(read_memory(slot->startaddr + (slot->stepptr>>17)*3+1) << 4 & 0xf0);
-						else
-							sample = read_memory(slot->startaddr + (slot->stepptr>>17)*3)<<8 |
-								(read_memory(slot->startaddr + (slot->stepptr>>17)*3+1) & 0xf0);
-						break;
-
-					// 16 bit
-					case 2:
-						sample = read_memory(slot->startaddr + ((slot->stepptr>>16)*2))<<8 |
-							read_memory(slot->startaddr + ((slot->stepptr>>16)*2)+1);
-						break;
-
-					// ?? bit, effect is unknown, datasheet says it's prohibited
-					case 3:
-						sample = 0;
-						break;
+					sample = (INT16)(read_memory_fast(rom, romsize, startaddr + (UINT32)(stepptr >> 16)) << 8);
+				}
+				else if (bits == 2)
+				{
+					UINT32 off = startaddr + ((UINT32)(stepptr >> 16) << 1);
+					sample = (INT16)((read_memory_fast(rom, romsize, off) << 8) | read_memory_fast(rom, romsize, off + 1));
+				}
+				else if (bits == 1)
+				{
+					UINT32 off = startaddr + (UINT32)(stepptr >> 17) * 3;
+					if (stepptr & 0x10000)
+						sample = (INT16)((read_memory_fast(rom, romsize, off + 2) << 8) |
+							((read_memory_fast(rom, romsize, off + 1) << 4) & 0xf0));
+					else
+						sample = (INT16)((read_memory_fast(rom, romsize, off) << 8) |
+							(read_memory_fast(rom, romsize, off + 1) & 0xf0));
+				}
+				else
+				{
+					sample = 0;
 				}
 
-				*mixp++ += (sample * m_volume[slot->TL+m_pan_left [slot->pan]+(slot->env_vol>>23)])>>17;
-				*mixp++ += (sample * m_volume[slot->TL+m_pan_right[slot->pan]+(slot->env_vol>>23)])>>17;
+				{
+					UINT32 ev = env_vol >> 23;
+					mixp[0] += (sample * voltab[base_l + ev]) >> 17;
+					mixp[1] += (sample * voltab[base_r + ev]) >> 17;
+					mixp += 2;
+				}
 
 				// update frequency
-				slot->stepptr += slot->step;
+				stepptr += step;
 
 				// update envelope
-				slot->env_vol += slot->env_vol_step;
-				if (((INT32)(slot->env_vol - slot->env_vol_lim)) >= 0)
+				env_vol += env_vol_step;
+				if (((INT32)(env_vol - env_vol_lim)) >= 0)
 				{
+					slot->env_vol = env_vol;
 					slot->env_step++;
 					compute_envelope(slot);
+					env_vol = slot->env_vol;
+					env_vol_step = slot->env_vol_step;
+					env_vol_lim = slot->env_vol_lim;
+					if (!slot->active)
+						break;
 				}
-				else if (slot->preverb && !slot->env_preverb && slot->env_step && slot->env_vol > ((6*8)<<23))
+				else if (preverb && !slot->env_preverb && slot->env_step && env_vol > ((6*8)<<23))
+				{
+					slot->env_vol = env_vol;
 					compute_envelope(slot);
+					env_vol = slot->env_vol;
+					env_vol_step = slot->env_vol_step;
+					env_vol_lim = slot->env_vol_lim;
+					if (!slot->active)
+						break;
+				}
 			}
+
+			slot->stepptr = stepptr;
+			slot->env_vol = env_vol;
 		}
 	}
 
 	mixp = m_mix_buffer;
 	vl = m_mix_level[m_pcm_l];
 	vr = m_mix_level[m_pcm_r];
-	for (i = 0; i < samples; i++)
 	{
-		outputs[0][i] = (*mixp++ * vl) >> 16;
-		outputs[1][i] = (*mixp++ * vr) >> 16;
+		INT16 *out0 = outputs[0];
+		INT16 *out1 = outputs[1];
+		for (i = 0; i < samples; i++)
+		{
+			out0[i] = (INT16)((mixp[0] * vl) >> 16);
+			out1[i] = (INT16)((mixp[1] * vr) >> 16);
+			mixp += 2;
+		}
 	}
 }
 

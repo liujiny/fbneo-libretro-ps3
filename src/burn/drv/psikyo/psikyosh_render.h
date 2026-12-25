@@ -106,25 +106,20 @@ putpixel									\
 // Zoom drawing with priorities.
 //-----------------------------------------------------------------------
 #define ZOOMPIXEL_PRIO(putpixel)						\
-	for (INT32 y = sy; y < ey; y++)						\
+	UINT32 *dest = DrvTmpDraw + sy * nScreenWidth;		\
+	UINT16 *pri  = DrvPriBmp  + sy * nScreenWidth;		\
+	for (INT32 y = sy; y < ey; y++, dest += nScreenWidth, pri += nScreenWidth)	\
 	{									\
-		UINT8 *source = DrvZoomBmp + (y_index >> 10) * 256;	\
-		UINT32  *dest = DrvTmpDraw + y * nScreenWidth;		\
-		UINT16 *pri = DrvPriBmp + y * nScreenWidth;		\
-										\
+		const UINT8 *source = DrvZoomBmp + ((y_index >> 10) << 8);	\
 		INT32 x_index = x_index_base;					\
-		for (INT32 x = sx; x < ex; x++)					\
+		for (INT32 x = sx; x < ex; x++, x_index += dx)			\
 		{								\
-			if (z >= pri[x])					\
+			UINT32 c = source[x_index >> 10];			\
+			if (c && z >= pri[x])					\
 			{							\
-				INT32 c = source[x_index>>10];			\
-				if (c)						\
-				{						\
-putpixel									\
-					pri[x] = z;				\
-				}						\
+putpixel								\
+				pri[x] = (UINT16)z;				\
 			}							\
-			x_index += dx;						\
 		}								\
 		y_index += dy;							\
 	}
@@ -132,19 +127,17 @@ putpixel									\
 // Standard Zoom drawing
 //-----------------------------------------------------------------------
 #define ZOOMPIXEL_NORMAL(putpixel)	\
-	for (INT32  y = sy; y < ey; y++)						\
+	UINT32 *dest = DrvTmpDraw + sy * nScreenWidth;		\
+	for (INT32 y = sy; y < ey; y++, dest += nScreenWidth)			\
 	{									\
-		UINT8 *source = DrvZoomBmp + (y_index >> 10) * 256;	\
-		UINT32  *dest = DrvTmpDraw + y * nScreenWidth;		\
+		const UINT8 *source = DrvZoomBmp + ((y_index >> 10) << 8);	\
 		INT32 x_index = x_index_base;					\
-										\
-		for (INT32 x = sx; x < ex; x++)					\
+		for (INT32 x = sx; x < ex; x++, x_index += dx)			\
 		{								\
-			INT32 c = source[x_index>>10];				\
-			if(c) {							\
-putpixel									\
+			UINT32 c = source[x_index >> 10];			\
+			if (c) {						\
+putpixel								\
 			}							\
-			x_index += dx;						\
 		}								\
 		y_index += dy;							\
 	}

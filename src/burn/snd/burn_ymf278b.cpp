@@ -15,6 +15,7 @@ static INT32 nFractionalPosition;
 static INT32 nBurnYMF278SoundRate;
 
 static double YMF278BVolumes[2];
+static INT32 YMF278BVolumesQ12[2];
 static INT32 YMF278BRouteDirs[2];
 
 static INT32 uses_timer; // when init passed w/NULL IRQHandler, timer is disabled.
@@ -103,30 +104,69 @@ void BurnYMF278BUpdate(INT32 nSegmentEnd)
 	pYMF278BBuffer[0] = pBuffer + 0 * 4096 + 4;
 	pYMF278BBuffer[1] = pBuffer + 1 * 4096 + 4;
 
-	for (INT32 i = (nFractionalPosition & 0xFFFF0000) >> 15; i < nSegmentLength; i += 2, nFractionalPosition += nSampleSize) {
-		INT32 nLeftSample[4] = {0, 0, 0, 0};
-		INT32 nRightSample[4] = {0, 0, 0, 0};
-		INT32 nTotalLeftSample, nTotalRightSample;
+	const INT16 *buf0 = pYMF278BBuffer[0];
+	const INT16 *buf1 = pYMF278BBuffer[1];
+	const INT32 vol0_q12 = YMF278BVolumesQ12[BURN_SND_YMF278B_YMF278B_ROUTE_1];
+	const INT32 vol1_q12 = YMF278BVolumesQ12[BURN_SND_YMF278B_YMF278B_ROUTE_2];
+	const INT32 r0_l = (YMF278BRouteDirs[BURN_SND_YMF278B_YMF278B_ROUTE_1] & BURN_SND_ROUTE_LEFT)  == BURN_SND_ROUTE_LEFT;
+	const INT32 r0_r = (YMF278BRouteDirs[BURN_SND_YMF278B_YMF278B_ROUTE_1] & BURN_SND_ROUTE_RIGHT) == BURN_SND_ROUTE_RIGHT;
+	const INT32 r1_l = (YMF278BRouteDirs[BURN_SND_YMF278B_YMF278B_ROUTE_2] & BURN_SND_ROUTE_LEFT)  == BURN_SND_ROUTE_LEFT;
+	const INT32 r1_r = (YMF278BRouteDirs[BURN_SND_YMF278B_YMF278B_ROUTE_2] & BURN_SND_ROUTE_RIGHT) == BURN_SND_ROUTE_RIGHT;
+	const UINT32 step = nSampleSize;
+	const INT32 add_sig = bYMF278BAddSignal;
+	INT32 frac = nFractionalPosition;
 
-		INTERPOLATE_ADD_SOUND_LEFT  (BURN_SND_YMF278B_YMF278B_ROUTE_1, 0)
-		INTERPOLATE_ADD_SOUND_RIGHT (BURN_SND_YMF278B_YMF278B_ROUTE_1, 0)
-		INTERPOLATE_ADD_SOUND_LEFT  (BURN_SND_YMF278B_YMF278B_ROUTE_2, 1)
-		INTERPOLATE_ADD_SOUND_RIGHT (BURN_SND_YMF278B_YMF278B_ROUTE_2, 1)
+	if (r0_l && !r0_r && !r1_l && r1_r && !add_sig) {
+		/* Common stereo path: route 0 -> Left, route 1 -> Right, pure Q12 integer */
+		for (INT32 i = (frac & 0xFFFF0000) >> 15; i < nSegmentLength; i += 2, frac += step) {
+			INT32 idx = frac >> 16;
+			INT32 pos = (frac >> 4) & 0x0fff;
+			INT32 l = INTERPOLATE4PS_16BIT(pos, buf0[idx - 3], buf0[idx - 2], buf0[idx - 1], buf0[idx]);
+			INT32 r = INTERPOLATE4PS_16BIT(pos, buf1[idx - 3], buf1[idx - 2], buf1[idx - 1], buf1[idx]);
+			pSoundBuf[i + 0] = (INT16)BURN_SND_CLIP((l * vol0_q12) >> 12);
+			pSoundBuf[i + 1] = (INT16)BURN_SND_CLIP((r * vol1_q12) >> 12);
+		}
+	} else {
+		for (INT32 i = (frac & 0xFFFF0000) >> 15; i < nSegmentLength; i += 2, frac += step) {
+			INT32 idx = frac >> 16;
+			INT32 pos = (frac >> 4) & 0x0fff;
+			INT32 nLeftSample[4] = {0, 0, 0, 0};
+			INT32 nRightSample[4] = {0, 0, 0, 0};
+			INT32 nTotalLeftSample, nTotalRightSample;
 
-		nTotalLeftSample  = INTERPOLATE4PS_16BIT((nFractionalPosition >> 4) & 0x0fff, nLeftSample[0], nLeftSample[1], nLeftSample[2], nLeftSample[3]);
-		nTotalRightSample = INTERPOLATE4PS_16BIT((nFractionalPosition >> 4) & 0x0fff, nRightSample[0], nRightSample[1], nRightSample[2], nRightSample[3]);
+			if (r0_l) {
+				nLeftSample[0] += buf0[idx - 3]; nLeftSample[1] += buf0[idx - 2];
+				nLeftSample[2] += buf0[idx - 1]; nLeftSample[3] += buf0[idx];
+			}
+			if (r0_r) {
+				nRightSample[0] += buf0[idx - 3]; nRightSample[1] += buf0[idx - 2];
+				nRightSample[2] += buf0[idx - 1]; nRightSample[3] += buf0[idx];
+			}
+			if (r1_l) {
+				nLeftSample[0] += buf1[idx - 3]; nLeftSample[1] += buf1[idx - 2];
+				nLeftSample[2] += buf1[idx - 1]; nLeftSample[3] += buf1[idx];
+			}
+			if (r1_r) {
+				nRightSample[0] += buf1[idx - 3]; nRightSample[1] += buf1[idx - 2];
+				nRightSample[2] += buf1[idx - 1]; nRightSample[3] += buf1[idx];
+			}
 
-		nTotalLeftSample  = BURN_SND_CLIP(nTotalLeftSample * YMF278BVolumes[BURN_SND_YMF278B_YMF278B_ROUTE_1]);
-		nTotalRightSample = BURN_SND_CLIP(nTotalRightSample * YMF278BVolumes[BURN_SND_YMF278B_YMF278B_ROUTE_2]);
+			nTotalLeftSample  = INTERPOLATE4PS_16BIT(pos, nLeftSample[0], nLeftSample[1], nLeftSample[2], nLeftSample[3]);
+			nTotalRightSample = INTERPOLATE4PS_16BIT(pos, nRightSample[0], nRightSample[1], nRightSample[2], nRightSample[3]);
 
-		if (bYMF278BAddSignal) {
-			pSoundBuf[i + 0] = BURN_SND_CLIP(pSoundBuf[i + 0] + nTotalLeftSample);
-			pSoundBuf[i + 1] = BURN_SND_CLIP(pSoundBuf[i + 1] + nTotalRightSample);
-		} else {
-			pSoundBuf[i + 0] = nTotalLeftSample;
-			pSoundBuf[i + 1] = nTotalRightSample;
+			nTotalLeftSample  = BURN_SND_CLIP((nTotalLeftSample  * vol0_q12) >> 12);
+			nTotalRightSample = BURN_SND_CLIP((nTotalRightSample * vol1_q12) >> 12);
+
+			if (add_sig) {
+				pSoundBuf[i + 0] = (INT16)BURN_SND_CLIP(pSoundBuf[i + 0] + nTotalLeftSample);
+				pSoundBuf[i + 1] = (INT16)BURN_SND_CLIP(pSoundBuf[i + 1] + nTotalRightSample);
+			} else {
+				pSoundBuf[i + 0] = (INT16)nTotalLeftSample;
+				pSoundBuf[i + 1] = (INT16)nTotalRightSample;
+			}
 		}
 	}
+	nFractionalPosition = frac;
 
 	if (nSegmentEnd >= nBurnSoundLen) {
 		INT32 nExtraSamples = nSamplesNeeded - (nFractionalPosition >> 16);
@@ -290,6 +330,8 @@ INT32 BurnYMF278BInit(INT32 nClockFrequency, UINT8* YMF278BROM, INT32 YMF278BROM
 	// default routes
 	YMF278BVolumes[BURN_SND_YMF278B_YMF278B_ROUTE_1] = 1.00;
 	YMF278BVolumes[BURN_SND_YMF278B_YMF278B_ROUTE_2] = 1.00;
+	YMF278BVolumesQ12[BURN_SND_YMF278B_YMF278B_ROUTE_1] = 4096;
+	YMF278BVolumesQ12[BURN_SND_YMF278B_YMF278B_ROUTE_2] = 4096;
 	YMF278BRouteDirs[BURN_SND_YMF278B_YMF278B_ROUTE_1] = BURN_SND_ROUTE_LEFT;
 	YMF278BRouteDirs[BURN_SND_YMF278B_YMF278B_ROUTE_2] = BURN_SND_ROUTE_RIGHT;
 
@@ -304,6 +346,7 @@ void BurnYMF278BSetRoute(INT32 nIndex, double nVolume, INT32 nRouteDir)
 #endif
 
 	YMF278BVolumes[nIndex] = nVolume;
+	YMF278BVolumesQ12[nIndex] = (INT32)(nVolume * 4096.0 + (nVolume >= 0.0 ? 0.5 : -0.5));
 	YMF278BRouteDirs[nIndex] = nRouteDir;
 }
 

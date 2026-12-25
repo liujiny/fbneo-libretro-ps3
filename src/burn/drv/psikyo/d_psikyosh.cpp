@@ -621,7 +621,14 @@ static INT32 DrvDoReset(INT32 clear_mem)
 		Sh2SetEatCycles((DrvDips[2] & 1) ? 2 : 1);
 	}
 	else {
+#ifdef __PS3__
+		/* Dynamic DIP core options are disabled on PS3, leaving DrvDips[2]=0.
+		 * Enable idle-loop cycle skip (same as CPS3) so SH-2 does not busy-spin
+		 * through 200k+ suspended cycles per frame. */
+		cps3speedhack = 1;
+#else
 		cps3speedhack = (DrvDips[2] & 1);
+#endif
 	}
 
 	BurnYMF278BReset();
@@ -775,7 +782,9 @@ static INT32 DrvInit(INT32 (*LoadCallback)(), INT32 type, INT32 gfx_max, INT32 g
 
 	cpu_rate = 28636350;
 
-	Sh2MapHandler(1, 0x06000000 | speedhack_address, 0x0600ffff | speedhack_address, MAP_ROM);
+	/* Trap data reads only (MAP_READ) so instruction fetches (SM_FETCH) in the
+	 * same 64 KiB RAM page stay on the direct opbase fast path. */
+	Sh2MapHandler(1, 0x06000000 | speedhack_address, 0x0600ffff | speedhack_address, MAP_READ);
 	Sh2SetReadByteHandler (1,		hack_read_byte);
 	Sh2SetReadWordHandler (1,		hack_read_word);
 	Sh2SetReadLongHandler (1,		hack_read_long);

@@ -19,6 +19,11 @@ static UINT8 alphatable[0x100];
 static UINT16 *DrvPriBmp;
 static UINT8 *DrvZoomBmp;
 static INT32 nDrvZoomPrev = -1;
+static INT32 nDrvZoomPrevGfx = -1;
+static INT32 nDrvZoomPrevWH = -1;
+static UINT16 s_nibble_expand[256];
+static UINT32 s_spr_buckets[8][1024];
+static UINT16 s_spr_count[8];
 static UINT32  *DrvTmpDraw;
 static UINT32  *DrvTmpDraw_ptr;
 
@@ -34,18 +39,148 @@ static inline UINT32 alpha_blend(UINT32 d, UINT32 s, UINT32 p)
 {
 	if (p == 0) return d;
 
-	INT32 a = 256 - p;
+	UINT32 a = 256u - p;
 
-	return (((((s & 0xff00ff) * p) + ((d & 0xff00ff) * a)) & 0xff00ff00) |
-		((((s & 0x00ff00) * p) + ((d & 0x00ff00) * a)) & 0x00ff0000)) >> 8;
+	return (((((s & 0xff00ffu) * p) + ((d & 0xff00ffu) * a)) & 0xff00ff00u) |
+		((((s & 0x00ff00u) * p) + ((d & 0x00ff00u) * a)) & 0x00ff0000u)) >> 8;
 }
+
+static inline UINT32 alpha_blend_pa(UINT32 d, UINT32 s, UINT32 p, UINT32 a)
+{
+	return (((((s & 0xff00ffu) * p) + ((d & 0xff00ffu) * a)) & 0xff00ff00u) |
+		((((s & 0x00ff00u) * p) + ((d & 0x00ff00u) * a)) & 0x00ff0000u)) >> 8;
+}
+
+#ifndef LSB_FIRST
+/* Fast big-endian unclipped 4bpp/8bpp 16x16 tile helpers:
+ * - Reads 32-bit aligned words (8x 4bpp or 4x 8bpp pixels per load)
+ * - Skips entire 8-pixel / 4-pixel zero spans in 1 branch
+ * - Eliminates per-pixel (x & 1) branches and redundant DrvPriBmp loads */
+#define PSIK_PLOT_N(idx, c)        dst[(idx)] = pal[(c)]
+#define PSIK_PLOT_A(idx, c)        dst[(idx)] = alpha_blend_pa(dst[(idx)], pal[(c)], p, a)
+#define PSIK_PLOT_V(idx, c)        do { UINT32 _ap = alphatable[(c)]; dst[(idx)] = (_ap == 0xffu) ? pal[(c)] : alpha_blend(dst[(idx)], pal[(c)], _ap); } while (0)
+#define PSIK_PLOT_NP(idx, c)       do { if (z >= pri[(idx)]) { dst[(idx)] = pal[(c)]; pri[(idx)] = (UINT16)z; } } while (0)
+#define PSIK_PLOT_AP(idx, c)       do { if (z >= pri[(idx)]) { dst[(idx)] = alpha_blend_pa(dst[(idx)], pal[(c)], p, a); pri[(idx)] = (UINT16)z; } } while (0)
+#define PSIK_PLOT_VP(idx, c)       do { if (z >= pri[(idx)]) { UINT32 _ap = alphatable[(c)]; dst[(idx)] = (_ap == 0xffu) ? pal[(c)] : alpha_blend(dst[(idx)], pal[(c)], _ap); pri[(idx)] = (UINT16)z; } } while (0)
+
+#define PSIK_4BPP_WORD_FWD(w, base, PLOT) \
+	if (w) { \
+		UINT32 _c; \
+		if ((_c = ((w) >> 28)       )) { PLOT((base) + 0, _c); } \
+		if ((_c = ((w) >> 24) & 0xfu)) { PLOT((base) + 1, _c); } \
+		if ((_c = ((w) >> 20) & 0xfu)) { PLOT((base) + 2, _c); } \
+		if ((_c = ((w) >> 16) & 0xfu)) { PLOT((base) + 3, _c); } \
+		if ((_c = ((w) >> 12) & 0xfu)) { PLOT((base) + 4, _c); } \
+		if ((_c = ((w) >>  8) & 0xfu)) { PLOT((base) + 5, _c); } \
+		if ((_c = ((w) >>  4) & 0xfu)) { PLOT((base) + 6, _c); } \
+		if ((_c = ((w)      ) & 0xfu)) { PLOT((base) + 7, _c); } \
+	}
+
+#define PSIK_4BPP_WORD_REV(w, base, PLOT) \
+	if (w) { \
+		UINT32 _c; \
+		if ((_c = ((w)      ) & 0xfu)) { PLOT((base) + 0, _c); } \
+		if ((_c = ((w) >>  4) & 0xfu)) { PLOT((base) + 1, _c); } \
+		if ((_c = ((w) >>  8) & 0xfu)) { PLOT((base) + 2, _c); } \
+		if ((_c = ((w) >> 12) & 0xfu)) { PLOT((base) + 3, _c); } \
+		if ((_c = ((w) >> 16) & 0xfu)) { PLOT((base) + 4, _c); } \
+		if ((_c = ((w) >> 20) & 0xfu)) { PLOT((base) + 5, _c); } \
+		if ((_c = ((w) >> 24) & 0xfu)) { PLOT((base) + 6, _c); } \
+		if ((_c = ((w) >> 28)       )) { PLOT((base) + 7, _c); } \
+	}
+
+#define PSIK_8BPP_WORD_FWD(w, base, PLOT) \
+	if (w) { \
+		UINT32 _c; \
+		if ((_c = ((w) >> 24)        )) { PLOT((base) + 0, _c); } \
+		if ((_c = ((w) >> 16) & 0xffu)) { PLOT((base) + 1, _c); } \
+		if ((_c = ((w) >>  8) & 0xffu)) { PLOT((base) + 2, _c); } \
+		if ((_c = ((w)      ) & 0xffu)) { PLOT((base) + 3, _c); } \
+	}
+
+#define PSIK_8BPP_WORD_REV(w, base, PLOT) \
+	if (w) { \
+		UINT32 _c; \
+		if ((_c = ((w)      ) & 0xffu)) { PLOT((base) + 0, _c); } \
+		if ((_c = ((w) >>  8) & 0xffu)) { PLOT((base) + 1, _c); } \
+		if ((_c = ((w) >> 16) & 0xffu)) { PLOT((base) + 2, _c); } \
+		if ((_c = ((w) >> 24)        )) { PLOT((base) + 3, _c); } \
+	}
+
+#define PSIK_4BPP_LOOP(FWD, PLOT) \
+	do { \
+		UINT32 *dst = DrvTmpDraw + sy * nScreenWidth + sx; \
+		const INT32 stride = nScreenWidth; \
+		for (INT32 y = 0; y < 16; y++, src += inc, dst += stride) { \
+			UINT32 w0 = *(const UINT32 *)(src); \
+			UINT32 w1 = *(const UINT32 *)(src + 4); \
+			if (FWD) { PSIK_4BPP_WORD_FWD(w0, 0, PLOT) PSIK_4BPP_WORD_FWD(w1, 8, PLOT) } \
+			else     { PSIK_4BPP_WORD_REV(w1, 0, PLOT) PSIK_4BPP_WORD_REV(w0, 8, PLOT) } \
+		} \
+	} while (0)
+
+#define PSIK_4BPP_LOOP_PRIO(FWD, PLOT) \
+	do { \
+		UINT32 *dst = DrvTmpDraw + sy * nScreenWidth + sx; \
+		UINT16 *pri = DrvPriBmp  + sy * nScreenWidth + sx; \
+		const INT32 stride = nScreenWidth; \
+		for (INT32 y = 0; y < 16; y++, src += inc, dst += stride, pri += stride) { \
+			UINT32 w0 = *(const UINT32 *)(src); \
+			UINT32 w1 = *(const UINT32 *)(src + 4); \
+			if (FWD) { PSIK_4BPP_WORD_FWD(w0, 0, PLOT) PSIK_4BPP_WORD_FWD(w1, 8, PLOT) } \
+			else     { PSIK_4BPP_WORD_REV(w1, 0, PLOT) PSIK_4BPP_WORD_REV(w0, 8, PLOT) } \
+		} \
+	} while (0)
+
+#define PSIK_8BPP_LOOP(FWD, PLOT) \
+	do { \
+		UINT32 *dst = DrvTmpDraw + sy * nScreenWidth + sx; \
+		const INT32 stride = nScreenWidth; \
+		for (INT32 y = 0; y < 16; y++, src += inc, dst += stride) { \
+			UINT32 w0 = *(const UINT32 *)(src); \
+			UINT32 w1 = *(const UINT32 *)(src + 4); \
+			UINT32 w2 = *(const UINT32 *)(src + 8); \
+			UINT32 w3 = *(const UINT32 *)(src + 12); \
+			if (FWD) { \
+				PSIK_8BPP_WORD_FWD(w0, 0, PLOT) PSIK_8BPP_WORD_FWD(w1, 4, PLOT) \
+				PSIK_8BPP_WORD_FWD(w2, 8, PLOT) PSIK_8BPP_WORD_FWD(w3, 12, PLOT) \
+			} else { \
+				PSIK_8BPP_WORD_REV(w3, 0, PLOT) PSIK_8BPP_WORD_REV(w2, 4, PLOT) \
+				PSIK_8BPP_WORD_REV(w1, 8, PLOT) PSIK_8BPP_WORD_REV(w0, 12, PLOT) \
+			} \
+		} \
+	} while (0)
+
+#define PSIK_8BPP_LOOP_PRIO(FWD, PLOT) \
+	do { \
+		UINT32 *dst = DrvTmpDraw + sy * nScreenWidth + sx; \
+		UINT16 *pri = DrvPriBmp  + sy * nScreenWidth + sx; \
+		const INT32 stride = nScreenWidth; \
+		for (INT32 y = 0; y < 16; y++, src += inc, dst += stride, pri += stride) { \
+			UINT32 w0 = *(const UINT32 *)(src); \
+			UINT32 w1 = *(const UINT32 *)(src + 4); \
+			UINT32 w2 = *(const UINT32 *)(src + 8); \
+			UINT32 w3 = *(const UINT32 *)(src + 12); \
+			if (FWD) { \
+				PSIK_8BPP_WORD_FWD(w0, 0, PLOT) PSIK_8BPP_WORD_FWD(w1, 4, PLOT) \
+				PSIK_8BPP_WORD_FWD(w2, 8, PLOT) PSIK_8BPP_WORD_FWD(w3, 12, PLOT) \
+			} else { \
+				PSIK_8BPP_WORD_REV(w3, 0, PLOT) PSIK_8BPP_WORD_REV(w2, 4, PLOT) \
+				PSIK_8BPP_WORD_REV(w1, 8, PLOT) PSIK_8BPP_WORD_REV(w0, 12, PLOT) \
+			} \
+		} \
+	} while (0)
+#endif
 
 //--------------------------------------------------------------------------------
 
 static void draw_blendy_tile(INT32 gfx, INT32 code, INT32 color, INT32 sx, INT32 sy, INT32 fx, INT32 fy, INT32 alpha, INT32 z)
 {
+	if (sx <= -16 || sx >= nScreenWidth || sy <= -16 || sy >= nScreenHeight) return;
+	if (alpha == 0 && z == 0) return;
+
 	color <<= 4;
-	UINT32 *pal = pBurnDrvPalette + color;
+	const UINT32 *pal = pBurnDrvPalette + color;
 
 	if (gfx == 0) {
 		code &= 0x7ffff;
@@ -62,7 +197,36 @@ static void draw_blendy_tile(INT32 gfx, INT32 code, INT32 color, INT32 sx, INT32
 			src += 0x78;
 		}
 
-		if (sx >= 0 && sx < (nScreenWidth-16) && sy >= 0 && sy <= (nScreenHeight-16)) {
+		if (sx >= 0 && sx <= (nScreenWidth-16) && sy >= 0 && sy <= (nScreenHeight-16)) {
+#ifndef LSB_FIRST
+			if (z > 0) {
+				if (alpha == 0xff) {
+					if (!fx) { PSIK_4BPP_LOOP_PRIO(1, PSIK_PLOT_NP); }
+					else     { PSIK_4BPP_LOOP_PRIO(0, PSIK_PLOT_NP); }
+				} else if (alpha > 0) {
+					const UINT32 p = (UINT32)alpha, a = 256u - p;
+					if (!fx) { PSIK_4BPP_LOOP_PRIO(1, PSIK_PLOT_AP); }
+					else     { PSIK_4BPP_LOOP_PRIO(0, PSIK_PLOT_AP); }
+				} else if (alpha == 0) {
+					PUTPIXEL_4BPP_ALPHA_PRIO_CLIP()
+				} else {
+					if (!fx) { PSIK_4BPP_LOOP_PRIO(1, PSIK_PLOT_VP); }
+					else     { PSIK_4BPP_LOOP_PRIO(0, PSIK_PLOT_VP); }
+				}
+			} else {
+				if (alpha == 0xff) {
+					if (!fx) { PSIK_4BPP_LOOP(1, PSIK_PLOT_N); }
+					else     { PSIK_4BPP_LOOP(0, PSIK_PLOT_N); }
+				} else if (alpha > 0) {
+					const UINT32 p = (UINT32)alpha, a = 256u - p;
+					if (!fx) { PSIK_4BPP_LOOP(1, PSIK_PLOT_A); }
+					else     { PSIK_4BPP_LOOP(0, PSIK_PLOT_A); }
+				} else {
+					if (!fx) { PSIK_4BPP_LOOP(1, PSIK_PLOT_V); }
+					else     { PSIK_4BPP_LOOP(0, PSIK_PLOT_V); }
+				}
+			}
+#else
 			if (z > 0) {
 				if (fx) {
 					if (alpha == 0xff) {
@@ -100,6 +264,7 @@ static void draw_blendy_tile(INT32 gfx, INT32 code, INT32 color, INT32 sx, INT32
 					}
 				}
 			}
+#endif
 		} else {
 			if (z > 0) {
 				if (fx) {
@@ -142,7 +307,7 @@ static void draw_blendy_tile(INT32 gfx, INT32 code, INT32 color, INT32 sx, INT32
 	} else {
 		code &= 0x3ffff;
 		code -= nGraphicsMin1;
-		if (code < 0 || code > nGraphicsSize0) return;
+		if (code < 0 || code > nGraphicsSize1) return;
 
 		if (DrvTransTab[(code >> 3) + 0x10000] & (1 << (code & 7))) return;
 
@@ -154,7 +319,36 @@ static void draw_blendy_tile(INT32 gfx, INT32 code, INT32 color, INT32 sx, INT32
 			src += 0xf0;
 		}
 
-		if (sx >= 0 && sx < (nScreenWidth-16) && sy >= 0 && sy < (nScreenHeight-16)) {
+		if (sx >= 0 && sx <= (nScreenWidth-16) && sy >= 0 && sy <= (nScreenHeight-16)) {
+#ifndef LSB_FIRST
+			if (z > 0) {
+				if (alpha == 0xff) {
+					if (!fx) { PSIK_8BPP_LOOP_PRIO(1, PSIK_PLOT_NP); }
+					else     { PSIK_8BPP_LOOP_PRIO(0, PSIK_PLOT_NP); }
+				} else if (alpha > 0) {
+					const UINT32 p = (UINT32)alpha, a = 256u - p;
+					if (!fx) { PSIK_8BPP_LOOP_PRIO(1, PSIK_PLOT_AP); }
+					else     { PSIK_8BPP_LOOP_PRIO(0, PSIK_PLOT_AP); }
+				} else if (alpha == 0) {
+					PUTPIXEL_8BPP_ALPHA_PRIO_CLIP()
+				} else {
+					if (!fx) { PSIK_8BPP_LOOP_PRIO(1, PSIK_PLOT_VP); }
+					else     { PSIK_8BPP_LOOP_PRIO(0, PSIK_PLOT_VP); }
+				}
+			} else {
+				if (alpha == 0xff) {
+					if (!fx) { PSIK_8BPP_LOOP(1, PSIK_PLOT_N); }
+					else     { PSIK_8BPP_LOOP(0, PSIK_PLOT_N); }
+				} else if (alpha > 0) {
+					const UINT32 p = (UINT32)alpha, a = 256u - p;
+					if (!fx) { PSIK_8BPP_LOOP(1, PSIK_PLOT_A); }
+					else     { PSIK_8BPP_LOOP(0, PSIK_PLOT_A); }
+				} else {
+					if (!fx) { PSIK_8BPP_LOOP(1, PSIK_PLOT_V); }
+					else     { PSIK_8BPP_LOOP(0, PSIK_PLOT_V); }
+				}
+			}
+#else
 			if (z > 0) {
 				if (fx) {
 					if (alpha == 0xff) {
@@ -192,6 +386,7 @@ static void draw_blendy_tile(INT32 gfx, INT32 code, INT32 color, INT32 sx, INT32
 					}
 				}
 			}
+#endif
 		} else {
 			if (z > 0) {
 				if (fx) {
@@ -238,12 +433,15 @@ static void draw_blendy_tile(INT32 gfx, INT32 code, INT32 color, INT32 sx, INT32
 static void draw_prezoom(INT32 gfx, INT32 code, INT32 high, INT32 wide)
 {
 	// these probably aren't the safest routines, but they should be pretty fast.
+	INT32 wh_key = (wide << 8) | high;
 
 	if (gfx) {
 		INT32 tileno = (code & 0x3ffff) - nGraphicsMin1;
 		if (tileno < 0 || tileno > nGraphicsSize1) tileno = 0;
-		if (nDrvZoomPrev == tileno) return;
+		if (nDrvZoomPrev == tileno && nDrvZoomPrevGfx == 1 && nDrvZoomPrevWH == wh_key) return;
 		nDrvZoomPrev = tileno;
+		nDrvZoomPrevGfx = 1;
+		nDrvZoomPrevWH = wh_key;
 		UINT32 *gfxptr = (UINT32*)(pPsikyoshTiles + (tileno << 8));
 
 		for (INT32 ytile = 0; ytile < high; ytile++)
@@ -266,25 +464,28 @@ static void draw_prezoom(INT32 gfx, INT32 code, INT32 high, INT32 wide)
 	} else {
 		INT32 tileno = (code & 0x7ffff) - nGraphicsMin0;
 		if (tileno < 0 || tileno > nGraphicsSize0) tileno = 0;
-		if (nDrvZoomPrev == tileno) return;
+		if (nDrvZoomPrev == tileno && nDrvZoomPrevGfx == 0 && nDrvZoomPrevWH == wh_key) return;
 		nDrvZoomPrev = tileno;
-		UINT8 *gfxptr = pPsikyoshTiles + (tileno << 7);
+		nDrvZoomPrevGfx = 0;
+		nDrvZoomPrevWH = wh_key;
+		const UINT8 *gfxptr = pPsikyoshTiles + (tileno << 7);
+		const UINT16 *nib = s_nibble_expand;
 		for (INT32 ytile = 0; ytile < high; ytile++)
 		{
 			for (INT32 xtile = 0; xtile < wide; xtile++)
 			{
-				UINT8 *dest = DrvZoomBmp + (ytile << 12) + (xtile << 4);
+				UINT16 *dest16 = (UINT16 *)(DrvZoomBmp + (ytile << 12) + (xtile << 4));
 
-				for (INT32 ypixel = 0; ypixel < 16; ypixel++, gfxptr += 8)
+				for (INT32 ypixel = 0; ypixel < 16; ypixel++, gfxptr += 8, dest16 += 128)
 				{
-					for (INT32 xpixel = 0; xpixel < 16; xpixel+=2)
-					{
-						INT32 c = gfxptr[xpixel>>1];
-						dest[xpixel    ] = c >> 4;
-						dest[xpixel + 1] = c & 0x0f;
-					}
-
-					dest += 256;
+					dest16[0] = nib[gfxptr[0]];
+					dest16[1] = nib[gfxptr[1]];
+					dest16[2] = nib[gfxptr[2]];
+					dest16[3] = nib[gfxptr[3]];
+					dest16[4] = nib[gfxptr[4]];
+					dest16[5] = nib[gfxptr[5]];
+					dest16[6] = nib[gfxptr[6]];
+					dest16[7] = nib[gfxptr[7]];
 				}
 			}
 		}
@@ -299,6 +500,10 @@ static void psikyosh_drawgfxzoom(INT32 gfx, UINT32 code, INT32 color, INT32 flip
 
 	if (zoomx == 0x400 && zoomy == 0x400)
 	{
+		if (offsx + (wide << 4) <= 0 || offsx >= nScreenWidth ||
+			offsy + (high << 4) <= 0 || offsy >= nScreenHeight)
+			return;
+
 		INT32 xstart, ystart, xend, yend, xinc, yinc, code_offset = 0;
 
 		if (flipx)	{ xstart = wide-1; xend = -1;   xinc = -1; }
@@ -309,84 +514,82 @@ static void psikyosh_drawgfxzoom(INT32 gfx, UINT32 code, INT32 color, INT32 flip
 
 		for (INT32 ytile = ystart; ytile != yend; ytile += yinc )
 		{
+			INT32 sy = offsy + (ytile << 4);
+			if (sy <= -16 || sy >= nScreenHeight) {
+				code_offset += wide;
+				continue;
+			}
 			for (INT32 xtile = xstart; xtile != xend; xtile += xinc )
 			{
 				INT32 sx = offsx + (xtile << 4);
-				INT32 sy = offsy + (ytile << 4);
+				INT32 c_off = code_offset++;
+				if (sx <= -16 || sx >= nScreenWidth) continue;
 
-				draw_blendy_tile(gfx, code + code_offset++, color, sx, sy, flipx, flipy, alpha, z);
+				draw_blendy_tile(gfx, code + c_off, color, sx, sy, flipx, flipy, alpha, z);
 			}
 		}
 	}
 	else
 	{
-		draw_prezoom(gfx, code, high, wide);
+		INT32 sprite_screen_height = ((high << 24) / zoomy + 0x200) >> 10;
+		INT32 sprite_screen_width  = ((wide << 24) / zoomx + 0x200) >> 10;
 
+		if (sprite_screen_width > 0 && sprite_screen_height > 0)
 		{
-			UINT32 *pal = pBurnDrvPalette + (color << 4);
+			INT32 sx = offsx;
+			INT32 sy = offsy;
+			INT32 ex = sx + sprite_screen_width;
+			INT32 ey = sy + sprite_screen_height;
 
-			INT32 sprite_screen_height = ((high << 24) / zoomy + 0x200) >> 10;
-			INT32 sprite_screen_width  = ((wide << 24) / zoomx + 0x200) >> 10;
+			/* Reject fully off-screen zoomed sprites BEFORE unpacking DrvZoomBmp */
+			if (ex <= 0 || sx >= nScreenWidth || ey <= 0 || sy >= nScreenHeight)
+				return;
 
-			if (sprite_screen_width && sprite_screen_height)
+			draw_prezoom(gfx, code, high, wide);
+
+			const UINT32 *pal = pBurnDrvPalette + (color << 4);
+			INT32 x_index_base;
+			INT32 y_index;
+			INT32 dx, dy;
+
+			if (flipx) { x_index_base = (sprite_screen_width-1)*zoomx; dx = -zoomx; }
+			else	   { x_index_base = 0; dx = zoomx; }
+
+			if (flipy) { y_index = (sprite_screen_height-1)*zoomy; dy = -zoomy; }
+			else	   { y_index = 0; dy = zoomy; }
+
+			if (sx < 0) {
+				INT32 pixels = -sx;
+				sx = 0;
+				x_index_base += pixels * dx;
+			}
+			if (sy < 0) {
+				INT32 pixels = -sy;
+				sy = 0;
+				y_index += pixels * dy;
+			}
+			if (ex > nScreenWidth)  ex = nScreenWidth;
+			if (ey > nScreenHeight) ey = nScreenHeight;
+
+			if (ex > sx && ey > sy)
 			{
-				INT32 sx = offsx;
-				INT32 sy = offsy;
-				INT32 ex = sx + sprite_screen_width;
-				INT32 ey = sy + sprite_screen_height;
-
-				INT32 x_index_base;
-				INT32 y_index;
-
-				INT32 dx, dy;
-
-				if (flipx) { x_index_base = (sprite_screen_width-1)*zoomx; dx = -zoomx; }
-				else	   { x_index_base = 0; dx = zoomx; }
-
-				if (flipy) { y_index = (sprite_screen_height-1)*zoomy; dy = -zoomy; }
-				else	   { y_index = 0; dy = zoomy; }
-
-				{
-					if (sx < 0) {
-						INT32 pixels = 0-sx;
-						sx += pixels;
-						x_index_base += pixels*dx;
-					}
-					if (sy < 0 ) {
-						INT32 pixels = 0-sy;
-						sy += pixels;
-						y_index += pixels*dy;
-					}
-					if (ex > nScreenWidth) {
-						INT32 pixels = ex-(nScreenWidth-1)-1;
-						ex -= pixels;
-					}
-					if (ey > nScreenHeight)	{
-						INT32 pixels = ey-(nScreenHeight-1)-1;
-						ey -= pixels;
-					}
-				}
-
-				if (ex > sx)
-				{
-					if (alpha == 0xff) {
-						if (z > 0) {
-							PUTPIXEL_ZOOM_NORMAL_PRIO()
-						} else {
-							PUTPIXEL_ZOOM_NORMAL()
-						}
-					} else if (alpha >= 0) {
-						if (z > 0) {
-							PUTPIXEL_ZOOM_ALPHA_PRIO()
-						} else {
-							PUTPIXEL_ZOOM_ALPHA()
-						}
+				if (alpha == 0xff) {
+					if (z > 0) {
+						PUTPIXEL_ZOOM_NORMAL_PRIO()
 					} else {
-						if (z > 0) {
-							PUTPIXEL_ZOOM_ALPHATAB_PRIO()
-						} else {
-							PUTPIXEL_ZOOM_ALPHATAB()
-						}
+						PUTPIXEL_ZOOM_NORMAL()
+					}
+				} else if (alpha >= 0) {
+					if (z > 0) {
+						PUTPIXEL_ZOOM_ALPHA_PRIO()
+					} else {
+						PUTPIXEL_ZOOM_ALPHA()
+					}
+				} else {
+					if (z > 0) {
+						PUTPIXEL_ZOOM_ALPHATAB_PRIO()
+					} else {
+						PUTPIXEL_ZOOM_ALPHATAB()
 					}
 				}
 			}
@@ -394,78 +597,101 @@ static void psikyosh_drawgfxzoom(INT32 gfx, UINT32 code, INT32 color, INT32 flip
 	}
 }
 
-static void draw_sprites(UINT8 req_pri)
+static void bucket_sprites()
 {
-	UINT32   *src = pPsikyoshSpriteBuffer;
-	UINT16 *list = (UINT16 *)src + 0x3800/2;
-	UINT16 listlen = 0x800/2;
-	UINT16 listcntr = 0;
-	UINT16 *zoom_table = (UINT16 *)pPsikyoshZoomRAM;
-	UINT8  *alpha_table = (UINT8 *)pPsikyoshVidRegs;
+	for (INT32 i = 0; i < 8; i++)
+		s_spr_count[i] = 0;
 
-	while (listcntr < listlen)
+	if (~nBurnLayer & 8) return;
+
+	const UINT32 *src = pPsikyoshSpriteBuffer;
+	const UINT16 *list = (const UINT16 *)src + 0x3800/2;
+	const UINT16 *zoom_table = (const UINT16 *)pPsikyoshZoomRAM;
+	const UINT32 vidreg2 = pPsikyoshVidRegs[2];
+
+	for (UINT32 listcntr = 0; listcntr < 0x800/2; listcntr++)
 	{
-		UINT32 xpos, ypos, high, wide, flpx, flpy, zoomx, zoomy, tnum, colr, dpth, pri;
-		INT32 alpha;
-
 #ifdef LSB_FIRST
 		UINT32 listdat = list[listcntr ^ 1];
 #else
 		UINT32 listdat = list[listcntr];
 #endif
 		UINT32 sprnum = (listdat & 0x03ff) << 2;
-
-		pri = (src[sprnum+1] & 0x00003000) >> 12;
-		pri = (pPsikyoshVidRegs[2] << (pri << 2)) >> 28;
-
-		if (pri == req_pri)
+		UINT32 w1 = src[sprnum + 1];
+		UINT32 zoomy = (w1 & 0x00ff0000) >> 16;
+		UINT32 zoomx = (w1 & 0x000000ff);
+#ifdef LSB_FIRST
+		if (zoom_table[zoomy ^ 1] && zoom_table[zoomx ^ 1])
+#else
+		if (zoom_table[zoomy] && zoom_table[zoomx])
+#endif
 		{
-			ypos  = (src[sprnum+0] & 0x03ff0000) >> 16;
-			xpos  = (src[sprnum+0] & 0x000003ff);
-			high  =((src[sprnum+1] & 0x0f000000) >> 24) + 1;
-			wide  =((src[sprnum+1] & 0x00000f00) >>  8) + 1;
-			flpy  = (src[sprnum+1] & 0x80000000) >> 31;
-			flpx  = (src[sprnum+1] & 0x00008000) >> 15;
-			zoomy = (src[sprnum+1] & 0x00ff0000) >> 16;
-			zoomx = (src[sprnum+1] & 0x000000ff);
-			tnum  = (src[sprnum+2] & 0x0007ffff);
-			dpth  = (src[sprnum+2] & 0x00800000) >> 23;
-			colr  = (src[sprnum+2] & 0xff000000) >> 24;
-			alpha = (src[sprnum+2] & 0x00700000) >> 20;
-
-			if (ypos & 0x200) ypos -= 0x400;
-			if (xpos & 0x200) xpos -= 0x400;
-
-#ifdef LSB_FIRST
-			alpha = alpha_table[alpha ^ 3];
-#else
-			alpha = alpha_table[alpha];
-#endif
-
-			if (alpha & 0x80) {
-				alpha = -1;
-			} else {
-				alpha = alphatable[alpha | 0xc0];
-			}
-
-#ifdef LSB_FIRST
-			if (zoom_table[zoomy ^ 1] && zoom_table[zoomx ^ 1])
-#else
-			if (zoom_table[zoomy] && zoom_table[zoomx])
-#endif
-			{
-#ifdef LSB_FIRST
-				psikyosh_drawgfxzoom(dpth, tnum, colr, flpx, flpy, xpos, ypos, alpha, 
-					(UINT32)zoom_table[zoomx ^ 1],(UINT32)zoom_table[zoomy ^ 1], wide, high, listcntr);
-#else
-				psikyosh_drawgfxzoom(dpth, tnum, colr, flpx, flpy, xpos, ypos, alpha, 
-					(UINT32)zoom_table[zoomx],(UINT32)zoom_table[zoomy], wide, high, listcntr);
-#endif
+			UINT32 pri = (w1 & 0x00003000) >> 12;
+			pri = (vidreg2 << (pri << 2)) >> 28;
+			if (pri < 8) {
+				s_spr_buckets[pri][s_spr_count[pri]++] = (sprnum << 16) | listcntr;
 			}
 		}
 
-		listcntr++;
 		if (listdat & 0x4000) break;
+	}
+}
+
+static void draw_sprites(UINT8 req_pri)
+{
+	UINT32 count = s_spr_count[req_pri];
+	if (count == 0) return;
+
+	const UINT32 *src = pPsikyoshSpriteBuffer;
+	const UINT16 *zoom_table = (const UINT16 *)pPsikyoshZoomRAM;
+	const UINT8  *alpha_table = (const UINT8 *)pPsikyoshVidRegs;
+	const UINT32 *bucket = s_spr_buckets[req_pri];
+
+	for (UINT32 i = 0; i < count; i++)
+	{
+		UINT32 entry = bucket[i];
+		UINT32 sprnum = entry >> 16;
+		UINT32 listcntr = entry & 0xffff;
+
+		UINT32 w0 = src[sprnum + 0];
+		UINT32 w1 = src[sprnum + 1];
+		UINT32 w2 = src[sprnum + 2];
+
+		INT32  ypos  = (w0 & 0x03ff0000) >> 16;
+		INT32  xpos  = (w0 & 0x000003ff);
+		INT32  high  = ((w1 & 0x0f000000) >> 24) + 1;
+		INT32  wide  = ((w1 & 0x00000f00) >>  8) + 1;
+		INT32  flpy  = (w1 & 0x80000000) >> 31;
+		INT32  flpx  = (w1 & 0x00008000) >> 15;
+		UINT32 zoomy = (w1 & 0x00ff0000) >> 16;
+		UINT32 zoomx = (w1 & 0x000000ff);
+		UINT32 tnum  = (w2 & 0x0007ffff);
+		INT32  dpth  = (w2 & 0x00800000) >> 23;
+		INT32  colr  = (w2 & 0xff000000) >> 24;
+		INT32  alpha = (w2 & 0x00700000) >> 20;
+
+		if (ypos & 0x200) ypos -= 0x400;
+		if (xpos & 0x200) xpos -= 0x400;
+
+#ifdef LSB_FIRST
+		alpha = alpha_table[alpha ^ 3];
+#else
+		alpha = alpha_table[alpha];
+#endif
+
+		if (alpha & 0x80) {
+			alpha = -1;
+		} else {
+			alpha = alphatable[alpha | 0xc0];
+		}
+
+#ifdef LSB_FIRST
+		psikyosh_drawgfxzoom(dpth, tnum, colr, flpx, flpy, xpos, ypos, alpha,
+			(UINT32)zoom_table[zoomx ^ 1], (UINT32)zoom_table[zoomy ^ 1], wide, high, listcntr);
+#else
+		psikyosh_drawgfxzoom(dpth, tnum, colr, flpx, flpy, xpos, ypos, alpha,
+			(UINT32)zoom_table[zoomx], (UINT32)zoom_table[zoomy], wide, high, listcntr);
+#endif
 	}
 }
 
@@ -477,26 +703,30 @@ static void draw_layer(INT32 layer, INT32 bank, INT32 alpha, INT32 scrollx, INT3
 		alpha = -1;
 	} else {
 		alpha = alphatable[alpha | 0xc0];
+		if (alpha == 0) return;
 	}
 
 	INT32 attr = pPsikyoshVidRegs[7] << (layer << 2);
 	INT32 gfx  = attr & 0x00004000;
-	INT32 size =(attr & 0x00001000) ? 32 : 16;
+	INT32 size = (attr & 0x00001000) ? 32 : 16;
 	INT32 wide = size * 16;
+	INT32 wide_mask = wide - 1;
+	const UINT32 *bg_base = pPsikyoshBgRAM + ((bank * 0x800) >> 2) - (0x4000 >> 2);
 
-	for (INT32 offs = 0; offs < size * 32; offs++) {
-		INT32 sx = (offs & 0x1f) << 4;
-		INT32 sy = (offs >> 5) << 4;
-
-		sx = (sx + scrollx) & 0x1ff;
-		sy = (sy + scrolly) & (wide-1);
-		if (sx >= nScreenWidth)  sx -= 0x200;
+	for (INT32 ty = 0; ty < size; ty++) {
+		INT32 sy = ((ty << 4) + scrolly) & wide_mask;
 		if (sy >= nScreenHeight) sy -= wide;
-		if (sx < -15 || sy < -15) continue;
+		if (sy < -15) continue;
 
-		UINT32 code  = pPsikyoshBgRAM[(bank*0x800)/4 + offs - 0x4000/4];
+		const UINT32 *bg_row = bg_base + (ty << 5);
+		for (INT32 tx = 0; tx < 32; tx++) {
+			INT32 sx = ((tx << 4) + scrollx) & 0x1ff;
+			if (sx >= nScreenWidth) sx -= 0x200;
+			if (sx < -15) continue;
 
-		draw_blendy_tile(gfx, code & 0x7ffff, (code >> 24), sx, sy, 0, 0, alpha, 0);
+			UINT32 code = bg_row[tx];
+			draw_blendy_tile(gfx, code & 0x7ffff, (code >> 24), sx, sy, 0, 0, alpha, 0);
+		}
 	}
 }
 
@@ -596,32 +826,47 @@ static void draw_background(UINT8 req_pri)
 
 static void prelineblend()
 {
-	UINT32 *linefill = pPsikyoshBgRAM;
+	const UINT32 *linefill = pPsikyoshBgRAM;
 	UINT32 *destline = DrvTmpDraw;
+	const INT32 w = nScreenWidth;
 
-	for (INT32 y = 0; y < nScreenHeight; y++, destline+=nScreenWidth) {
-		if (linefill[y] & 0xff) {
-			for (INT32 x = 0; x < nScreenWidth; x++) {
-				destline[x] = linefill[y] >> 8;
+	for (INT32 y = 0; y < nScreenHeight; y++, destline += w) {
+		UINT32 lf = linefill[y];
+		if (lf & 0xff) {
+			UINT32 col = lf >> 8;
+			for (INT32 x = 0; x < w; x++) {
+				destline[x] = col;
 			}
+		} else {
+			memset(destline, 0, w * sizeof(UINT32));
 		}
 	}
 }
 
 static void postlineblend()
 {
-	UINT32 *lineblend = pPsikyoshBgRAM + 0x0400/4;
+	const UINT32 *lineblend = pPsikyoshBgRAM + 0x0400/4;
 	UINT32 *destline = DrvTmpDraw;
+	const INT32 w = nScreenWidth;
 
-	for (INT32 y = 0; y < nScreenHeight; y++, destline+=nScreenWidth) {
-		if (lineblend[y] & 0x80) {
-			for (INT32 x = 0; x < nScreenWidth; x++) {
-				destline[x] = lineblend[y] >> 8;
+	for (INT32 y = 0; y < nScreenHeight; y++, destline += w) {
+		UINT32 lb = lineblend[y];
+		if (lb & 0x80) {
+			UINT32 col = lb >> 8;
+			for (INT32 x = 0; x < w; x++) {
+				destline[x] = col;
 			}
 		}
-		else if (lineblend[y] & 0x7f) {
-			for (INT32 x = 0; x < nScreenWidth; x++) {
-				destline[x] = alpha_blend(destline[x], lineblend[y] >> 8, (lineblend[y] & 0x7f) << 1);
+		else if (lb & 0x7f) {
+			UINT32 p = (lb & 0x7fu) << 1;
+			UINT32 a = 256u - p;
+			UINT32 col = lb >> 8;
+			UINT32 s_rb = (col & 0xff00ffu) * p;
+			UINT32 s_g  = (col & 0x00ff00u) * p;
+			for (INT32 x = 0; x < w; x++) {
+				UINT32 d = destline[x];
+				destline[x] = (((s_rb + (d & 0xff00ffu) * a) & 0xff00ff00u) |
+				               ((s_g  + (d & 0x00ff00u) * a) & 0x00ff0000u)) >> 8;
 			}
 		}
 	}
@@ -630,8 +875,10 @@ static void postlineblend()
 INT32 PsikyoshDraw()
 {
 	{
+		const UINT32 *pal_src = pPsikyoshPalRAM;
+		UINT32 *pal_dst = pBurnDrvPalette;
 		for (INT32 i = 0; i < 0x5000 / 4; i++) {
-			pBurnDrvPalette[i] = pPsikyoshPalRAM[i] >> 8;
+			pal_dst[i] = pal_src[i] >> 8;
 		}
 	}
 
@@ -641,12 +888,12 @@ INT32 PsikyoshDraw()
 		DrvTmpDraw = DrvTmpDraw_ptr;
 	}
 
-	memset (DrvTmpDraw, 0, nScreenWidth * nScreenHeight * sizeof(UINT32));
-	memset (DrvPriBmp, 0, nScreenWidth * nScreenHeight * sizeof(INT16));
+	memset(DrvPriBmp, 0, nScreenWidth * nScreenHeight * sizeof(INT16));
 
 	UINT32 *psikyosh_vidregs = pPsikyoshVidRegs;
 
 	prelineblend();
+	bucket_sprites();
 
 	for (UINT32 i = 0; i < 8; i++) {
 		draw_sprites(i);
@@ -654,7 +901,33 @@ INT32 PsikyoshDraw()
 		if ((psikyosh_vidregs[2] & 0x0f) == i) postlineblend();
 	}
 
-	if (nBurnBpp < 4) {
+	if (nBurnBpp == 2) {
+		UINT16 *dst = (UINT16 *)pBurnDraw;
+		const UINT32 *src = DrvTmpDraw;
+		const INT32 npix = nScreenWidth * nScreenHeight;
+		if (BurnHighCol(0xff, 0, 0, 0) == 0xf800) {
+			INT32 i = 0;
+			for (; i <= npix - 4; i += 4) {
+				UINT32 d0 = src[i + 0];
+				UINT32 d1 = src[i + 1];
+				UINT32 d2 = src[i + 2];
+				UINT32 d3 = src[i + 3];
+				dst[i + 0] = (UINT16)(((d0 >> 8) & 0xf800u) | ((d0 >> 5) & 0x07e0u) | ((d0 >> 3) & 0x001fu));
+				dst[i + 1] = (UINT16)(((d1 >> 8) & 0xf800u) | ((d1 >> 5) & 0x07e0u) | ((d1 >> 3) & 0x001fu));
+				dst[i + 2] = (UINT16)(((d2 >> 8) & 0xf800u) | ((d2 >> 5) & 0x07e0u) | ((d2 >> 3) & 0x001fu));
+				dst[i + 3] = (UINT16)(((d3 >> 8) & 0xf800u) | ((d3 >> 5) & 0x07e0u) | ((d3 >> 3) & 0x001fu));
+			}
+			for (; i < npix; i++) {
+				UINT32 d = src[i];
+				dst[i] = (UINT16)(((d >> 8) & 0xf800u) | ((d >> 5) & 0x07e0u) | ((d >> 3) & 0x001fu));
+			}
+		} else {
+			for (INT32 i = 0; i < npix; i++) {
+				UINT32 d = src[i];
+				dst[i] = (UINT16)BurnHighCol((d >> 16) & 0xff, (d >> 8) & 0xff, d & 0xff, 0);
+			}
+		}
+	} else if (nBurnBpp < 4) {
 		for (INT32 i = 0; i < nScreenWidth * nScreenHeight; i++) {
 			INT32 d = DrvTmpDraw[i];
 			PutPix(pBurnDraw + i * nBurnBpp, BurnHighCol(d>>16, d>>8, d, 0));
@@ -721,6 +994,17 @@ void PsikyoshVideoInit(INT32 gfx_max, INT32 gfx_min)
 
 	calculate_transtab();
 	fill_alphatable();
+
+	for (INT32 i = 0; i < 256; i++) {
+#ifdef LSB_FIRST
+		s_nibble_expand[i] = (UINT16)((i >> 4) | ((i & 0x0f) << 8));
+#else
+		s_nibble_expand[i] = (UINT16)(((i & 0xf0) << 4) | (i & 0x0f));
+#endif
+	}
+	nDrvZoomPrev = -1;
+	nDrvZoomPrevGfx = -1;
+	nDrvZoomPrevWH = -1;
 }
 
 void PsikyoshVideoExit()
@@ -732,6 +1016,8 @@ void PsikyoshVideoExit()
 	BurnFree (DrvTransTab);
 	
 	nDrvZoomPrev		= -1;
+	nDrvZoomPrevGfx		= -1;
+	nDrvZoomPrevWH		= -1;
 	pPsikyoshTiles		= NULL;
 	pPsikyoshSpriteBuffer	= NULL;
 	pPsikyoshBgRAM		= NULL;

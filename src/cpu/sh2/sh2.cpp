@@ -169,24 +169,117 @@ static void Sh2SetIRQLine_Internal(const int line, int state);
 
 #define	SH2_MAXHANDLER	(8)
 
+#define SH2_DTLB_BITS    7
+#define SH2_DTLB_SIZE    (1 << SH2_DTLB_BITS)
+#define SH2_DTLB_MASK    (SH2_DTLB_SIZE - 1)
+#define SH2_DTLB_INVALID 0xFFFFFFFFu
+
+#if defined(__GNUC__)
+typedef UINT16 __attribute__((may_alias)) sh2_u16_a;
+typedef UINT32 __attribute__((may_alias)) sh2_u32_a;
+#define SH2_NOINLINE __attribute__((noinline))
+#define SH2_LIKELY(x) __builtin_expect(!!(x), 1)
+#else
+typedef UINT16 sh2_u16_a;
+typedef UINT32 sh2_u32_a;
+#define SH2_NOINLINE
+#define SH2_LIKELY(x) (x)
+#endif
+
+typedef struct
+{
+	UINT32    tag;
+	UINT32    pad;
+	uintptr_t bias;
+} Sh2DataTlbEntry;
 
 typedef struct 
 {
 	SH2	sh2;
-	unsigned char * MemMap[SH2_PAGE_COUNT * 3];
+	unsigned char * opbase;
+	int suspend;
 	pSh2ReadByteHandler ReadByte[SH2_MAXHANDLER];
 	pSh2WriteByteHandler WriteByte[SH2_MAXHANDLER];
 	pSh2ReadWordHandler ReadWord[SH2_MAXHANDLER];
 	pSh2WriteWordHandler WriteWord[SH2_MAXHANDLER];
 	pSh2ReadLongHandler ReadLong[SH2_MAXHANDLER];
 	pSh2WriteLongHandler WriteLong[SH2_MAXHANDLER];
-	
-	unsigned char * opbase;
-	int suspend;
+	Sh2DataTlbEntry dtlb_r[SH2_DTLB_SIZE];
+	Sh2DataTlbEntry dtlb_w[SH2_DTLB_SIZE];
+	unsigned char * MemMap[SH2_PAGE_COUNT * 3];
 } SH2EXT;
 
 static SH2EXT * pSh2Ext;
 static SH2EXT * Sh2Ext = NULL;
+
+static SH2_INLINE UINT32 sh2_dtlb_hash(UINT32 page)
+{
+	return (page ^ (page >> 4) ^ (page >> 9)) & SH2_DTLB_MASK;
+}
+
+static void sh2_dtlb_flush_table(Sh2DataTlbEntry *tbl)
+{
+	for (int i = 0; i < SH2_DTLB_SIZE; i++) {
+		tbl[i].tag  = SH2_DTLB_INVALID;
+		tbl[i].bias = 0;
+	}
+}
+
+static void sh2_dtlb_flush_ext(SH2EXT *ext)
+{
+	sh2_dtlb_flush_table(ext->dtlb_r);
+	sh2_dtlb_flush_table(ext->dtlb_w);
+}
+
+static void sh2_dtlb_invalidate_range(SH2EXT *ext, unsigned int nStart, unsigned int nEnd, int nType)
+{
+	if (nEnd < nStart)
+		return;
+	UINT32 start_page = nStart >> SH2_SHIFT;
+	UINT32 end_page   = nEnd >> SH2_SHIFT;
+	UINT32 num_pages  = (end_page - start_page) + 1u;
+	int need_mirror   = (nStart < 0x08000000u) ? 1 : 0;
+	UINT32 total_pages = need_mirror ? (num_pages * 8u) : num_pages;
+
+	if (nType & 0x01 /*SM_READ*/) {
+		if (total_pages >= SH2_DTLB_SIZE) {
+			sh2_dtlb_flush_table(ext->dtlb_r);
+		} else {
+			for (UINT32 p = start_page; ; p++) {
+				if (need_mirror) {
+					for (UINT32 m = 0; m < 8u; m++) {
+						UINT32 mp = p + (m << (27 - SH2_SHIFT));
+						Sh2DataTlbEntry *e = &ext->dtlb_r[sh2_dtlb_hash(mp)];
+						if (e->tag == mp) e->tag = SH2_DTLB_INVALID;
+					}
+				} else {
+					Sh2DataTlbEntry *e = &ext->dtlb_r[sh2_dtlb_hash(p)];
+					if (e->tag == p) e->tag = SH2_DTLB_INVALID;
+				}
+				if (p == end_page) break;
+			}
+		}
+	}
+	if (nType & 0x02 /*SM_WRITE*/) {
+		if (total_pages >= SH2_DTLB_SIZE) {
+			sh2_dtlb_flush_table(ext->dtlb_w);
+		} else {
+			for (UINT32 p = start_page; ; p++) {
+				if (need_mirror) {
+					for (UINT32 m = 0; m < 8u; m++) {
+						UINT32 mp = p + (m << (27 - SH2_SHIFT));
+						Sh2DataTlbEntry *e = &ext->dtlb_w[sh2_dtlb_hash(mp)];
+						if (e->tag == mp) e->tag = SH2_DTLB_INVALID;
+					}
+				} else {
+					Sh2DataTlbEntry *e = &ext->dtlb_w[sh2_dtlb_hash(p)];
+					if (e->tag == p) e->tag = SH2_DTLB_INVALID;
+				}
+				if (p == end_page) break;
+			}
+		}
+	}
+}
 
 static INT32 core_idle(INT32 cycles)
 {
@@ -280,6 +373,7 @@ int Sh2MapMemory(unsigned char* pMemory, unsigned int nStart, unsigned int nEnd,
 			}
 		}
 	}
+	sh2_dtlb_invalidate_range(pSh2Ext, nStart, nEnd, nType);
 	return 0;
 }
 
@@ -328,6 +422,7 @@ int Sh2MapHandler(uintptr_t nHandler, unsigned int nStart, unsigned int nEnd, in
 		}
 		
 	}
+	sh2_dtlb_invalidate_range(pSh2Ext, nStart, nEnd, nType);
 	return 0;
 }
 
@@ -514,6 +609,7 @@ int Sh2Init(int nCount)
 		pSh2Ext = Sh2Ext + i;
 		sh2 = & (pSh2Ext->sh2);
 
+		sh2_dtlb_flush_ext(pSh2Ext);
 		sh2->sh2_eat_cycles = 1;
 
 		Sh2MapHandler(SH2_MAXHANDLER - 1, 0xE0000000, 0xFFFFFFFF, 0x07);
@@ -593,6 +689,7 @@ void Sh2Reset(unsigned int pc, unsigned r15)
 	sh2->r[15] = r15;
 	sh2->sr = I;
 	
+	sh2_dtlb_flush_ext(pSh2Ext);
 	change_pc(sh2->pc & AM);
 
 	sh2->internal_irq_level = -1;
@@ -630,9 +727,9 @@ void program_write_dword_32be(unsigned int /*A*/, unsigned int /*V*/)
 #if FAST_OP_FETCH
 
 #ifdef LSB_FIRST
-#define cpu_readop16(A) ((uintptr_t)readop_pr >= SH2_MAXHANDLER) ? *(unsigned short *)(pSh2Ext->opbase + ((A) ^ 0x02)) : pSh2Ext->ReadWord[(uintptr_t)readop_pr](A);
+#define cpu_readop16(A) (SH2_LIKELY((uintptr_t)readop_pr >= SH2_MAXHANDLER) ? *(unsigned short *)(pSh2Ext->opbase + ((A) ^ 0x02)) : pSh2Ext->ReadWord[(uintptr_t)readop_pr](A))
 #else
-#define cpu_readop16(A) ((uintptr_t)readop_pr >= SH2_MAXHANDLER) ? *(unsigned short *)(pSh2Ext->opbase + ((A))) : pSh2Ext->ReadWord[(uintptr_t)readop_pr](A);
+#define cpu_readop16(A) (SH2_LIKELY((uintptr_t)readop_pr >= SH2_MAXHANDLER) ? *(unsigned short *)(pSh2Ext->opbase + ((A))) : pSh2Ext->ReadWord[(uintptr_t)readop_pr](A))
 #endif
 
 #else
@@ -653,42 +750,131 @@ SH2_INLINE unsigned short cpu_readop16(unsigned int A)
 #endif
 
 // ------------------------------------------------------
+// M4: 128-entry Big-Endian Inline Data TLB (direct-mapped R/W split, pure-RAM/ROM only)
 
-SH2_INLINE UINT8 RB(UINT32 A)
+static UINT8 SH2_NOINLINE sh2_rb_slow(UINT32 A)
 {
-/*	if (A >= 0xe0000000) return sh2_internal_r((A & 0x1fc)>>2, ~(0xff << (((~A) & 3)*8))) >> (((~A) & 3)*8);
-	if (A >= 0xc0000000) return program_read_byte_32be(A);
-	if (A >= 0x40000000) return 0xa5;
-	return program_read_byte_32be(A & AM); */
-	
-	unsigned char * pr;
-	pr = pSh2Ext->MemMap[ A >> SH2_SHIFT ];
-	if ( (uintptr_t)pr >= SH2_MAXHANDLER ) {
+	UINT32 page = A >> SH2_SHIFT;
+	unsigned char * pr = pSh2Ext->MemMap[page];
+	if ((uintptr_t)pr >= SH2_MAXHANDLER) {
+		Sh2DataTlbEntry * e = &pSh2Ext->dtlb_r[sh2_dtlb_hash(page)];
+		uintptr_t bias = (uintptr_t)pr - ((uintptr_t)page << SH2_SHIFT);
+		e->tag  = page;
+		e->bias = bias;
 #ifdef LSB_FIRST
 		A ^= 3;
 #endif
-		return pr[A & SH2_PAGEM];
+		return *(const UINT8 *)(bias + (uintptr_t)A);
 	}
 	return pSh2Ext->ReadByte[(uintptr_t)pr](A);
 }
 
-SH2_INLINE UINT16 RW(UINT32 A)
+static UINT16 SH2_NOINLINE sh2_rw_slow(UINT32 A)
 {
-/*	if (A >= 0xe0000000) return sh2_internal_r((A & 0x1fc)>>2, ~(0xffff << (((~A) & 2)*8))) >> (((~A) & 2)*8);
-	if (A >= 0xc0000000) return program_read_word_32be(A);
-	if (A >= 0x40000000) return 0xa5a5;
-	return program_read_word_32be(A & AM); */
-	
-	unsigned char * pr;
-	pr = pSh2Ext->MemMap[ A >> SH2_SHIFT ];
-	if ( (uintptr_t)pr >= SH2_MAXHANDLER ) {
+	UINT32 page = A >> SH2_SHIFT;
+	unsigned char * pr = pSh2Ext->MemMap[page];
+	if ((uintptr_t)pr >= SH2_MAXHANDLER) {
+		Sh2DataTlbEntry * e = &pSh2Ext->dtlb_r[sh2_dtlb_hash(page)];
+		uintptr_t bias = (uintptr_t)pr - ((uintptr_t)page << SH2_SHIFT);
+		e->tag  = page;
+		e->bias = bias;
 #ifdef LSB_FIRST
 		A ^= 2;
 #endif
-		//return (pr[A & SH2_PAGEM] << 8) | pr[(A & SH2_PAGEM) + 1];
-		return *((unsigned short *)(pr + (A & SH2_PAGEM)));
+		return *(const sh2_u16_a *)(bias + (uintptr_t)A);
 	}
 	return pSh2Ext->ReadWord[(uintptr_t)pr](A);
+}
+
+static UINT32 SH2_NOINLINE sh2_rl_slow(UINT32 A)
+{
+	UINT32 page = A >> SH2_SHIFT;
+	unsigned char * pr = pSh2Ext->MemMap[page];
+	if ((uintptr_t)pr >= SH2_MAXHANDLER) {
+		Sh2DataTlbEntry * e = &pSh2Ext->dtlb_r[sh2_dtlb_hash(page)];
+		uintptr_t bias = (uintptr_t)pr - ((uintptr_t)page << SH2_SHIFT);
+		e->tag  = page;
+		e->bias = bias;
+		return *(const sh2_u32_a *)(bias + (uintptr_t)A);
+	}
+	return pSh2Ext->ReadLong[(uintptr_t)pr](A);
+}
+
+static void SH2_NOINLINE sh2_wb_slow(UINT32 A, UINT8 V)
+{
+	UINT32 page = A >> SH2_SHIFT;
+	unsigned char * pr = pSh2Ext->MemMap[page + SH2_WADD];
+	if ((uintptr_t)pr >= SH2_MAXHANDLER) {
+		Sh2DataTlbEntry * e = &pSh2Ext->dtlb_w[sh2_dtlb_hash(page)];
+		uintptr_t bias = (uintptr_t)pr - ((uintptr_t)page << SH2_SHIFT);
+		e->tag  = page;
+		e->bias = bias;
+#ifdef LSB_FIRST
+		A ^= 3;
+#endif
+		*(UINT8 *)(bias + (uintptr_t)A) = V;
+		return;
+	}
+	pSh2Ext->WriteByte[(uintptr_t)pr](A, V);
+}
+
+static void SH2_NOINLINE sh2_ww_slow(UINT32 A, UINT16 V)
+{
+	UINT32 page = A >> SH2_SHIFT;
+	unsigned char * pr = pSh2Ext->MemMap[page + SH2_WADD];
+	if ((uintptr_t)pr >= SH2_MAXHANDLER) {
+		Sh2DataTlbEntry * e = &pSh2Ext->dtlb_w[sh2_dtlb_hash(page)];
+		uintptr_t bias = (uintptr_t)pr - ((uintptr_t)page << SH2_SHIFT);
+		e->tag  = page;
+		e->bias = bias;
+#ifdef LSB_FIRST
+		A ^= 2;
+#endif
+		*(sh2_u16_a *)(bias + (uintptr_t)A) = V;
+		return;
+	}
+	pSh2Ext->WriteWord[(uintptr_t)pr](A, V);
+}
+
+static void SH2_NOINLINE sh2_wl_slow(UINT32 A, UINT32 V)
+{
+	UINT32 page = A >> SH2_SHIFT;
+	unsigned char * pr = pSh2Ext->MemMap[page + SH2_WADD];
+	if ((uintptr_t)pr >= SH2_MAXHANDLER) {
+		Sh2DataTlbEntry * e = &pSh2Ext->dtlb_w[sh2_dtlb_hash(page)];
+		uintptr_t bias = (uintptr_t)pr - ((uintptr_t)page << SH2_SHIFT);
+		e->tag  = page;
+		e->bias = bias;
+		*(sh2_u32_a *)(bias + (uintptr_t)A) = V;
+		return;
+	}
+	pSh2Ext->WriteLong[(uintptr_t)pr](A, V);
+}
+
+SH2_INLINE UINT8 RB(UINT32 A)
+{
+	UINT32 page = A >> SH2_SHIFT;
+	const Sh2DataTlbEntry * e = &pSh2Ext->dtlb_r[sh2_dtlb_hash(page)];
+	if (SH2_LIKELY(e->tag == page)) {
+#ifdef LSB_FIRST
+		A ^= 3;
+#endif
+		return *(const UINT8 *)(e->bias + (uintptr_t)A);
+	}
+	return sh2_rb_slow(A);
+}
+
+SH2_INLINE UINT16 RW(UINT32 A)
+{
+	UINT32 page = A >> SH2_SHIFT;
+	const Sh2DataTlbEntry * e = &pSh2Ext->dtlb_r[sh2_dtlb_hash(page)];
+	if (SH2_LIKELY(e->tag == page)) {
+#ifdef LSB_FIRST
+		A ^= 2;
+#endif
+		return *(const sh2_u16_a *)(e->bias + (uintptr_t)A);
+	}
+	return sh2_rw_slow(A);
 }
 
 SH2_INLINE UINT16 OPRW(UINT32 A)
@@ -708,71 +894,51 @@ SH2_INLINE UINT16 OPRW(UINT32 A)
 
 SH2_INLINE UINT32 RL(UINT32 A)
 {
-/*	if (A >= 0xe0000000) return sh2_internal_r((A & 0x1fc)>>2, 0);
-	if (A >= 0xc0000000) return program_read_dword_32be(A);
-	if (A >= 0x40000000) return 0xa5a5a5a5;
-	return program_read_dword_32be(A & AM);		*/
-	
-	unsigned char * pr;
-	pr = pSh2Ext->MemMap[ A >> SH2_SHIFT ];
-	if ( (uintptr_t)pr >= SH2_MAXHANDLER ) {
-		//return (pr[(A & SH2_PAGEM) + 0] << 24) | (pr[(A & SH2_PAGEM) + 1] << 16) | (pr[(A & SH2_PAGEM) + 2] <<  8) | (pr[(A & SH2_PAGEM) + 3] <<  0);
-		return *((unsigned int *)(pr + (A & SH2_PAGEM)));
+	UINT32 page = A >> SH2_SHIFT;
+	const Sh2DataTlbEntry * e = &pSh2Ext->dtlb_r[sh2_dtlb_hash(page)];
+	if (SH2_LIKELY(e->tag == page)) {
+		return *(const sh2_u32_a *)(e->bias + (uintptr_t)A);
 	}
-	return pSh2Ext->ReadLong[(uintptr_t)pr](A);
+	return sh2_rl_slow(A);
 }
 
 SH2_INLINE void WB(UINT32 A, UINT8 V)
 {
-/*	if (A >= 0xe0000000) { sh2_internal_w((A & 0x1fc)>>2, V << (((~A) & 3)*8), ~(0xff << (((~A) & 3)*8))); return; }
-	if (A >= 0xc0000000) { program_write_byte_32be(A,V); return; }
-	if (A >= 0x40000000) return;
-	program_write_byte_32be(A & AM,V); */
-	
-	unsigned char* pr;
-	pr = pSh2Ext->MemMap[(A >> SH2_SHIFT) + SH2_WADD];
-	if ((uintptr_t)pr >= SH2_MAXHANDLER) {
+	UINT32 page = A >> SH2_SHIFT;
+	const Sh2DataTlbEntry * e = &pSh2Ext->dtlb_w[sh2_dtlb_hash(page)];
+	if (SH2_LIKELY(e->tag == page)) {
 #ifdef LSB_FIRST
 		A ^= 3;
 #endif
-		pr[A & SH2_PAGEM] = (unsigned char)V;
+		*(UINT8 *)(e->bias + (uintptr_t)A) = V;
 		return;
 	}
-	pSh2Ext->WriteByte[(uintptr_t)pr](A, V);
+	sh2_wb_slow(A, V);
 }
 
 SH2_INLINE void WW(UINT32 A, UINT16 V)
 {
-/*	if (A >= 0xe0000000) { sh2_internal_w((A & 0x1fc)>>2, V << (((~A) & 2)*8), ~(0xffff << (((~A) & 2)*8))); return; }
-	if (A >= 0xc0000000) { program_write_word_32be(A,V); return; }
-	if (A >= 0x40000000) return;
-	program_write_word_32be(A & AM,V); */
-
-	unsigned char * pr;
-	pr = pSh2Ext->MemMap[(A >> SH2_SHIFT) + SH2_WADD];
-	if ((uintptr_t)pr >= SH2_MAXHANDLER) {
+	UINT32 page = A >> SH2_SHIFT;
+	const Sh2DataTlbEntry * e = &pSh2Ext->dtlb_w[sh2_dtlb_hash(page)];
+	if (SH2_LIKELY(e->tag == page)) {
 #ifdef LSB_FIRST
 		A ^= 2;
 #endif
-		*((unsigned short *)(pr + (A & SH2_PAGEM))) = (unsigned short)V;
+		*(sh2_u16_a *)(e->bias + (uintptr_t)A) = V;
 		return;
 	}
-	pSh2Ext->WriteWord[(uintptr_t)pr](A, V);
+	sh2_ww_slow(A, V);
 }
 
 SH2_INLINE void WL(UINT32 A, UINT32 V)
 {
-/*	if (A >= 0xe0000000) { sh2_internal_w((A & 0x1fc)>>2, V, 0); return; }
-	if (A >= 0xc0000000) { program_write_dword_32be(A,V); return; }
-	if (A >= 0x40000000) return;
-	program_write_dword_32be(A & AM,V); */
-	unsigned char * pr;
-	pr = pSh2Ext->MemMap[(A >> SH2_SHIFT) + SH2_WADD];
-	if ((uintptr_t)pr >= SH2_MAXHANDLER) {
-		*((unsigned int *)(pr + (A & SH2_PAGEM))) = (unsigned int)V;
+	UINT32 page = A >> SH2_SHIFT;
+	const Sh2DataTlbEntry * e = &pSh2Ext->dtlb_w[sh2_dtlb_hash(page)];
+	if (SH2_LIKELY(e->tag == page)) {
+		*(sh2_u32_a *)(e->bias + (uintptr_t)A) = V;
 		return;
 	}
-	pSh2Ext->WriteLong[(uintptr_t)pr](A, V);
+	sh2_wl_slow(A, V);
 }
 
 SH2_INLINE void sh2_exception(/*const char *message,*/ int irqline)
@@ -3313,16 +3479,17 @@ int Sh2Run(int cycles)
 
 	do
 	{
-		if ( pSh2Ext->suspend && cps3speedhack ) {
-			sh2->sh2_total_cycles += sh2->sh2_icount;
-			sh2->sh2_icount = 0;
-			break;
-		}
-
-		if (pSh2Ext->suspend == 0) {
+		if (__builtin_expect(pSh2Ext->suspend != 0, 0)) {
+			if (cps3speedhack && !sh2->test_irq &&
+				!(sh2->timer_active | sh2->dma_timer_active[0] | sh2->dma_timer_active[1])) {
+				sh2->sh2_total_cycles += sh2->sh2_icount;
+				sh2->sh2_icount = 0;
+				break;
+			}
+		} else {
 			UINT16 opcode;
 
-			if (sh2->delay) {
+			if (__builtin_expect(sh2->delay != 0, 0)) {
 				opcode = cpu_readop16(sh2->delay & AM);
 				change_pc(sh2->pc & AM);
 				sh2->delay = 0;
@@ -3354,7 +3521,7 @@ int Sh2Run(int cycles)
 			}
 		}
 
-		if(sh2->test_irq && !sh2->delay)
+		if (__builtin_expect(sh2->test_irq != 0, 0) && !sh2->delay)
 		{
 			CHECK_PENDING_IRQ(/*"mame_sh2_execute"*/);
 			sh2->test_irq = 0;
@@ -3363,11 +3530,10 @@ int Sh2Run(int cycles)
 		sh2->sh2_total_cycles++;
 		sh2->sh2_icount -= sh2->sh2_eat_cycles;
 		
-		// timer check
-		
+		// timer check (collapsed single-branch fast path when all internal timers are idle)
+		if (__builtin_expect((sh2->timer_active | sh2->dma_timer_active[0] | sh2->dma_timer_active[1]) != 0, 0))
 		{
 			unsigned int cy = sh2_GetTotalCycles();
-
 
 			if (sh2->dma_timer_active[0])
 				if ((cy - sh2->dma_timer_base[0]) >= sh2->dma_timer_cycles[0])
@@ -3565,11 +3731,12 @@ int Sh2Scan(int nAction)
 
 			SCAN_VAR (Sh2Ext[i].suspend);
 
-#if FAST_OP_FETCH
 			if (nAction & ACB_WRITE) {
+				sh2_dtlb_flush_ext(&Sh2Ext[i]);
+#if FAST_OP_FETCH
 				change_pc(sh2->pc & AM); // re-load the opbase
-			}
 #endif
+			}
 		}
 
 	}
