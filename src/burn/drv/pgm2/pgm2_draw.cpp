@@ -50,8 +50,29 @@ static const UINT32 *s_draw_spzoom   = NULL;
 static UINT8        *s_draw_buf      = NULL;
 static INT32         s_draw_pitch    = 0;
 
+static inline UINT16 pgm2_rgb888_to_565(UINT32 rgb)
+{
+	return (UINT16)(((rgb >> 8) & 0xF800u) | ((rgb >> 5) & 0x07E0u) | ((rgb >> 3) & 0x001Fu));
+}
+
 static void pgm2_build_pal16(const UINT32 *sp_pal, const UINT32 *bg_pal, const UINT32 *tx_pal)
 {
+	const bool fast_565 = (BurnHighCol(0xFF, 0xFF, 0xFF, 0) == 0xFFFFu);
+	if (fast_565) {
+		if (sp_pal) {
+			for (INT32 i = 0; i < 4096; i++)
+				s_sp_pal16[i] = pgm2_rgb888_to_565(BURN_ENDIAN_SWAP_INT32(sp_pal[i]));
+		}
+		if (bg_pal) {
+			for (INT32 i = 0; i < 2048; i++)
+				s_bg_pal16[i] = pgm2_rgb888_to_565(BURN_ENDIAN_SWAP_INT32(bg_pal[i]));
+		}
+		if (tx_pal) {
+			for (INT32 i = 0; i < 512; i++)
+				s_tx_pal16[i] = pgm2_rgb888_to_565(BURN_ENDIAN_SWAP_INT32(tx_pal[i]));
+		}
+		return;
+	}
 	if (sp_pal) {
 		for (INT32 i = 0; i < 4096; i++) {
 			UINT32 rgb = BURN_ENDIAN_SWAP_INT32(sp_pal[i]);
@@ -111,7 +132,7 @@ void pgm2InitDraw()
 	SnapBgScroll = 0;
 	SnapFgScroll = 0;
 	SnapVidMode  = 0;
-#if defined(__PS3__) && !defined(__PSL1GHT__)
+#if defined(__PS3__)
 	extern void pgm2_worker_init();
 	pgm2_worker_init();
 #endif
@@ -119,7 +140,7 @@ void pgm2InitDraw()
 
 void pgm2ExitDraw()
 {
-#if defined(__PS3__) && !defined(__PSL1GHT__)
+#if defined(__PS3__)
 	extern void pgm2_worker_exit();
 	pgm2_worker_exit();
 #endif
@@ -283,7 +304,7 @@ static void pgm2_draw_sprite_line(UINT32 mask_base, UINT32 mask_mask,
 #if PS3_PGM2_FILE_CACHE
 				if (nPgm2ColFileCacheActive && ((palette_offset & PGM2_PS3_PAGE_MASK) <= (PGM2_PS3_PAGE_SIZE - 32u))) {
 					UINT32 page = (palette_offset & colour_mask) >> PGM2_PS3_PAGE_SHIFT;
-					UINT32 slot = pgm2_ps3_cache_slot2(Pgm2ColPageTag, PGM2_PS3_COL_SET_MASK, page, pgm2_ps3_col_cache_miss);
+					UINT32 slot = pgm2_ps3_cache_slot4(Pgm2ColPageTag, Pgm2ColSetLru, PGM2_PS3_COL_SET_MASK, page, pgm2_ps3_col_cache_miss);
 					const UINT8 *col_ptr = Pgm2ColPageCache + (slot << PGM2_PS3_PAGE_SHIFT) + (palette_offset & PGM2_PS3_PAGE_MASK);
 					UINT32 ci = 0;
 					while (m) {
@@ -336,7 +357,7 @@ static void pgm2_draw_sprite_line(UINT32 mask_base, UINT32 mask_mask,
 #if PS3_PGM2_FILE_CACHE
 				if (nPgm2ColFileCacheActive && ((palette_offset & PGM2_PS3_PAGE_MASK) <= (PGM2_PS3_PAGE_SIZE - 32u))) {
 					UINT32 page = (palette_offset & colour_mask) >> PGM2_PS3_PAGE_SHIFT;
-					UINT32 slot = pgm2_ps3_cache_slot2(Pgm2ColPageTag, PGM2_PS3_COL_SET_MASK, page, pgm2_ps3_col_cache_miss);
+					UINT32 slot = pgm2_ps3_cache_slot4(Pgm2ColPageTag, Pgm2ColSetLru, PGM2_PS3_COL_SET_MASK, page, pgm2_ps3_col_cache_miss);
 					const UINT8 *col_ptr = Pgm2ColPageCache + (slot << PGM2_PS3_PAGE_SHIFT) + (palette_offset & PGM2_PS3_PAGE_MASK);
 					UINT32 ci = 0;
 					while (m) {
@@ -385,8 +406,17 @@ static void pgm2_draw_sprite_line(UINT32 mask_base, UINT32 mask_mask,
 	}
 }
 
+static bool  s_spr_has_pri0 = false;
+static bool  s_spr_has_pri1 = false;
+static INT32 s_spr_y_min    = PGM2_SPRBUF_H;
+static INT32 s_spr_y_max    = -1;
+
 static void pgm2_draw_sprites()
 {
+	s_spr_has_pri0 = false;
+	s_spr_has_pri1 = false;
+	s_spr_y_min    = PGM2_SPRBUF_H;
+	s_spr_y_max    = -1;
 	if (!Pgm2SpriteBuf) return;
 	if (!Pgm2SprROM && (!nPgm2MaskFileCacheActive || !nPgm2ColFileCacheActive)) return;
 	if (!nSprMaskLen || !nSprColLen) return;
@@ -445,7 +475,16 @@ static void pgm2_draw_sprites()
 		UINT32 zy_bits = zoom_tab ? BURN_ENDIAN_SWAP_INT32(zoom_tab[zoomy_i & 0x7F]) : 0xFFFFFFFFu;
 		INT32 xrepeats = (zoomx_i & 0x60) >> 5;
 		INT32 yrepeats = (zoomy_i & 0x60) >> 5;
-		if (yrepeats == 0 && zy_bits == 0xFFFFFFFFu && (sy + sizey) <= 0) continue;
+		if (yrepeats == 0 && (sy + sizey) <= 0) continue;
+
+		// Horizontal offscreen culling before touching HDD mask/col cache
+		if (xrepeats == 0) {
+			INT32 span_w = popcount32(zx_bits) * sizex;
+			if (span_w <= 0 || sx >= PGM2_SPRBUF_W || (sx + span_w) <= 0) continue;
+		} else if (!(flipx ^ reverse)) {
+			INT32 span_w = (xrepeats * 32 + popcount32(zx_bits)) * sizex;
+			if (sx >= PGM2_SPRBUF_W || (sx + span_w) <= 0) continue;
+		}
 
 		// pal_base: bits 11:0 = pal * 64, bit 12 = priority
 		UINT16 pal_base = (UINT16)((pal * 0x40) | (pri << 12));
@@ -456,6 +495,8 @@ static void pgm2_draw_sprites()
 
 		INT32 realy = sy;
 		INT32 sourceline = 0;
+		INT32 drew_y0 = PGM2_SPRBUF_H;
+		INT32 drew_y1 = -1;
 
 		for (INT32 ydraw = 0; ydraw < sizey && realy < PGM2_SPRBUF_H; sourceline++)
 		{
@@ -467,6 +508,10 @@ static void pgm2_draw_sprites()
 				for (INT32 rept = 0; rept < yrepeats; rept++) {
 					mask_off = pre_mask_off;
 					col_off = pre_col_off;
+					if (realy >= 0 && realy < PGM2_SPRBUF_H) {
+						if (realy < drew_y0) drew_y0 = realy;
+						if (realy > drew_y1) drew_y1 = realy;
+					}
 					pgm2_draw_sprite_line(nSprMaskBase, mask_mask, nSprColBase, colour_mask,
 						realspritekey, mask_off, col_off, sx, realy,
 						flipx != 0, reverse != 0, (UINT16)sizex, pal_base,
@@ -476,6 +521,10 @@ static void pgm2_draw_sprites()
 				if (zy_bit) {
 					mask_off = pre_mask_off;
 					col_off = pre_col_off;
+					if (realy >= 0 && realy < PGM2_SPRBUF_H) {
+						if (realy < drew_y0) drew_y0 = realy;
+						if (realy > drew_y1) drew_y1 = realy;
+					}
 					pgm2_draw_sprite_line(nSprMaskBase, mask_mask, nSprColBase, colour_mask,
 						realspritekey, mask_off, col_off, sx, realy,
 						flipx != 0, reverse != 0, (UINT16)sizex, pal_base,
@@ -484,6 +533,10 @@ static void pgm2_draw_sprites()
 				}
 				ydraw++;
 			} else {
+				if (realy >= 0 && realy < PGM2_SPRBUF_H) {
+					if (realy < drew_y0) drew_y0 = realy;
+					if (realy > drew_y1) drew_y1 = realy;
+				}
 				pgm2_draw_sprite_line(nSprMaskBase, mask_mask, nSprColBase, colour_mask,
 					realspritekey, mask_off, col_off, sx, realy,
 					flipx != 0, reverse != 0, (UINT16)sizex, pal_base,
@@ -492,6 +545,12 @@ static void pgm2_draw_sprites()
 				ydraw++;
 			}
 		}
+		if (drew_y0 <= drew_y1) {
+			if (pri) s_spr_has_pri1 = true;
+			else     s_spr_has_pri0 = true;
+			if (drew_y0 < s_spr_y_min) s_spr_y_min = drew_y0;
+			if (drew_y1 > s_spr_y_max) s_spr_y_max = drew_y1;
+		}
 	}
 }
 
@@ -499,9 +558,13 @@ static void pgm2_draw_sprites()
 static void pgm2_blit_sprites(INT32 w, INT32 h, INT32 pri)
 {
 	if (!Pgm2SpriteBuf || !Pgm2SpPal) return;
+	if (pri ? !s_spr_has_pri1 : !s_spr_has_pri0) return;
+	INT32 y0 = (s_spr_y_min > 0) ? s_spr_y_min : 0;
+	INT32 y1 = (s_spr_y_max < h - 1) ? s_spr_y_max : (h - 1);
+	if (y0 > y1) return;
 	UINT16 pri_mask = (UINT16)(pri << 12);
 	if (nBurnBpp == 2) {
-		for (INT32 y = 0; y < h; y++) {
+		for (INT32 y = y0; y <= y1; y++) {
 			const UINT16 *src = Pgm2SpriteBuf + y * PGM2_SPRBUF_W;
 			UINT16 *dst = (UINT16*)(s_draw_buf + y * s_draw_pitch);
 			INT32 x = 0;
@@ -566,7 +629,7 @@ static void pgm2_draw_bg(INT32 w, INT32 h)
 	for (INT32 py = 0; py < h; py++)
 	{
 		INT32 src_y = (py + scroll_y) & (VIRT_H - 1);
-		INT32 ty = src_y / TILE_H, ty_off = src_y % TILE_H;
+		INT32 ty = src_y >> 5, ty_off = src_y & 31;
 
 		// Per-line BG scroll (packed: even line = low 16, odd line = high 16)
 		// MAME indexes lineram by screen row (py), not tilemap-space row (src_y)
@@ -581,8 +644,8 @@ static void pgm2_draw_bg(INT32 w, INT32 h)
 		while (px < w)
 		{
 			INT32 src_x = (px + line_scroll_x) & (VIRT_W - 1);
-			INT32 tx = src_x / TILE_W;
-			INT32 tx_start = src_x % TILE_W;
+			INT32 tx = src_x >> 5;
+			INT32 tx_start = src_x & 31;
 
 			UINT32 entry = BURN_ENDIAN_SWAP_INT32(vram[ty * MAP_W + tx]);
 			UINT32 tileno = entry & 0x3FFFFu;
@@ -658,18 +721,21 @@ static void pgm2_draw_fg(INT32 w, INT32 h)
 	if (fg_tile_count == 0) return;
 
 	const bool tile_count_pow2 = (fg_tile_count & (fg_tile_count - 1)) == 0;
+	INT32 sx0 = scroll_x % VIRT_W;
+	if (sx0 < 0) sx0 += VIRT_W;
 
 	for (INT32 py = 0; py < h; py++)
 	{
-		INT32 src_y = ((py + scroll_y) % VIRT_H + VIRT_H) % VIRT_H;
-		INT32 ty = src_y / TILE_H, ty_off = src_y % TILE_H;
+		INT32 src_y = (py + scroll_y) & (VIRT_H - 1);
+		INT32 ty = src_y >> 3, ty_off = src_y & 7;
 
 		INT32 px = 0;
 		while (px < w)
 		{
-			INT32 src_x = ((px + scroll_x) % VIRT_W + VIRT_W) % VIRT_W;
-			INT32 tx = src_x / TILE_W;
-			INT32 tx_start = src_x % TILE_W;
+			INT32 src_x = sx0 + px;
+			if (src_x >= VIRT_W) src_x -= VIRT_W;
+			INT32 tx = src_x >> 3;
+			INT32 tx_start = src_x & 7;
 
 			UINT32 entry = BURN_ENDIAN_SWAP_INT32(vram[ty * MAP_W + tx]);
 			UINT32 tileno = entry & 0x3FFFFu;
@@ -722,9 +788,18 @@ static void pgm2_draw_fg(INT32 w, INT32 h)
 // Main draw function (called from pgm2Frame after all scanlines)
 // ---------------------------------------------------------------------------
 
-#if defined(__PS3__) && !defined(__PSL1GHT__)
+#if defined(__PS3__)
+#if defined(__PSL1GHT__)
+#include <sys/thread.h>
+#include <lv2/thread.h>
+#include <sys/sem.h>
+#include <sys/systime.h>
+typedef sys_sem_t pgm2_sem_t;
+#else
 #include <sys/ppu_thread.h>
 #include <sys/synchronization.h>
+typedef sys_semaphore_t pgm2_sem_t;
+#endif
 
 static UINT8  s_wk_oam[OAM_SNAPSHOT_SIZE];
 static UINT8  s_wk_lineram[LINERAM_SNAPSHOT_SIZE];
@@ -738,11 +813,35 @@ static UINT16 s_wk_drawbuf[PGM2_SPRBUF_W * PGM2_SPRBUF_H] __attribute__((aligned
 static UINT32 s_wk_bgscroll = 0, s_wk_fgscroll = 0, s_wk_sprkey = 0;
 static INT32  s_wk_w = 448, s_wk_h = 224;
 
-static sys_semaphore_t s_wk_work, s_wk_done;
+static pgm2_sem_t s_wk_work, s_wk_done;
 static sys_ppu_thread_t s_wk_thread;
 static bool s_wk_ready = false, s_wk_pending = false, s_wk_has_frame = false;
 static volatile int s_wk_stopping = 0;
 static inline void pgm2_fence() { __asm__ volatile("sync" ::: "memory"); }
+
+static uint64_t s_wk_stat_frames = 0;
+static uint64_t s_wk_stat_tot_us = 0;
+static uint64_t s_wk_stat_max_us = 0;
+static uint32_t s_wk_stat_slow = 0;
+static uint64_t s_wk_stat_wait_us = 0;
+
+int pgm2_worker_is_ready() { return s_wk_ready ? 1 : 0; }
+void pgm2_worker_reset_stats()
+{
+	s_wk_stat_frames = 0;
+	s_wk_stat_tot_us = 0;
+	s_wk_stat_max_us = 0;
+	s_wk_stat_slow = 0;
+	s_wk_stat_wait_us = 0;
+}
+void pgm2_worker_get_stats(uint64_t *frames, uint64_t *tot_us, uint64_t *max_us, uint32_t *slow, uint64_t *wait_us)
+{
+	if (frames) *frames = s_wk_stat_frames;
+	if (tot_us) *tot_us = s_wk_stat_tot_us;
+	if (max_us) *max_us = s_wk_stat_max_us;
+	if (slow)   *slow   = s_wk_stat_slow;
+	if (wait_us) *wait_us = s_wk_stat_wait_us;
+}
 
 static void pgm2_render_16bit_frame(INT32 w, INT32 h, UINT8 *dst_buf, INT32 dst_pitch, const UINT32 *sp_pal, const UINT32 *bg_pal, const UINT32 *tx_pal)
 {
@@ -764,21 +863,91 @@ static void pgm2_render_16bit_frame(INT32 w, INT32 h, UINT8 *dst_buf, INT32 dst_
 	pgm2_draw_fg(w, h);
 }
 
+static inline void pgm2_worker_body()
+{
+	s_draw_oam      = s_wk_oam;
+	s_draw_lineram  = s_wk_lineram;
+	s_draw_bgscroll = s_wk_bgscroll;
+	s_draw_fgscroll = s_wk_fgscroll;
+	s_draw_sprkey   = s_wk_sprkey;
+	s_draw_bgvram   = s_wk_bgvram;
+	s_draw_fgvram   = s_wk_fgvram;
+	s_draw_spzoom   = s_wk_spzoom;
+	pgm2_render_16bit_frame(s_wk_w, s_wk_h, (UINT8*)s_wk_drawbuf, PGM2_SPRBUF_W * 2, s_wk_sppal, s_wk_bgpal, s_wk_txpal);
+}
+
+#if defined(__PSL1GHT__)
+static void pgm2_worker_entry(void *)
+{
+	for (;;) {
+		if (sysSemWait(s_wk_work, 0)) continue;
+		pgm2_fence();
+		if (s_wk_stopping) break;
+		const uint64_t tw0 = (uint64_t)sysGetSystemTime();
+		pgm2_worker_body();
+		const uint64_t tw_dt = (uint64_t)sysGetSystemTime() - tw0;
+		s_wk_stat_frames++;
+		s_wk_stat_tot_us += tw_dt;
+		if (tw_dt > s_wk_stat_max_us) s_wk_stat_max_us = tw_dt;
+		if (tw_dt > 16930u) s_wk_stat_slow++;
+		pgm2_fence();
+		sysSemPost(s_wk_done, 1);
+	}
+	sysThreadExit(0);
+}
+
+void pgm2_worker_init()
+{
+	s_wk_ready = s_wk_pending = s_wk_has_frame = false;
+	s_wk_stopping = 0;
+	pgm2_worker_reset_stats();
+	sys_sem_attr_t attr;
+	memset(&attr, 0, sizeof(attr));
+	attr.attr_protocol = SYS_SEM_ATTR_PROTOCOL;
+	attr.attr_pshared  = SYS_SEM_ATTR_PSHARED;
+	if (sysSemCreate(&s_wk_work, &attr, 0, 1)) return;
+	if (sysSemCreate(&s_wk_done, &attr, 0, 1)) { sysSemDestroy(s_wk_work); return; }
+	sys_ppu_thread_t cur; s32 prio = 1001;
+	if (!sysThreadGetId(&cur)) sysThreadGetPriority(cur, &prio);
+	pgm2_fence();
+	if (sysThreadCreate(&s_wk_thread, pgm2_worker_entry, NULL, prio, 128*1024, THREAD_JOINABLE, (char *)"pgm2_worker")) {
+		sysSemDestroy(s_wk_done); sysSemDestroy(s_wk_work); return;
+	}
+	s_wk_ready = true;
+}
+
+static void pgm2_worker_wait()
+{
+	if (!s_wk_pending) return;
+	const uint64_t tw0 = (uint64_t)sysGetSystemTime();
+	while (sysSemWait(s_wk_done, 0)) {}
+	s_wk_stat_wait_us += (uint64_t)sysGetSystemTime() - tw0;
+	pgm2_fence();
+	s_wk_pending = false;
+}
+
+static inline int pgm2_worker_post()
+{
+	return sysSemPost(s_wk_work, 1);
+}
+
+void pgm2_worker_exit()
+{
+	if (!s_wk_ready) return;
+	pgm2_worker_wait();
+	s_wk_stopping = 1; pgm2_fence(); sysSemPost(s_wk_work, 1);
+	u64 res = 0; sysThreadJoin(s_wk_thread, &res);
+	sysSemDestroy(s_wk_done); sysSemDestroy(s_wk_work);
+	s_wk_ready = s_wk_has_frame = false;
+}
+#else
 static void pgm2_worker_entry(uint64_t)
 {
 	for (;;) {
 		if (sys_semaphore_wait(s_wk_work, 0)) continue;
 		pgm2_fence();
 		if (s_wk_stopping) break;
-		s_draw_oam      = s_wk_oam;
-		s_draw_lineram  = s_wk_lineram;
-		s_draw_bgscroll = s_wk_bgscroll;
-		s_draw_fgscroll = s_wk_fgscroll;
-		s_draw_sprkey   = s_wk_sprkey;
-		s_draw_bgvram   = s_wk_bgvram;
-		s_draw_fgvram   = s_wk_fgvram;
-		s_draw_spzoom   = s_wk_spzoom;
-		pgm2_render_16bit_frame(s_wk_w, s_wk_h, (UINT8*)s_wk_drawbuf, PGM2_SPRBUF_W * 2, s_wk_sppal, s_wk_bgpal, s_wk_txpal);
+		pgm2_worker_body();
 		pgm2_fence();
 		sys_semaphore_post(s_wk_done, 1);
 	}
@@ -810,6 +979,11 @@ static void pgm2_worker_wait()
 	s_wk_pending = false;
 }
 
+static inline int pgm2_worker_post()
+{
+	return sys_semaphore_post(s_wk_work, 1);
+}
+
 void pgm2_worker_exit()
 {
 	if (!s_wk_ready) return;
@@ -818,6 +992,18 @@ void pgm2_worker_exit()
 	uint64_t res = 0; sys_ppu_thread_join(s_wk_thread, &res);
 	sys_semaphore_destroy(s_wk_done); sys_semaphore_destroy(s_wk_work);
 	s_wk_ready = s_wk_has_frame = false;
+}
+#endif
+#else
+int pgm2_worker_is_ready() { return 0; }
+void pgm2_worker_reset_stats() {}
+void pgm2_worker_get_stats(uint64_t *frames, uint64_t *tot_us, uint64_t *max_us, uint32_t *slow, uint64_t *wait_us)
+{
+	if (frames) *frames = 0;
+	if (tot_us) *tot_us = 0;
+	if (max_us) *max_us = 0;
+	if (slow) *slow = 0;
+	if (wait_us) *wait_us = 0;
 }
 #endif
 
@@ -848,7 +1034,7 @@ INT32 pgm2DoDraw()
 	if (w > nScreenWidth) w = nScreenWidth;
 	if (h > nScreenHeight) h = nScreenHeight;
 
-#if defined(__PS3__) && !defined(__PSL1GHT__)
+#if defined(__PS3__)
 	if (nBurnBpp == 2 && s_wk_ready) {
 		pgm2_worker_wait();
 		if (s_wk_has_frame) {
@@ -874,7 +1060,7 @@ INT32 pgm2DoDraw()
 		s_wk_sprkey   = pgm2_calc_sprkey();
 		s_wk_w = w; s_wk_h = h;
 		pgm2_fence();
-		if (!sys_semaphore_post(s_wk_work, 1)) {
+		if (!pgm2_worker_post()) {
 			s_wk_pending = true;
 			s_wk_has_frame = true;
 			return 0;
@@ -938,7 +1124,7 @@ INT32 pgm2DoDraw()
 
 void pgm2ScanDraw(INT32 nAction)
 {
-#if defined(__PS3__) && !defined(__PSL1GHT__)
+#if defined(__PS3__)
 	pgm2_worker_wait();
 	s_wk_has_frame = false;
 #endif

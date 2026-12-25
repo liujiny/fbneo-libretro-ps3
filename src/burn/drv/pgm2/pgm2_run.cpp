@@ -35,6 +35,20 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <time.h>
+#if defined(__PSL1GHT__)
+#include <sys/systime.h>
+#include <ppu-lv2.h>
+#include <sys/file.h>
+#include <lv2/sysfs.h>
+#include <rsx/rsx.h>
+#include <rsx/gcm_sys.h>
+#include <rsx/nv40.h>
+#include <malloc.h>
+extern "C" gcmContextData *ps3_rsx_ensure_context(void);
+extern "C" void ps3_rsx_ctx_lock(void);
+extern "C" void ps3_rsx_ctx_unlock(void);
+extern "C" s32 rsxContextCallback(gcmContextData *context, u32 count);
+#endif
 
 // ---------------------------------------------------------------------------
 // PGM2 Logging System
@@ -161,24 +175,87 @@ static INT32 Pgm2ArmRomModified = 0;
 #if PS3_PGM2_FILE_CACHE
 UINT8 *Pgm2BgPageCache = NULL;
 INT32  Pgm2BgPageTag[PGM2_PS3_BG_CACHE_PAGES];
+UINT8  Pgm2BgSetLru[PGM2_PS3_BG_CACHE_PAGES >> 2];
 INT32  nPgm2BgFileCacheActive = 0;
 
 UINT8 *Pgm2MaskPageCache = NULL;
 INT32  Pgm2MaskPageTag[PGM2_PS3_MASK_CACHE_PAGES];
+UINT8  Pgm2MaskSetLru[PGM2_PS3_MASK_CACHE_PAGES >> 2];
 INT32  nPgm2MaskFileCacheActive = 0;
 
 UINT8 *Pgm2ColPageCache = NULL;
 INT32  Pgm2ColPageTag[PGM2_PS3_COL_CACHE_PAGES];
+UINT8  Pgm2ColSetLru[PGM2_PS3_COL_CACHE_PAGES >> 2];
 INT32  nPgm2ColFileCacheActive = 0;
 
 UINT8 *Pgm2SndPageCache = NULL;
 INT32  Pgm2SndPageTag[PGM2_PS3_SND_CACHE_PAGES];
+UINT8  Pgm2SndSetLru[PGM2_PS3_SND_CACHE_PAGES >> 2];
 INT32  nPgm2SndFileCacheActive = 0;
 
-static FILE  *g_pgm2_bg_cache_file = NULL;
-static FILE  *g_pgm2_mask_cache_file = NULL;
-static FILE  *g_pgm2_col_cache_file = NULL;
-static FILE  *g_pgm2_snd_cache_file = NULL;
+#if defined(__PSL1GHT__)
+typedef s32 pgm2_cache_fh_t;
+#define PGM2_CACHE_FH_INVALID (-1)
+static inline bool pgm2_cache_fh_valid(pgm2_cache_fh_t fh) { return fh >= 0; }
+static inline pgm2_cache_fh_t pgm2_cache_fh_open(const char *path)
+{
+    s32 fd = -1;
+    return (sysLv2FsOpen(path, SYS_O_RDONLY, &fd, 0, NULL, 0) == 0) ? fd : -1;
+}
+static inline void pgm2_cache_fh_close(pgm2_cache_fh_t &fh)
+{
+    if (fh >= 0) { sysLv2FsClose(fh); fh = -1; }
+}
+static inline size_t pgm2_cache_fh_read_at(pgm2_cache_fh_t fh, uint64_t off, void *dst, size_t want)
+{
+    if (fh < 0) return 0;
+    u64 pos = 0, got = 0;
+    if (sysLv2FsLSeek64(fh, (s64)off, SEEK_SET, &pos) != 0) return 0;
+    if (sysLv2FsRead(fh, dst, (u64)want, &got) != 0) return 0;
+    return (size_t)got;
+}
+#else
+typedef FILE *pgm2_cache_fh_t;
+#define PGM2_CACHE_FH_INVALID NULL
+static inline bool pgm2_cache_fh_valid(pgm2_cache_fh_t fh) { return fh != NULL; }
+static inline pgm2_cache_fh_t pgm2_cache_fh_open(const char *path) { return fopen(path, "rb"); }
+static inline void pgm2_cache_fh_close(pgm2_cache_fh_t &fh) { if (fh) { fclose(fh); fh = NULL; } }
+static inline size_t pgm2_cache_fh_read_at(pgm2_cache_fh_t fh, uint64_t off, void *dst, size_t want)
+{
+    if (!fh || fseek(fh, (long)off, SEEK_SET) != 0) return 0;
+    return fread(dst, 1, want, fh);
+}
+#endif
+
+enum {
+    PGM2_VRAM_PACK_RAW  = 0,
+    PGM2_VRAM_PACK_6BPP = 1, /* COL: 4 pixels -> 3 bytes (12288 B/page) */
+    PGM2_VRAM_PACK_7BPP = 2  /* BG:  8 pixels -> 7 bytes (14336 B/page) */
+};
+
+struct Pgm2VramBacking {
+    UINT8  *vram;           /* RSX VRAM allocation (128B aligned) */
+    UINT32  local_offset;   /* gcmAddressToOffset(vram) for hardware M2MF DMA */
+    UINT32  active_pages;   /* pages stored in VRAM after trailing repeat trim */
+    UINT32  total_pages;    /* total logical 16 KiB pages */
+    UINT32  vram_bytes;     /* actual RSX VRAM bytes allocated */
+    UINT32  page_stride;    /* 16384 (raw), 12288 (6bpp COL), or 14336 (7bpp BG) */
+    UINT8   pack_mode;      /* PGM2_VRAM_PACK_* */
+    UINT8   has_tail_tpl;   /* 1 = pages >= active_pages match tail_tpl (or zero) */
+    UINT8   tail_is_zero;   /* 1 = tail_tpl is all zero bytes */
+    UINT8  *tail_tpl;       /* 16 KiB template when has_tail_tpl && !tail_is_zero */
+};
+
+static pgm2_cache_fh_t g_pgm2_bg_cache_file = PGM2_CACHE_FH_INVALID;
+static pgm2_cache_fh_t g_pgm2_mask_cache_file = PGM2_CACHE_FH_INVALID;
+static pgm2_cache_fh_t g_pgm2_col_cache_file = PGM2_CACHE_FH_INVALID;
+static pgm2_cache_fh_t g_pgm2_snd_cache_file = PGM2_CACHE_FH_INVALID;
+static Pgm2VramBacking g_pgm2_bg_vram   = {0};
+static Pgm2VramBacking g_pgm2_mask_vram = {0};
+static Pgm2VramBacking g_pgm2_col_vram  = {0};
+static Pgm2VramBacking g_pgm2_snd_vram  = {0};
+static UINT32 g_pgm2_vram_misses = 0, g_pgm2_hdd_misses = 0;
+static UINT32 g_pgm2_vram_dma_xfers = 0, g_pgm2_vram_cpu_xfers = 0, g_pgm2_vram_tail_hits = 0;
 static UINT32 g_pgm2_bg_cache_len = 0;
 static UINT32 g_pgm2_mask_cache_len = 0;
 static UINT32 g_pgm2_col_cache_len = 0;
@@ -188,6 +265,413 @@ static UINT32 g_pgm2_mask_misses = 0, g_pgm2_mask_errors = 0;
 static UINT32 g_pgm2_col_misses = 0, g_pgm2_col_errors = 0;
 static UINT32 g_pgm2_snd_misses = 0, g_pgm2_snd_errors = 0;
 static char   g_pgm2_arm_bak_path[256] = {0};
+
+#if defined(__PSL1GHT__)
+static UINT8 *s_pgm2_dma_host = NULL;
+static UINT32 s_pgm2_dma_host_offset = 0;
+static UINT32 s_pgm2_dma_seq = 1;
+static bool   s_pgm2_dma_ready = false;
+
+static void pgm2_vram_dma_init()
+{
+    if (s_pgm2_dma_ready || s_pgm2_dma_host) return;
+    if (!ps3_rsx_ensure_context()) return;
+    void *mbuf = memalign(1024u * 1024u, 1024u * 1024u);
+    if (!mbuf) return;
+    u32 io_off = 0;
+    if (gcmMapMainMemory(mbuf, 1024u * 1024u, &io_off) == 0) {
+        s_pgm2_dma_host = (UINT8 *)mbuf;
+        s_pgm2_dma_host_offset = (UINT32)io_off;
+        s_pgm2_dma_ready = true;
+        bprintf(PRINT_IMPORTANT, _T("[FBNeo] PS3 PGM2 VRAM DMA: 1MiB bounce buffer mapped (io_off=0x%x)\n"),
+            (unsigned)io_off);
+    } else {
+        free(mbuf);
+    }
+}
+
+static void pgm2_vram_dma_exit()
+{
+    if (!s_pgm2_dma_host) return;
+    s_pgm2_dma_ready = false;
+    ps3_rsx_ctx_lock();
+    gcmContextData *ctx = ps3_rsx_ensure_context();
+    if (ctx) {
+        volatile uint32_t *lbl = (volatile uint32_t *)gcmGetLabelAddress(241);
+        if (lbl) {
+            const uint32_t seq = ++s_pgm2_dma_seq;
+            rsxSetWriteBackendLabel(ctx, 241, seq);
+            rsxFlushBuffer(ctx);
+            for (unsigned spin = 0; spin < 500000u && *lbl != seq; ++spin)
+                __asm__ volatile("or 1,1,1" ::: "memory");
+            __asm__ volatile("or 2,2,2" ::: "memory");
+        }
+    }
+    s32 rc = gcmUnmapIoAddress(s_pgm2_dma_host_offset);
+    ps3_rsx_ctx_unlock();
+    if (rc == 0) {
+        free(s_pgm2_dma_host);
+        s_pgm2_dma_host = NULL;
+        s_pgm2_dma_host_offset = 0;
+    }
+}
+
+static bool pgm2_vram_dma_read(UINT8 *dst, UINT32 local_off, UINT32 bytes)
+{
+    if (!s_pgm2_dma_ready || !s_pgm2_dma_host || bytes == 0 || bytes > 65536u)
+        return false;
+    gcmContextData *ctx = ps3_rsx_ensure_context();
+    if (!ctx) return false;
+    volatile uint32_t *lbl = (volatile uint32_t *)gcmGetLabelAddress(241);
+    if (!lbl) return false;
+
+    ps3_rsx_ctx_lock();
+    const uint32_t seq = ++s_pgm2_dma_seq;
+    rsxSetTransferDataMode(ctx, GCM_TRANSFER_LOCAL_TO_MAIN);
+    if (((uintptr_t)ctx->current + 13u * sizeof(u32)) > (uintptr_t)ctx->end) {
+        if (rsxContextCallback(ctx, 13u) != 0) {
+            ps3_rsx_ctx_unlock();
+            return false;
+        }
+    }
+    u32 *cmd = (u32 *)(uintptr_t)ctx->current;
+    cmd[0] = (8u << 18) | (1u << 13) | NV_MEMORY_TO_MEMORY_FORMAT_OFFSET_IN;
+    cmd[1] = local_off;
+    cmd[2] = s_pgm2_dma_host_offset + 4096u;
+    cmd[3] = 0u; /* PITCH_IN: contiguous */
+    cmd[4] = 0u; /* PITCH_OUT: contiguous */
+    cmd[5] = bytes;
+    cmd[6] = 1u;
+    cmd[7] = (1u << 8) | 1u; /* FORMAT: outbytes=1, inbytes=1 */
+    cmd[8] = 0u; /* BUF_NOTIFY */
+    ctx->current = cmd + 9;
+    rsxSetWriteBackendLabel(ctx, 241, seq);
+    rsxFlushBuffer(ctx);
+
+    bool ok = false;
+    for (unsigned spin = 0; spin < 2000000u; ++spin) {
+        if (*lbl == seq) {
+            __asm__ volatile("or 2,2,2" ::: "memory");
+            __asm__ volatile("lwsync" ::: "memory");
+            ok = true;
+            break;
+        }
+        __asm__ volatile("or 1,1,1" ::: "memory");
+    }
+    if (ok) {
+        memcpy(dst, s_pgm2_dma_host + 4096u, bytes);
+        g_pgm2_vram_dma_xfers++;
+    } else {
+        __asm__ volatile("or 2,2,2" ::: "memory");
+    }
+    ps3_rsx_ctx_unlock();
+    return ok;
+}
+#endif
+
+static inline void pgm2_pack_6bpp(UINT8 *dst, const UINT8 *src, UINT32 src_bytes)
+{
+    const UINT32 quads = src_bytes >> 2;
+    for (UINT32 i = 0; i < quads; i++, src += 4, dst += 3) {
+        const UINT32 p0 = src[0] & 0x3Fu;
+        const UINT32 p1 = src[1] & 0x3Fu;
+        const UINT32 p2 = src[2] & 0x3Fu;
+        const UINT32 p3 = src[3] & 0x3Fu;
+        dst[0] = (UINT8)(p0 | ((p1 & 0x03u) << 6));
+        dst[1] = (UINT8)((p1 >> 2) | ((p2 & 0x0Fu) << 4));
+        dst[2] = (UINT8)((p2 >> 4) | (p3 << 2));
+    }
+}
+
+/* Forward in-place 6bpp -> 8bpp unpack: src == dst + 4096u (12288B -> 16384B).
+ * Proof: write upper bound at i is 4*i+3; next read lower bound is 4096+3*(i+1);
+ * gap = 4096 - i >= 1 for all i in [0..4095], and s0/s1/s2 are read before write. */
+static inline void pgm2_unpack_6bpp_inplace(UINT8 *dst, const UINT8 *src, UINT32 dst_bytes)
+{
+    const UINT32 quads = dst_bytes >> 2;
+    for (UINT32 i = 0; i < quads; i++, src += 3, dst += 4) {
+        const UINT32 s0 = src[0];
+        const UINT32 s1 = src[1];
+        const UINT32 s2 = src[2];
+        dst[0] = (UINT8)(s0 & 0x3Fu);
+        dst[1] = (UINT8)((s0 >> 6) | ((s1 & 0x0Fu) << 2));
+        dst[2] = (UINT8)((s1 >> 4) | ((s2 & 0x03u) << 4));
+        dst[3] = (UINT8)(s2 >> 2);
+    }
+}
+
+static inline void pgm2_pack_7bpp(UINT8 *dst, const UINT8 *src, UINT32 src_bytes)
+{
+    const UINT32 octets = src_bytes >> 3;
+    for (UINT32 i = 0; i < octets; i++, src += 8, dst += 7) {
+        const UINT32 p0 = src[0] & 0x7Fu;
+        const UINT32 p1 = src[1] & 0x7Fu;
+        const UINT32 p2 = src[2] & 0x7Fu;
+        const UINT32 p3 = src[3] & 0x7Fu;
+        const UINT32 p4 = src[4] & 0x7Fu;
+        const UINT32 p5 = src[5] & 0x7Fu;
+        const UINT32 p6 = src[6] & 0x7Fu;
+        const UINT32 p7 = src[7] & 0x7Fu;
+        dst[0] = (UINT8)(p0 | (p1 << 7));
+        dst[1] = (UINT8)((p1 >> 1) | (p2 << 6));
+        dst[2] = (UINT8)((p2 >> 2) | (p3 << 5));
+        dst[3] = (UINT8)((p3 >> 3) | (p4 << 4));
+        dst[4] = (UINT8)((p4 >> 4) | (p5 << 3));
+        dst[5] = (UINT8)((p5 >> 5) | (p6 << 2));
+        dst[6] = (UINT8)((p6 >> 6) | (p7 << 1));
+    }
+}
+
+/* Forward in-place 7bpp -> 8bpp unpack: src == dst + 2048u (14336B -> 16384B).
+ * Proof: write upper bound at i is 8*i+7; next read lower bound is 2048+7*(i+1);
+ * gap = 2048 - i >= 1 for all i in [0..2047], and s0..s6 are read before write. */
+static inline void pgm2_unpack_7bpp_inplace(UINT8 *dst, const UINT8 *src, UINT32 dst_bytes)
+{
+    const UINT32 octets = dst_bytes >> 3;
+    for (UINT32 i = 0; i < octets; i++, src += 7, dst += 8) {
+        const UINT32 s0 = src[0];
+        const UINT32 s1 = src[1];
+        const UINT32 s2 = src[2];
+        const UINT32 s3 = src[3];
+        const UINT32 s4 = src[4];
+        const UINT32 s5 = src[5];
+        const UINT32 s6 = src[6];
+        dst[0] = (UINT8)(s0 & 0x7Fu);
+        dst[1] = (UINT8)(((s0 >> 7) | (s1 << 1)) & 0x7Fu);
+        dst[2] = (UINT8)(((s1 >> 6) | (s2 << 2)) & 0x7Fu);
+        dst[3] = (UINT8)(((s2 >> 5) | (s3 << 3)) & 0x7Fu);
+        dst[4] = (UINT8)(((s3 >> 4) | (s4 << 4)) & 0x7Fu);
+        dst[5] = (UINT8)(((s4 >> 3) | (s5 << 5)) & 0x7Fu);
+        dst[6] = (UINT8)(((s5 >> 2) | (s6 << 6)) & 0x7Fu);
+        dst[7] = (UINT8)(s6 >> 1);
+    }
+}
+
+static void pgm2_copy_vram_cpu(UINT8 *dst, const UINT8 *src, UINT32 copy_len)
+{
+    if ((((uintptr_t)dst | (uintptr_t)src) & 7u) == 0 && (copy_len & 63u) == 0) {
+        const UINT64 *s = (const UINT64 *)src;
+        UINT64 *d = (UINT64 *)dst;
+        UINT32 n64 = copy_len >> 6;
+        for (UINT32 i = 0; i < n64; i++, s += 8, d += 8) {
+            UINT64 a0 = s[0], a1 = s[1], a2 = s[2], a3 = s[3];
+            UINT64 a4 = s[4], a5 = s[5], a6 = s[6], a7 = s[7];
+            d[0] = a0; d[1] = a1; d[2] = a2; d[3] = a3;
+            d[4] = a4; d[5] = a5; d[6] = a6; d[7] = a7;
+        }
+    } else {
+        memcpy(dst, src, copy_len);
+    }
+}
+
+static void pgm2_fetch_vram_page(UINT8 *dst, const Pgm2VramBacking *vb, UINT32 page)
+{
+    if (page >= vb->total_pages) {
+        memset(dst, 0, PGM2_PS3_PAGE_SIZE);
+        return;
+    }
+    if (page >= vb->active_pages && vb->has_tail_tpl) {
+        g_pgm2_vram_tail_hits++;
+        if (vb->tail_is_zero)
+            memset(dst, 0, PGM2_PS3_PAGE_SIZE);
+        else
+            memcpy(dst, vb->tail_tpl, PGM2_PS3_PAGE_SIZE);
+        return;
+    }
+    const UINT32 vram_off = page * vb->page_stride;
+    if (vram_off >= vb->vram_bytes) {
+        memset(dst, 0, PGM2_PS3_PAGE_SIZE);
+        return;
+    }
+    UINT32 copy_len = vb->page_stride;
+    if (vram_off + copy_len > vb->vram_bytes)
+        copy_len = vb->vram_bytes - vram_off;
+
+    UINT8 *raw_dst = (vb->pack_mode == PGM2_VRAM_PACK_6BPP) ? (dst + 4096u)
+                   : (vb->pack_mode == PGM2_VRAM_PACK_7BPP) ? (dst + 2048u)
+                   : dst;
+#if defined(__PSL1GHT__)
+    if (!pgm2_vram_dma_read(raw_dst, vb->local_offset + vram_off, copy_len))
+#endif
+    {
+        pgm2_copy_vram_cpu(raw_dst, vb->vram + vram_off, copy_len);
+        g_pgm2_vram_cpu_xfers++;
+    }
+    if (vb->pack_mode == PGM2_VRAM_PACK_6BPP) {
+        pgm2_unpack_6bpp_inplace(dst, raw_dst, PGM2_PS3_PAGE_SIZE);
+    } else if (vb->pack_mode == PGM2_VRAM_PACK_7BPP) {
+        pgm2_unpack_7bpp_inplace(dst, raw_dst, PGM2_PS3_PAGE_SIZE);
+    } else if (copy_len < PGM2_PS3_PAGE_SIZE) {
+        memset(dst + copy_len, 0, PGM2_PS3_PAGE_SIZE - copy_len);
+    }
+}
+
+#if defined(__PSL1GHT__)
+static void pgm2FreeVramBacking(Pgm2VramBacking *vb)
+{
+    if (!vb) return;
+    if (vb->vram)     { rsxFree(vb->vram); vb->vram = NULL; }
+    if (vb->tail_tpl) { free(vb->tail_tpl); vb->tail_tpl = NULL; }
+    memset(vb, 0, sizeof(*vb));
+}
+
+static bool pgm2TryLoadVramBacking(const char *tag, pgm2_cache_fh_t fd, UINT32 totalLen,
+    UINT8 packMode, Pgm2VramBacking *outVb)
+{
+    memset(outVb, 0, sizeof(*outVb));
+    if (!pgm2_cache_fh_valid(fd) || totalLen == 0) return false;
+    if (!ps3_rsx_ensure_context()) return false;
+    pgm2_vram_dma_init();
+
+    const UINT32 pageSz = PGM2_PS3_PAGE_SIZE;
+    const UINT32 fullPages = totalLen >> PGM2_PS3_PAGE_SHIFT;
+    const UINT32 totalPages = (totalLen + pageSz - 1u) >> PGM2_PS3_PAGE_SHIFT;
+    const UINT32 chunkSz = 256u * 1024u;
+    UINT8 *scratch = (UINT8 *)memalign(128, chunkSz);
+    if (!scratch) return false;
+
+    /* Step 1: Backward scan for trailing repeating 16 KiB pages (all-zero or identical
+     * decoded padding such as KOV3 MASK's trailing 31.12 MiB). */
+    UINT32 activePages = totalPages;
+    UINT8 *tailTpl = NULL;
+    bool hasTailTpl = false;
+    bool tailIsZero = false;
+    if (fullPages >= 2u && (fullPages << PGM2_PS3_PAGE_SHIFT) == totalLen) {
+        UINT8 *lastPg = (UINT8 *)memalign(128, pageSz);
+        if (lastPg) {
+            if (pgm2_cache_fh_read_at(fd, (uint64_t)(fullPages - 1u) << PGM2_PS3_PAGE_SHIFT, lastPg, pageSz) == pageSz) {
+                UINT32 cur = fullPages - 1u;
+                while (cur > 0u) {
+                    UINT32 batchPgs = (cur > 16u) ? 16u : cur;
+                    UINT32 startPg = cur - batchPgs;
+                    size_t want = (size_t)batchPgs << PGM2_PS3_PAGE_SHIFT;
+                    if (pgm2_cache_fh_read_at(fd, (uint64_t)startPg << PGM2_PS3_PAGE_SHIFT, scratch, want) != want)
+                        break;
+                    bool diffFound = false;
+                    for (INT32 k = (INT32)batchPgs - 1; k >= 0; --k) {
+                        if (memcmp(scratch + ((size_t)k << PGM2_PS3_PAGE_SHIFT), lastPg, pageSz) != 0) {
+                            cur = startPg + (UINT32)k + 1u;
+                            diffFound = true;
+                            break;
+                        }
+                    }
+                    if (diffFound) break;
+                    cur = startPg;
+                }
+                if (fullPages - cur >= 2u) {
+                    activePages = cur;
+                    hasTailTpl = true;
+                    tailIsZero = true;
+                    const UINT64 *q = (const UINT64 *)lastPg;
+                    for (UINT32 i = 0; i < (pageSz >> 3); ++i) {
+                        if (q[i] != 0ULL) { tailIsZero = false; break; }
+                    }
+                    if (!tailIsZero) {
+                        tailTpl = lastPg;
+                        lastPg = NULL;
+                    }
+                }
+            }
+            if (lastPg) free(lastPg);
+        }
+    }
+
+    const UINT32 pageStride = (packMode == PGM2_VRAM_PACK_6BPP) ? ((pageSz * 3u) >> 2)
+                            : (packMode == PGM2_VRAM_PACK_7BPP) ? ((pageSz * 7u) >> 3)
+                            : pageSz; /* 12288, 14336, or 16384 */
+    const UINT32 vramBytes = (packMode != PGM2_VRAM_PACK_RAW)
+        ? (activePages * pageStride)
+        : ((activePages == totalPages) ? totalLen : (activePages * pageSz));
+
+    /* Step 2: Reserve a 6 MiB headroom guard (RetroArch 1080p display/depth/menu/font
+     * buffers are already allocated before core load; runtime core textures need < 1 MiB). */
+    UINT8 *vram = NULL;
+    u32 local_off = 0;
+    if (vramBytes > 0) {
+        void *guard = rsxMemalign(128, 6u * 1024u * 1024u);
+        if (!guard) {
+            bprintf(PRINT_IMPORTANT, _T("[FBNeo] PS3 PGM2 VRAM(%s): guard(6MB) unavailable, keeping HDD\n"), tag);
+            free(scratch);
+            if (tailTpl) free(tailTpl);
+            return false;
+        }
+        vram = (UINT8 *)rsxMemalign(128, vramBytes);
+        rsxFree(guard);
+        if (!vram) {
+            bprintf(PRINT_IMPORTANT, _T("[FBNeo] PS3 PGM2 VRAM(%s): alloc(%uKB) skipped, keeping HDD\n"),
+                tag, (unsigned)(vramBytes >> 10));
+            free(scratch);
+            if (tailTpl) free(tailTpl);
+            return false;
+        }
+        if (gcmAddressToOffset(vram, &local_off) != 0) {
+            rsxFree(vram);
+            free(scratch);
+            if (tailTpl) free(tailTpl);
+            return false;
+        }
+    }
+
+    /* Step 3: Stream activePages into RSX VRAM (packing COL 6bpp / BG 7bpp on the fly). */
+    const uint64_t t0 = (uint64_t)sysGetSystemTime();
+    const UINT32 packBufBytes = (packMode == PGM2_VRAM_PACK_6BPP) ? ((chunkSz * 3u) >> 2)
+                              : (packMode == PGM2_VRAM_PACK_7BPP) ? ((chunkSz * 7u) >> 3)
+                              : 0u;
+    UINT8 *packBuf = (packBufBytes > 0) ? (UINT8 *)memalign(128, packBufBytes) : NULL;
+    bool ok = (packMode == PGM2_VRAM_PACK_RAW || packBuf != NULL);
+    const UINT32 readBytes = (activePages == totalPages) ? totalLen : (activePages * pageSz);
+    UINT32 vramPos = 0;
+    for (UINT32 off = 0; ok && off < readBytes; off += chunkSz) {
+        UINT32 want = readBytes - off;
+        if (want > chunkSz) want = chunkSz;
+        size_t got = pgm2_cache_fh_read_at(fd, (uint64_t)off, scratch, want);
+        if (got != want) {
+            ok = false;
+            break;
+        }
+        if (packMode == PGM2_VRAM_PACK_6BPP) {
+            const UINT32 packedLen = (want * 3u) >> 2;
+            pgm2_pack_6bpp(packBuf, scratch, want);
+            memcpy(vram + vramPos, packBuf, packedLen);
+            vramPos += packedLen;
+        } else if (packMode == PGM2_VRAM_PACK_7BPP) {
+            const UINT32 packedLen = (want * 7u) >> 3;
+            pgm2_pack_7bpp(packBuf, scratch, want);
+            memcpy(vram + vramPos, packBuf, packedLen);
+            vramPos += packedLen;
+        } else {
+            memcpy(vram + vramPos, scratch, want);
+            vramPos += want;
+        }
+    }
+    if (packBuf) free(packBuf);
+    free(scratch);
+
+    if (!ok) {
+        if (vram) rsxFree(vram);
+        if (tailTpl) free(tailTpl);
+        bprintf(PRINT_IMPORTANT, _T("[FBNeo] PS3 PGM2 VRAM(%s): read failed, keeping HDD\n"), tag);
+        return false;
+    }
+
+    const uint64_t dt_ms = ((uint64_t)sysGetSystemTime() - t0) / 1000u;
+    outVb->vram         = vram;
+    outVb->local_offset = (UINT32)local_off;
+    outVb->active_pages = activePages;
+    outVb->total_pages  = totalPages;
+    outVb->vram_bytes   = vramBytes;
+    outVb->page_stride  = pageStride;
+    outVb->pack_mode    = packMode;
+    outVb->has_tail_tpl = hasTailTpl ? 1u : 0u;
+    outVb->tail_is_zero = tailIsZero ? 1u : 0u;
+    outVb->tail_tpl     = tailTpl;
+    bprintf(PRINT_IMPORTANT, _T("[FBNeo] PS3 PGM2 VRAM(%s): loaded %.2fMB (trimmed %u/%u pgs%s) in %llums dma=%d\n"),
+        tag, (double)vramBytes / 1048576.0, activePages, totalPages,
+        (packMode == PGM2_VRAM_PACK_6BPP) ? ", 6bpp" : (packMode == PGM2_VRAM_PACK_7BPP ? ", 7bpp" : ""),
+        (unsigned long long)dt_ms, s_pgm2_dma_ready ? 1 : 0);
+    return true;
+}
+#endif
 
 static const char *pgm2CacheDir()
 {
@@ -199,77 +683,130 @@ static const char *pgm2CacheDir()
 #endif
 }
 
-static UINT32 g_pgm2_bg_rr = 0, g_pgm2_mask_rr = 0, g_pgm2_col_rr = 0, g_pgm2_snd_rr = 0;
 static UINT8  s_pgm2_ra_spr[8 * PGM2_PS3_PAGE_SIZE];
 static UINT8  s_pgm2_ra_snd[8 * PGM2_PS3_PAGE_SIZE];
 
-static UINT32 pgm2CacheMissCommon(FILE *fp, UINT8 *cacheBuf, INT32 *tags,
-    UINT32 numSlots, UINT32 page, UINT32 totalLen, UINT32 &misses, UINT32 &errors, UINT32 &evict_rr, UINT8 *ra_buf)
+static inline UINT32 pgm2_plru_victim(UINT8 v)
 {
-    UINT32 set_mask = (numSlots >> 1) - 1u;
-    UINT32 base = (page & set_mask) << 1;
-    if (tags[base] == (INT32)page) return base;
-    if (tags[base + 1u] == (INT32)page) return base + 1u;
+    return (!(v & 1u)) ? ((v & 2u) ? 1u : 0u) : ((v & 4u) ? 3u : 2u);
+}
 
-    misses++;
+static inline void pgm2_plru_promote(UINT8 *set_lru, UINT32 set, UINT32 way)
+{
+    UINT8 v = set_lru[set];
+    if (way == 0u)      v = (UINT8)((v & ~0x3u) | 0x3u);
+    else if (way == 1u) v = (UINT8)((v & ~0x3u) | 0x1u);
+    else if (way == 2u) v = (UINT8)((v & ~0x5u) | 0x4u);
+    else                v = (UINT8)(v & ~0x5u);
+    set_lru[set] = v;
+}
 
-    // 8-page (128 KiB) aligned read-ahead when ra_buf != NULL (reduces HDD seeks by 8x on new scenes)
-    if (ra_buf != NULL && fp != NULL) {
-        UINT32 base_page = page & ~7u;
-        long ra_off = (long)(base_page << PGM2_PS3_PAGE_SHIFT);
-        if ((UINT32)ra_off < totalLen && fseek(fp, ra_off, SEEK_SET) == 0) {
-            size_t want = 8u * PGM2_PS3_PAGE_SIZE;
-            if ((UINT32)ra_off + want > totalLen)
-                want = (size_t)(totalLen - (UINT32)ra_off);
-            size_t got = fread(ra_buf, 1, want, fp);
-            if (got < 8u * PGM2_PS3_PAGE_SIZE)
-                memset(ra_buf + got, 0, 8u * PGM2_PS3_PAGE_SIZE - got);
-
-            UINT32 req_slot = 0;
-            for (UINT32 i = 0; i < 8u; i++) {
-                UINT32 sp = base_page + i;
-                if ((sp << PGM2_PS3_PAGE_SHIFT) >= totalLen) break;
-                UINT32 sb = (sp & set_mask) << 1;
-                UINT32 sslot;
-                if (tags[sb] == (INT32)sp) sslot = sb;
-                else if (tags[sb + 1u] == (INT32)sp) sslot = sb + 1u;
-                else {
-                    if (tags[sb] < 0) sslot = sb;
-                    else if (tags[sb + 1u] < 0) sslot = sb + 1u;
-                    else { sslot = sb + (evict_rr & 1u); evict_rr++; }
-                    memcpy(cacheBuf + (sslot << PGM2_PS3_PAGE_SHIFT), ra_buf + (i << PGM2_PS3_PAGE_SHIFT), PGM2_PS3_PAGE_SIZE);
-                    tags[sslot] = (INT32)sp;
-                }
-                if (sp == page) req_slot = sslot;
-            }
-            return req_slot;
+static UINT32 pgm2CacheMissCommon(pgm2_cache_fh_t fp, const Pgm2VramBacking *vramBacking, UINT8 *cacheBuf, INT32 *tags, UINT8 *set_lru,
+    UINT32 numSlots, UINT32 page, UINT32 totalLen, UINT32 &misses, UINT32 &errors, UINT8 *ra_buf)
+{
+    UINT32 set_mask = (numSlots >> 2) - 1u;
+    UINT32 set = page & set_mask;
+    UINT32 base = set << 2;
+    for (UINT32 w = 0; w < 4u; ++w) {
+        if (tags[base + w] == (INT32)page) {
+            pgm2_plru_promote(set_lru, set, w);
+            return base + w;
         }
     }
 
-    UINT32 slot;
-    if (tags[base] < 0) slot = base;
-    else if (tags[base + 1u] < 0) slot = base + 1u;
-    else { slot = base + (evict_rr & 1u); evict_rr++; }
+    misses++;
+
+    // Fast RSX VRAM backing path: hardware M2MF DMA (~0.01 ms/page) + tail-template shortcut (0 HDD seeks)
+    if (vramBacking != NULL && (vramBacking->vram != NULL || vramBacking->has_tail_tpl)) {
+        if (ra_buf != NULL) g_pgm2_vram_misses++;
+        UINT32 w = 4u;
+        for (UINT32 i = 0; i < 4u; ++i) {
+            if (tags[base + i] < 0) { w = i; break; }
+        }
+        if (w == 4u) w = pgm2_plru_victim(set_lru[set]);
+        UINT32 slot = base + w;
+        UINT8 *dst = cacheBuf + (slot << PGM2_PS3_PAGE_SHIFT);
+        pgm2_fetch_vram_page(dst, vramBacking, page);
+        tags[slot] = (INT32)page;
+        pgm2_plru_promote(set_lru, set, w);
+        return slot;
+    }
+
+    if (ra_buf != NULL) g_pgm2_hdd_misses++;
+
+    // 8-page (128 KiB) aligned read-ahead with LIP (LRU Insertion Policy) for
+    // speculative neighbor pages so prefetch never evicts the 3 hot ways of a set.
+    if (ra_buf != NULL && pgm2_cache_fh_valid(fp)) {
+        UINT32 base_page = page & ~7u;
+        uint64_t ra_off = (uint64_t)base_page << PGM2_PS3_PAGE_SHIFT;
+        if (ra_off < (uint64_t)totalLen) {
+            size_t want = 8u * PGM2_PS3_PAGE_SIZE;
+            if (ra_off + (uint64_t)want > (uint64_t)totalLen)
+                want = (size_t)((uint64_t)totalLen - ra_off);
+            size_t got = pgm2_cache_fh_read_at(fp, ra_off, ra_buf, want);
+            if (got > 0) {
+                if (got < 8u * PGM2_PS3_PAGE_SIZE)
+                    memset(ra_buf + got, 0, 8u * PGM2_PS3_PAGE_SIZE - got);
+
+                UINT32 req_slot = 0;
+                for (UINT32 i = 0; i < 8u; i++) {
+                    UINT32 sp = base_page + i;
+                    if ((sp << PGM2_PS3_PAGE_SHIFT) >= totalLen) break;
+                    UINT32 sset = sp & set_mask;
+                    UINT32 sb = sset << 2;
+                    UINT32 found = 4u;
+                    UINT32 empty_w = 4u;
+                    for (UINT32 w = 0; w < 4u; ++w) {
+                        if (tags[sb + w] == (INT32)sp) { found = w; break; }
+                        if (empty_w == 4u && tags[sb + w] < 0) empty_w = w;
+                    }
+                    UINT32 sslot;
+                    if (found < 4u) {
+                        sslot = sb + found;
+                        if (sp == page) pgm2_plru_promote(set_lru, sset, found);
+                    } else {
+                        UINT32 w = (empty_w < 4u) ? empty_w : pgm2_plru_victim(set_lru[sset]);
+                        sslot = sb + w;
+                        memcpy(cacheBuf + (sslot << PGM2_PS3_PAGE_SHIFT), ra_buf + (i << PGM2_PS3_PAGE_SHIFT), PGM2_PS3_PAGE_SIZE);
+                        tags[sslot] = (INT32)sp;
+                        // Promote only the demanded page to MRU; speculative neighbors stay at LRU victim!
+                        if (sp == page) pgm2_plru_promote(set_lru, sset, w);
+                    }
+                    if (sp == page) req_slot = sslot;
+                }
+                return req_slot;
+            }
+        }
+    }
+
+    UINT32 w = 4u;
+    for (UINT32 i = 0; i < 4u; ++i) {
+        if (tags[base + i] < 0) { w = i; break; }
+    }
+    if (w == 4u) w = pgm2_plru_victim(set_lru[set]);
+    UINT32 slot = base + w;
 
     UINT8 *dst = cacheBuf + (slot << PGM2_PS3_PAGE_SHIFT);
-    long file_offset = (long)(page << PGM2_PS3_PAGE_SHIFT);
+    uint64_t file_offset = (uint64_t)page << PGM2_PS3_PAGE_SHIFT;
 
-    if (fp == NULL || (UINT32)file_offset >= totalLen || fseek(fp, file_offset, SEEK_SET) != 0) {
+    if (!pgm2_cache_fh_valid(fp) || file_offset >= (uint64_t)totalLen) {
         memset(dst, 0, PGM2_PS3_PAGE_SIZE);
         errors++;
         tags[slot] = (INT32)page;
+        pgm2_plru_promote(set_lru, set, w);
         return slot;
     }
 
     size_t want = PGM2_PS3_PAGE_SIZE;
-    if ((UINT32)file_offset + want > totalLen)
-        want = (size_t)(totalLen - (UINT32)file_offset);
-    size_t got = fread(dst, 1, want, fp);
+    if (file_offset + (uint64_t)want > (uint64_t)totalLen)
+        want = (size_t)((uint64_t)totalLen - file_offset);
+    size_t got = pgm2_cache_fh_read_at(fp, file_offset, dst, want);
     if (got < PGM2_PS3_PAGE_SIZE) {
         memset(dst + got, 0, PGM2_PS3_PAGE_SIZE - got);
         if (got < want) errors++;
     }
     tags[slot] = (INT32)page;
+    pgm2_plru_promote(set_lru, set, w);
     return slot;
 }
 
@@ -322,37 +859,37 @@ static const UINT32 s_warm_snd[] = {
     2021, 2051, 2139, 2147, 2148,
 };
 
-static void pgm2WarmupCache(FILE *fp, UINT8 *buf, INT32 *tags, UINT32 numSlots,
+static void pgm2WarmupCache(pgm2_cache_fh_t fp, const Pgm2VramBacking *vramBacking, UINT8 *buf, INT32 *tags, UINT8 *set_lru, UINT32 numSlots,
     UINT32 totalLen, const UINT32 *pages, UINT32 nPages)
 {
-    UINT32 dummy_misses = 0, dummy_errors = 0, dummy_rr = 0;
+    UINT32 dummy_misses = 0, dummy_errors = 0;
     for (UINT32 i = 0; i < nPages; i++)
-        pgm2CacheMissCommon(fp, buf, tags, numSlots, pages[i], totalLen, dummy_misses, dummy_errors, dummy_rr, NULL);
+        pgm2CacheMissCommon(fp, vramBacking, buf, tags, set_lru, numSlots, pages[i], totalLen, dummy_misses, dummy_errors, NULL);
 }
 #endif // PS3_PGM2_FILE_CACHE
 
 UINT32 pgm2_ps3_bg_cache_miss(UINT32 page)
 {
-    return pgm2CacheMissCommon(g_pgm2_bg_cache_file, Pgm2BgPageCache, Pgm2BgPageTag,
-        PGM2_PS3_BG_CACHE_PAGES, page, g_pgm2_bg_cache_len, g_pgm2_bg_misses, g_pgm2_bg_errors, g_pgm2_bg_rr, s_pgm2_ra_spr);
+    return pgm2CacheMissCommon(g_pgm2_bg_cache_file, &g_pgm2_bg_vram, Pgm2BgPageCache, Pgm2BgPageTag, Pgm2BgSetLru,
+        PGM2_PS3_BG_CACHE_PAGES, page, g_pgm2_bg_cache_len, g_pgm2_bg_misses, g_pgm2_bg_errors, s_pgm2_ra_spr);
 }
 
 UINT32 pgm2_ps3_mask_cache_miss(UINT32 page)
 {
-    return pgm2CacheMissCommon(g_pgm2_mask_cache_file, Pgm2MaskPageCache, Pgm2MaskPageTag,
-        PGM2_PS3_MASK_CACHE_PAGES, page, g_pgm2_mask_cache_len, g_pgm2_mask_misses, g_pgm2_mask_errors, g_pgm2_mask_rr, s_pgm2_ra_spr);
+    return pgm2CacheMissCommon(g_pgm2_mask_cache_file, &g_pgm2_mask_vram, Pgm2MaskPageCache, Pgm2MaskPageTag, Pgm2MaskSetLru,
+        PGM2_PS3_MASK_CACHE_PAGES, page, g_pgm2_mask_cache_len, g_pgm2_mask_misses, g_pgm2_mask_errors, s_pgm2_ra_spr);
 }
 
 UINT32 pgm2_ps3_col_cache_miss(UINT32 page)
 {
-    return pgm2CacheMissCommon(g_pgm2_col_cache_file, Pgm2ColPageCache, Pgm2ColPageTag,
-        PGM2_PS3_COL_CACHE_PAGES, page, g_pgm2_col_cache_len, g_pgm2_col_misses, g_pgm2_col_errors, g_pgm2_col_rr, s_pgm2_ra_spr);
+    return pgm2CacheMissCommon(g_pgm2_col_cache_file, &g_pgm2_col_vram, Pgm2ColPageCache, Pgm2ColPageTag, Pgm2ColSetLru,
+        PGM2_PS3_COL_CACHE_PAGES, page, g_pgm2_col_cache_len, g_pgm2_col_misses, g_pgm2_col_errors, s_pgm2_ra_spr);
 }
 
 UINT32 pgm2_ps3_snd_cache_miss(UINT32 page)
 {
-    return pgm2CacheMissCommon(g_pgm2_snd_cache_file, Pgm2SndPageCache, Pgm2SndPageTag,
-        PGM2_PS3_SND_CACHE_PAGES, page, g_pgm2_snd_cache_len, g_pgm2_snd_misses, g_pgm2_snd_errors, g_pgm2_snd_rr, s_pgm2_ra_snd);
+    return pgm2CacheMissCommon(g_pgm2_snd_cache_file, &g_pgm2_snd_vram, Pgm2SndPageCache, Pgm2SndPageTag, Pgm2SndSetLru,
+        PGM2_PS3_SND_CACHE_PAGES, page, g_pgm2_snd_cache_len, g_pgm2_snd_misses, g_pgm2_snd_errors, s_pgm2_ra_snd);
 }
 
 struct Pgm2CacheMeta {
@@ -443,7 +980,7 @@ static void pgm2SwapEndian32Chunk(UINT8 *buf, UINT32 len)
 static bool pgm2BuildAndOpenRegionCache(
     const char *tag, const char *memLabel,
     INT32 idx0, INT32 idx1, UINT32 outLen, int mode,
-    FILE **outFp, UINT8 **outCacheBuf, INT32 *tags, UINT32 numSlots,
+    pgm2_cache_fh_t *outFp, UINT8 **outCacheBuf, INT32 *tags, UINT8 *set_lru, UINT32 numSlots,
     INT32 *outActive, UINT32 *outCachedLen)
 {
     if (outLen == 0 || idx0 < 0) {
@@ -549,16 +1086,17 @@ static bool pgm2BuildAndOpenRegionCache(
         if (mf) { fwrite(&meta, 1, sizeof(meta), mf); fclose(mf); }
     }
 
-    *outFp = fopen(cachePath, "rb");
-    if (!*outFp) return false;
+    *outFp = pgm2_cache_fh_open(cachePath);
+    if (!pgm2_cache_fh_valid(*outFp)) return false;
     PGM2_MEM_LABEL(memLabel);
     *outCacheBuf = (UINT8 *)BurnMalloc(numSlots * PGM2_PS3_PAGE_SIZE);
     if (!*outCacheBuf) {
-        fclose(*outFp); *outFp = NULL;
+        pgm2_cache_fh_close(*outFp);
         return false;
     }
     memset(*outCacheBuf, 0, numSlots * PGM2_PS3_PAGE_SIZE);
     for (UINT32 i = 0; i < numSlots; i++) tags[i] = -1;
+    memset(set_lru, 0, numSlots >> 2);
     *outCachedLen = outLen;
     *outActive = 1;
     return true;
@@ -567,8 +1105,9 @@ static bool pgm2BuildAndOpenRegionCache(
 static void pgm2Ps3SprCacheExit()
 {
     if (nPgm2BgFileCacheActive || nPgm2MaskFileCacheActive || nPgm2ColFileCacheActive || nPgm2SndFileCacheActive) {
-        bprintf(PRINT_IMPORTANT, _T("[FBNeo] PS3 PGM2 cache stats: bg_miss=%u mask_miss=%u col_miss=%u snd_miss=%u errs=%u/%u/%u/%u\n"),
+        bprintf(PRINT_IMPORTANT, _T("[FBNeo] PS3 PGM2 cache stats: bg_miss=%u mask_miss=%u col_miss=%u snd_miss=%u (vram=%u hdd=%u) errs=%u/%u/%u/%u\n"),
             g_pgm2_bg_misses, g_pgm2_mask_misses, g_pgm2_col_misses, g_pgm2_snd_misses,
+            g_pgm2_vram_misses, g_pgm2_hdd_misses,
             g_pgm2_bg_errors, g_pgm2_mask_errors, g_pgm2_col_errors, g_pgm2_snd_errors);
     }
     nPgm2BgFileCacheActive = nPgm2MaskFileCacheActive = nPgm2ColFileCacheActive = nPgm2SndFileCacheActive = 0;
@@ -576,10 +1115,17 @@ static void pgm2Ps3SprCacheExit()
     if (Pgm2MaskPageCache) { BurnFree(Pgm2MaskPageCache); Pgm2MaskPageCache = NULL; }
     if (Pgm2ColPageCache) { BurnFree(Pgm2ColPageCache); Pgm2ColPageCache = NULL; }
     if (Pgm2SndPageCache) { BurnFree(Pgm2SndPageCache); Pgm2SndPageCache = NULL; }
-    if (g_pgm2_bg_cache_file) { fclose(g_pgm2_bg_cache_file); g_pgm2_bg_cache_file = NULL; }
-    if (g_pgm2_mask_cache_file) { fclose(g_pgm2_mask_cache_file); g_pgm2_mask_cache_file = NULL; }
-    if (g_pgm2_col_cache_file) { fclose(g_pgm2_col_cache_file); g_pgm2_col_cache_file = NULL; }
-    if (g_pgm2_snd_cache_file) { fclose(g_pgm2_snd_cache_file); g_pgm2_snd_cache_file = NULL; }
+#if defined(__PSL1GHT__)
+    pgm2_vram_dma_exit();
+    pgm2FreeVramBacking(&g_pgm2_col_vram);
+    pgm2FreeVramBacking(&g_pgm2_mask_vram);
+    pgm2FreeVramBacking(&g_pgm2_bg_vram);
+    pgm2FreeVramBacking(&g_pgm2_snd_vram);
+#endif
+    pgm2_cache_fh_close(g_pgm2_bg_cache_file);
+    pgm2_cache_fh_close(g_pgm2_mask_cache_file);
+    pgm2_cache_fh_close(g_pgm2_col_cache_file);
+    pgm2_cache_fh_close(g_pgm2_snd_cache_file);
     if (g_pgm2_arm_bak_path[0]) { remove(g_pgm2_arm_bak_path); g_pgm2_arm_bak_path[0] = '\0'; }
 }
 #endif
@@ -594,37 +1140,57 @@ bool pgm2TryLoadSprCaches(
     g_pgm2_bg_misses = g_pgm2_bg_errors = 0;
     g_pgm2_mask_misses = g_pgm2_mask_errors = 0;
     g_pgm2_col_misses = g_pgm2_col_errors = 0;
+    g_pgm2_vram_misses = g_pgm2_hdd_misses = 0;
 
-    bool ok = pgm2BuildAndOpenRegionCache("bg", "PGM2BgPageCache",
-        bgIdx0, bgIdx1, (UINT32)bgLen, 0,
-        &g_pgm2_bg_cache_file, &Pgm2BgPageCache, Pgm2BgPageTag,
-        PGM2_PS3_BG_CACHE_PAGES, &nPgm2BgFileCacheActive, &g_pgm2_bg_cache_len);
+    bool ok = pgm2BuildAndOpenRegionCache("col", "PGM2ColPageCache",
+        colIdx0, colIdx1, (UINT32)colLen, 2,
+        &g_pgm2_col_cache_file, &Pgm2ColPageCache, Pgm2ColPageTag, Pgm2ColSetLru,
+        PGM2_PS3_COL_CACHE_PAGES, &nPgm2ColFileCacheActive, &g_pgm2_col_cache_len);
     if (ok) ok = pgm2BuildAndOpenRegionCache("mask", "PGM2MaskPageCache",
         maskIdx0, maskIdx1, (UINT32)maskLen, maskSwapEndian32Only ? 3 : 1,
-        &g_pgm2_mask_cache_file, &Pgm2MaskPageCache, Pgm2MaskPageTag,
+        &g_pgm2_mask_cache_file, &Pgm2MaskPageCache, Pgm2MaskPageTag, Pgm2MaskSetLru,
         PGM2_PS3_MASK_CACHE_PAGES, &nPgm2MaskFileCacheActive, &g_pgm2_mask_cache_len);
-    if (ok) ok = pgm2BuildAndOpenRegionCache("col", "PGM2ColPageCache",
-        colIdx0, colIdx1, (UINT32)colLen, 2,
-        &g_pgm2_col_cache_file, &Pgm2ColPageCache, Pgm2ColPageTag,
-        PGM2_PS3_COL_CACHE_PAGES, &nPgm2ColFileCacheActive, &g_pgm2_col_cache_len);
+    if (ok) ok = pgm2BuildAndOpenRegionCache("bg", "PGM2BgPageCache",
+        bgIdx0, bgIdx1, (UINT32)bgLen, 0,
+        &g_pgm2_bg_cache_file, &Pgm2BgPageCache, Pgm2BgPageTag, Pgm2BgSetLru,
+        PGM2_PS3_BG_CACHE_PAGES, &nPgm2BgFileCacheActive, &g_pgm2_bg_cache_len);
     if (!ok) {
         pgm2Ps3SprCacheExit();
         return false;
     }
+#if defined(__PSL1GHT__)
+    /* Load COL (6bpp packed + tail-trimmed), MASK (tail-trimmed), and BG (7bpp packed + tail-trimmed)
+     * into RSX VRAM; close HDD file descriptors once resident to guarantee 0 HDD seeks. */
+    if (pgm2TryLoadVramBacking("col", g_pgm2_col_cache_file, g_pgm2_col_cache_len, PGM2_VRAM_PACK_6BPP, &g_pgm2_col_vram)) {
+        pgm2_cache_fh_close(g_pgm2_col_cache_file);
+    }
+    if (pgm2TryLoadVramBacking("mask", g_pgm2_mask_cache_file, g_pgm2_mask_cache_len, PGM2_VRAM_PACK_RAW, &g_pgm2_mask_vram)) {
+        pgm2_cache_fh_close(g_pgm2_mask_cache_file);
+    }
+    if (pgm2TryLoadVramBacking("bg", g_pgm2_bg_cache_file, g_pgm2_bg_cache_len, PGM2_VRAM_PACK_7BPP, &g_pgm2_bg_vram)) {
+        pgm2_cache_fh_close(g_pgm2_bg_cache_file);
+    }
+#endif
     Pgm2SprROM = NULL;
-    bprintf(PRINT_IMPORTANT, _T("[FBNeo] PS3 PGM2 caches active: bg=%dMB mask=%dMB col=%dMB (cache RAM=14MB)\n"),
-        bgLen >> 20, maskLen >> 20, colLen >> 20);
+    bprintf(PRINT_IMPORTANT, _T("[FBNeo] PS3 PGM2 caches active: bg=%dMB(vram=%d) mask=%dMB(vram=%d) col=%dMB(vram=%d) (cache RAM=%uMB, 4-way PLRU)\n"),
+        bgLen >> 20, g_pgm2_bg_vram.vram ? 1 : 0,
+        maskLen >> 20, g_pgm2_mask_vram.vram ? 1 : 0,
+        colLen >> 20, g_pgm2_col_vram.vram ? 1 : 0,
+        (unsigned)(((PGM2_PS3_BG_CACHE_PAGES + PGM2_PS3_MASK_CACHE_PAGES + PGM2_PS3_COL_CACHE_PAGES) * PGM2_PS3_PAGE_SIZE) >> 20));
     // Pre-warm caches with Stage 1 page access list to eliminate cold-start HDD seeks
-    pgm2WarmupCache(g_pgm2_bg_cache_file,   Pgm2BgPageCache,   Pgm2BgPageTag,
+    pgm2WarmupCache(g_pgm2_bg_cache_file,   &g_pgm2_bg_vram,   Pgm2BgPageCache,   Pgm2BgPageTag,   Pgm2BgSetLru,
         PGM2_PS3_BG_CACHE_PAGES,   g_pgm2_bg_cache_len,   s_warm_bg,   sizeof(s_warm_bg)/sizeof(s_warm_bg[0]));
-    pgm2WarmupCache(g_pgm2_mask_cache_file, Pgm2MaskPageCache, Pgm2MaskPageTag,
+    pgm2WarmupCache(g_pgm2_mask_cache_file, &g_pgm2_mask_vram, Pgm2MaskPageCache, Pgm2MaskPageTag, Pgm2MaskSetLru,
         PGM2_PS3_MASK_CACHE_PAGES, g_pgm2_mask_cache_len, s_warm_mask, sizeof(s_warm_mask)/sizeof(s_warm_mask[0]));
-    pgm2WarmupCache(g_pgm2_col_cache_file,  Pgm2ColPageCache,  Pgm2ColPageTag,
+    pgm2WarmupCache(g_pgm2_col_cache_file,  &g_pgm2_col_vram,  Pgm2ColPageCache,  Pgm2ColPageTag,  Pgm2ColSetLru,
         PGM2_PS3_COL_CACHE_PAGES,  g_pgm2_col_cache_len,  s_warm_col,  sizeof(s_warm_col)/sizeof(s_warm_col[0]));
     bprintf(PRINT_IMPORTANT, _T("[FBNeo] PS3 PGM2 spr cache pre-warmed: bg=%d mask=%d col=%d pages\n"),
         (int)(sizeof(s_warm_bg)/sizeof(s_warm_bg[0])),
         (int)(sizeof(s_warm_mask)/sizeof(s_warm_mask[0])),
         (int)(sizeof(s_warm_col)/sizeof(s_warm_col[0])));
+    g_pgm2_vram_dma_xfers = 0;
+    g_pgm2_vram_cpu_xfers = 0;
+    g_pgm2_vram_tail_hits = 0;
     return true;
 #else
     (void)bgIdx0; (void)bgIdx1; (void)bgLen;
@@ -641,13 +1207,20 @@ bool pgm2TryLoadSndCache(INT32 sndIdx, INT32 sndLen)
     g_pgm2_snd_misses = g_pgm2_snd_errors = 0;
     bool ok = pgm2BuildAndOpenRegionCache("snd", "PGM2SndPageCache",
         sndIdx, -1, (UINT32)sndLen, 4,
-        &g_pgm2_snd_cache_file, &Pgm2SndPageCache, Pgm2SndPageTag,
+        &g_pgm2_snd_cache_file, &Pgm2SndPageCache, Pgm2SndPageTag, Pgm2SndSetLru,
         PGM2_PS3_SND_CACHE_PAGES, &nPgm2SndFileCacheActive, &g_pgm2_snd_cache_len);
     if (ok) {
+#if defined(__PSL1GHT__)
+        if (pgm2TryLoadVramBacking("snd", g_pgm2_snd_cache_file, g_pgm2_snd_cache_len, PGM2_VRAM_PACK_RAW, &g_pgm2_snd_vram)) {
+            pgm2_cache_fh_close(g_pgm2_snd_cache_file);
+        }
+#endif
         Pgm2SndROM = NULL;
-        bprintf(PRINT_IMPORTANT, _T("[FBNeo] PS3 PGM2 snd cache active: snd=%dMB (cache RAM=4MB)\n"), sndLen >> 20);
+        bprintf(PRINT_IMPORTANT, _T("[FBNeo] PS3 PGM2 snd cache active: snd=%dMB(vram=%d) (cache RAM=%uMB, 4-way PLRU)\n"),
+            sndLen >> 20, g_pgm2_snd_vram.vram ? 1 : 0,
+            (unsigned)((PGM2_PS3_SND_CACHE_PAGES * PGM2_PS3_PAGE_SIZE) >> 20));
         // Pre-warm snd cache with Stage 1 page list
-        pgm2WarmupCache(g_pgm2_snd_cache_file, Pgm2SndPageCache, Pgm2SndPageTag,
+        pgm2WarmupCache(g_pgm2_snd_cache_file, &g_pgm2_snd_vram, Pgm2SndPageCache, Pgm2SndPageTag, Pgm2SndSetLru,
             PGM2_PS3_SND_CACHE_PAGES, g_pgm2_snd_cache_len, s_warm_snd, sizeof(s_warm_snd)/sizeof(s_warm_snd[0]));
     }
     return ok;
@@ -2332,6 +2905,10 @@ static INT32 pgm2CpuCycles()
     return Arm9TotalCycles();
 }
 
+#if defined(__PSL1GHT__)
+static void pgm2_perf_reset();
+#endif
+
 // ---------------------------------------------------------------------------
 // pgm2Init  -- called by game-specific driver after loading ROMs + callbacks
 // ---------------------------------------------------------------------------
@@ -2665,18 +3242,319 @@ INT32 pgm2Init()
 
     pgm2DoReset();
 
+#if defined(__PSL1GHT__)
+    pgm2_perf_reset();
+#endif
+
     return 0;
 }
 
-#if defined(__PS3__) && defined(PGM2_GAME_KOV3) && defined(KOV3_ARM9_STATIC_REC) && KOV3_ARM9_STATIC_REC
-extern "C" void kov3_arm9_vm_ptrs(UINT8 **int_rom, UINT8 **arm_rom, UINT8 **arm_ram, UINT8 **vid_ram, UINT8 **ext_ram, int *ext_rom_ready)
+#if defined(__PS3__) && defined(KOV3_ARM9_STATIC_REC) && KOV3_ARM9_STATIC_REC
+static UINT32 kov3_fnv1a_32(const UINT8 *buf, UINT32 len)
 {
+    UINT32 h = 0x811c9dc5u;
+    for (UINT32 i = 0; i < len; ++i) {
+        h ^= (UINT32)buf[i];
+        h *= 0x01000193u;
+    }
+    return h;
+}
+
+static const char *s_kov3_rec_cached_drv = NULL;
+static const UINT8 *s_kov3_rec_cached_int = NULL;
+static const UINT8 *s_kov3_rec_cached_arm = NULL;
+static INT32 s_kov3_rec_cached_dec = -1;
+static INT32 s_kov3_rec_cached_mod = -1;
+static INT32 s_kov3_rec_cached_rst = -1;
+static int s_kov3_rec_int_ok = 0;
+static int s_kov3_rec_ext_ok = 0;
+
+static void kov3_arm9_rec_cache_invalidate()
+{
+    s_kov3_rec_cached_drv = NULL;
+    s_kov3_rec_cached_int = NULL;
+    s_kov3_rec_cached_arm = NULL;
+    s_kov3_rec_cached_dec = -1;
+    s_kov3_rec_cached_mod = -1;
+    s_kov3_rec_cached_rst = -1;
+    s_kov3_rec_int_ok = 0;
+    s_kov3_rec_ext_ok = 0;
+}
+
+extern "C" void kov3_arm9_vm_ptrs(UINT8 **int_rom, UINT8 **arm_rom, UINT8 **arm_ram, UINT8 **vid_ram, UINT8 **ext_ram, int *int_rom_ready, int *ext_rom_ready)
+{
+    const char *drv = BurnDrvGetTextA(DRV_NAME);
+    const INT32 dec = (Pgm2HasDecrypted != 0) ? 1 : 0;
+    const INT32 mod = (Pgm2HasDecryptedKov3Module != 0) ? 1 : 0;
+    const INT32 rst = (Pgm2IntRomNeedRestore != 0) ? 1 : 0;
+
+    if (__builtin_expect(
+            drv != s_kov3_rec_cached_drv ||
+            Pgm2IntROM != s_kov3_rec_cached_int ||
+            Pgm2ArmROM != s_kov3_rec_cached_arm ||
+            dec != s_kov3_rec_cached_dec ||
+            mod != s_kov3_rec_cached_mod ||
+            rst != s_kov3_rec_cached_rst, 0)) {
+        const int is_kov3_v104 = (drv && (strcmp(drv, "kov3") == 0 || strcmp(drv, "kov3d") == 0)) ? 1 : 0;
+        int int_ok = 0;
+        int ext_ok = 0;
+        if (is_kov3_v104) {
+            if (!rst && Pgm2IntROM && Pgm2IntROMLen >= 0x4000) {
+                int_ok = (kov3_fnv1a_32(Pgm2IntROM, 0x4000u) == 0x749e4d6bu) ? 1 : 0;
+            }
+            if (dec && mod && Pgm2ArmROM && Pgm2ArmROMLen >= 0x104000) {
+                ext_ok = (kov3_fnv1a_32(Pgm2ArmROM + 0x000000u, 0x8000u) == 0x602768a2u &&
+                          kov3_fnv1a_32(Pgm2ArmROM + 0x010000u, 0x8000u) == 0x16369e00u &&
+                          kov3_fnv1a_32(Pgm2ArmROM + 0x100000u, 0x4000u) == 0x0807d91bu) ? 1 : 0;
+            }
+        }
+        s_kov3_rec_cached_drv = drv;
+        s_kov3_rec_cached_int = Pgm2IntROM;
+        s_kov3_rec_cached_arm = Pgm2ArmROM;
+        s_kov3_rec_cached_dec = dec;
+        s_kov3_rec_cached_mod = mod;
+        s_kov3_rec_cached_rst = rst;
+        s_kov3_rec_int_ok = int_ok;
+        s_kov3_rec_ext_ok = ext_ok;
+    }
+
     *int_rom = Pgm2IntROM;
     *arm_rom = Pgm2ArmROM;
     *arm_ram = Pgm2ArmRAM;
     *vid_ram = Pgm2VidRAM;
     *ext_ram = Pgm2ExtRAM;
-    *ext_rom_ready = (Pgm2HasDecrypted != 0) ? 1 : 0;
+    *int_rom_ready = s_kov3_rec_int_ok;
+    *ext_rom_ready = s_kov3_rec_ext_ok;
+}
+#endif
+
+#if defined(__PSL1GHT__)
+static uint64_t s_pgm2_perf_frames = 0;
+static uint64_t s_pgm2_perf_tot_us = 0;
+static uint64_t s_pgm2_perf_arm9_us = 0;
+static uint64_t s_pgm2_perf_draw_us = 0;
+static uint64_t s_pgm2_perf_snd_us = 0;
+static uint64_t s_pgm2_perf_max_us = 0;
+static uint32_t s_pgm2_perf_slow = 0;
+static uint32_t s_pgm2_perf_slow_arm9 = 0;
+static uint32_t s_pgm2_perf_slow_draw = 0;
+static uint32_t s_pgm2_perf_slow_snd = 0;
+static uint32_t s_pgm2_perf_init_avail_kib = 0;
+
+// Real wall-clock, active-frame, and worst-120-frame sliding window stats (excluding >500ms decrypt/menu spikes)
+static uint64_t s_pgm2_perf_prev_wall_us = 0;
+static uint64_t s_pgm2_perf_wall_frames = 0;
+static uint64_t s_pgm2_perf_wall_us = 0;
+static uint32_t s_pgm2_perf_slow_wall = 0;
+static uint64_t s_pgm2_perf_act_frames = 0;
+static uint64_t s_pgm2_perf_act_tot_us = 0;
+static uint64_t s_pgm2_perf_act_arm9_us = 0;
+static uint64_t s_pgm2_perf_act_draw_us = 0;
+static uint64_t s_pgm2_perf_act_snd_us = 0;
+static uint32_t s_pgm2_win_core[120];
+static uint32_t s_pgm2_win_wall[120];
+static uint32_t s_pgm2_win_pos = 0;
+static uint32_t s_pgm2_win_cnt = 0;
+static uint64_t s_pgm2_win_core_sum = 0;
+static uint64_t s_pgm2_win_wall_sum = 0;
+static uint64_t s_pgm2_worst120_core_us = 0;
+static uint64_t s_pgm2_worst120_wall_us = 0;
+
+#if defined(KOV3_ARM9_STATIC_REC) && KOV3_ARM9_STATIC_REC
+extern "C" {
+extern uint64_t g_kov3_rec_cyc;
+extern uint64_t g_kov3_fb_cyc;
+extern uint64_t g_kov3_rec_calls;
+extern uint64_t g_kov3_fb_entries;
+extern void kov3_arm9_reset_fb_pcs(void);
+extern int kov3_arm9_get_top_fb_pcs(uint32_t *out_pcs, uint32_t *out_hits, int max_n);
+}
+#endif
+
+static uint32_t pgm2_psl1ght_avail_kib()
+{
+    struct { uint32_t total; uint32_t avail; } mi = { 0, 0 };
+    lv2syscall1(352, (uint64_t)(uintptr_t)&mi);
+    return mi.avail >> 10;
+}
+
+static void pgm2_perf_reset()
+{
+    s_pgm2_perf_frames = 0;
+    s_pgm2_perf_tot_us = 0;
+    s_pgm2_perf_arm9_us = 0;
+    s_pgm2_perf_draw_us = 0;
+    s_pgm2_perf_snd_us = 0;
+    s_pgm2_perf_max_us = 0;
+    s_pgm2_perf_slow = 0;
+    s_pgm2_perf_slow_arm9 = 0;
+    s_pgm2_perf_slow_draw = 0;
+    s_pgm2_perf_slow_snd = 0;
+    s_pgm2_perf_prev_wall_us = 0;
+    s_pgm2_perf_wall_frames = 0;
+    s_pgm2_perf_wall_us = 0;
+    s_pgm2_perf_slow_wall = 0;
+    s_pgm2_perf_act_frames = 0;
+    s_pgm2_perf_act_tot_us = 0;
+    s_pgm2_perf_act_arm9_us = 0;
+    s_pgm2_perf_act_draw_us = 0;
+    s_pgm2_perf_act_snd_us = 0;
+    s_pgm2_win_pos = 0;
+    s_pgm2_win_cnt = 0;
+    s_pgm2_win_core_sum = 0;
+    s_pgm2_win_wall_sum = 0;
+    s_pgm2_worst120_core_us = 0;
+    s_pgm2_worst120_wall_us = 0;
+    s_pgm2_perf_init_avail_kib = pgm2_psl1ght_avail_kib();
+    pgm2_worker_reset_stats();
+#if defined(KOV3_ARM9_STATIC_REC) && KOV3_ARM9_STATIC_REC
+    g_kov3_rec_cyc = 0;
+    g_kov3_fb_cyc = 0;
+    g_kov3_rec_calls = 0;
+    g_kov3_fb_entries = 0;
+    kov3_arm9_reset_fb_pcs();
+#endif
+}
+
+static void pgm2_perf_dump_on_exit()
+{
+    if (s_pgm2_perf_frames == 0) return;
+    const char *drv = BurnDrvGetTextA(DRV_NAME);
+    const uint32_t exit_avail_kib = pgm2_psl1ght_avail_kib();
+    const double n = (double)s_pgm2_perf_frames;
+    const double tot_ms  = (double)s_pgm2_perf_tot_us  / (n * 1000.0);
+    const double arm9_ms = (double)s_pgm2_perf_arm9_us / (n * 1000.0);
+    const double draw_ms = (double)s_pgm2_perf_draw_us / (n * 1000.0);
+    const double snd_ms  = (double)s_pgm2_perf_snd_us  / (n * 1000.0);
+    const double max_ms  = (double)s_pgm2_perf_max_us  / 1000.0;
+    const double fps_est = (tot_ms > 0.001) ? (1000.0 / tot_ms) : 0.0;
+
+    const double wn = (s_pgm2_perf_wall_frames > 0) ? (double)s_pgm2_perf_wall_frames : 1.0;
+    const double wall_ms = (double)s_pgm2_perf_wall_us / (wn * 1000.0);
+    const double wall_fps = (wall_ms > 0.001) ? (1000.0 / wall_ms) : 0.0;
+
+    const double an = (s_pgm2_perf_act_frames > 0) ? (double)s_pgm2_perf_act_frames : 1.0;
+    const double act_ms = (double)s_pgm2_perf_act_tot_us / (an * 1000.0);
+    const double act_arm9_ms = (double)s_pgm2_perf_act_arm9_us / (an * 1000.0);
+    const double act_draw_ms = (double)s_pgm2_perf_act_draw_us / (an * 1000.0);
+    const double act_snd_ms = (double)s_pgm2_perf_act_snd_us / (an * 1000.0);
+
+    const double w120_core_ms = (double)s_pgm2_worst120_core_us / (120.0 * 1000.0);
+    const double w120_core_fps = (w120_core_ms > 0.001) ? (1000.0 / w120_core_ms) : 0.0;
+    const double w120_wall_ms = (double)s_pgm2_worst120_wall_us / (120.0 * 1000.0);
+    const double w120_wall_fps = (w120_wall_ms > 0.001) ? (1000.0 / w120_wall_ms) : 0.0;
+
+    uint64_t wk_frames = 0, wk_tot_us = 0, wk_max_us = 0, wk_wait_us = 0;
+    uint32_t wk_slow = 0;
+    pgm2_worker_get_stats(&wk_frames, &wk_tot_us, &wk_max_us, &wk_slow, &wk_wait_us);
+    const double wk_ms = (wk_frames > 0) ? ((double)wk_tot_us / ((double)wk_frames * 1000.0)) : 0.0;
+    const double wk_max_ms = (double)wk_max_us / 1000.0;
+    const double wk_wait_ms = (wk_frames > 0) ? ((double)wk_wait_us / ((double)wk_frames * 1000.0)) : 0.0;
+
+#if defined(KOV3_ARM9_STATIC_REC) && KOV3_ARM9_STATIC_REC
+    const uint64_t rec_cyc = g_kov3_rec_cyc;
+    const uint64_t fb_cyc  = g_kov3_fb_cyc;
+    const uint64_t tot_cyc = rec_cyc + fb_cyc;
+    const double rec_pct   = (tot_cyc > 0) ? (100.0 * (double)rec_cyc / (double)tot_cyc) : 0.0;
+    const uint64_t rec_calls = g_kov3_rec_calls;
+    const uint64_t fb_entries = g_kov3_fb_entries;
+    const int int_ok = s_kov3_rec_int_ok;
+    const int ext_ok = s_kov3_rec_ext_ok;
+    uint32_t top_pcs[12] = {0}, top_hits[12] = {0};
+    int top_n = kov3_arm9_get_top_fb_pcs(top_pcs, top_hits, 12);
+#else
+    const double rec_pct = 0.0;
+    const uint64_t rec_calls = 0, fb_entries = 0;
+    const int int_ok = 0, ext_ok = 0;
+    uint32_t top_pcs[12] = {0}, top_hits[12] = {0};
+    int top_n = 0;
+#endif
+    const unsigned cache_mb =
+#if PS3_PGM2_FILE_CACHE
+        (unsigned)(((PGM2_PS3_BG_CACHE_PAGES + PGM2_PS3_MASK_CACHE_PAGES + PGM2_PS3_COL_CACHE_PAGES + PGM2_PS3_SND_CACHE_PAGES) * PGM2_PS3_PAGE_SIZE) >> 20);
+#else
+        0u;
+#endif
+    const unsigned bg_m =
+#if PS3_PGM2_FILE_CACHE
+        g_pgm2_bg_misses;
+#else
+        0u;
+#endif
+    const unsigned mk_m =
+#if PS3_PGM2_FILE_CACHE
+        g_pgm2_mask_misses;
+#else
+        0u;
+#endif
+    const unsigned cl_m =
+#if PS3_PGM2_FILE_CACHE
+        g_pgm2_col_misses;
+#else
+        0u;
+#endif
+    const unsigned sn_m =
+#if PS3_PGM2_FILE_CACHE
+        g_pgm2_snd_misses;
+#else
+        0u;
+#endif
+    bprintf(PRINT_IMPORTANT,
+        _T("[FBNeo] PGM2 perf(%s): frames=%llu wall=%.2fms(%.1fFPS) act=%llu/%.2fms w120_core=%.1fFPS w120_wall=%.1fFPS wk=%.2fms(wait=%.2f) slow=%u(a9=%u dr=%u wk=%u wl=%u) rec=%.1f%% miss=%u/%u/%u/%u xdr=%u->%u\n"),
+        drv ? drv : "?", (unsigned long long)s_pgm2_perf_frames, wall_ms, wall_fps,
+        (unsigned long long)s_pgm2_perf_act_frames, act_ms, w120_core_fps, w120_wall_fps,
+        wk_ms, wk_wait_ms, s_pgm2_perf_slow, s_pgm2_perf_slow_arm9, s_pgm2_perf_slow_draw,
+        wk_slow, s_pgm2_perf_slow_wall, rec_pct, bg_m, mk_m, cl_m, sn_m,
+        s_pgm2_perf_init_avail_kib, exit_avail_kib);
+
+    FILE *pf = fopen("/dev_hdd0/tmp/kov3_perf.txt", "wb");
+    if (pf) {
+        fprintf(pf,
+            "drv=%s\nframes=%llu\ntot_ms=%.3f\nest_fps=%.2f\narm9_ms=%.3f\ndraw_ms=%.3f\nsnd_ms=%.3f\nmax_ms=%.3f\n"
+            "wall_frames=%llu\nwall_ms=%.3f\nwall_fps=%.2f\nslow_wall=%u\n"
+            "active_frames=%llu\nactive_ms=%.3f\nactive_arm9_ms=%.3f\nactive_draw_ms=%.3f\nactive_snd_ms=%.3f\n"
+            "worst120_core_ms=%.3f\nworst120_core_fps=%.2f\nworst120_wall_ms=%.3f\nworst120_wall_fps=%.2f\n"
+            "slow_frames=%u\nslow_arm9=%u\nslow_draw=%u\nslow_snd=%u\n"
+            "worker=%d\nworker_ms=%.3f\nworker_max_ms=%.3f\nworker_wait_ms=%.3f\nslow_worker=%u\n"
+            "cache_mb=%u\nvram_col=%d\nvram_mask=%d\nvram_bg=%d\nvram_snd=%d\nvram_mb=%.2f\nvram_dma=%d\nvram_dma_xfers=%u\nvram_cpu_xfers=%u\nvram_tail_hits=%u\nvram_misses=%u\nhdd_misses=%u\n"
+            "rec_int=%d\nrec_ext=%d\nrec_pct=%.2f\nrec_calls=%llu\nfb_entries=%llu\n"
+            "bg_miss=%u\nmask_miss=%u\ncol_miss=%u\nsnd_miss=%u\n"
+            "init_avail_xdr_kib=%u\nexit_avail_xdr_kib=%u\n",
+            drv ? drv : "?", (unsigned long long)s_pgm2_perf_frames, tot_ms, fps_est,
+            arm9_ms, draw_ms, snd_ms, max_ms,
+            (unsigned long long)s_pgm2_perf_wall_frames, wall_ms, wall_fps, s_pgm2_perf_slow_wall,
+            (unsigned long long)s_pgm2_perf_act_frames, act_ms, act_arm9_ms, act_draw_ms, act_snd_ms,
+            w120_core_ms, w120_core_fps, w120_wall_ms, w120_wall_fps,
+            s_pgm2_perf_slow, s_pgm2_perf_slow_arm9, s_pgm2_perf_slow_draw, s_pgm2_perf_slow_snd,
+            pgm2_worker_is_ready(), wk_ms, wk_max_ms, wk_wait_ms, wk_slow,
+            cache_mb,
+#if PS3_PGM2_FILE_CACHE
+            g_pgm2_col_vram.vram ? 1 : 0, g_pgm2_mask_vram.vram ? 1 : 0,
+            g_pgm2_bg_vram.vram ? 1 : 0, g_pgm2_snd_vram.vram ? 1 : 0,
+            (double)(g_pgm2_col_vram.vram_bytes + g_pgm2_mask_vram.vram_bytes + g_pgm2_bg_vram.vram_bytes + g_pgm2_snd_vram.vram_bytes) / 1048576.0,
+#if defined(__PSL1GHT__)
+            s_pgm2_dma_ready ? 1 : 0,
+#else
+            0,
+#endif
+            g_pgm2_vram_dma_xfers, g_pgm2_vram_cpu_xfers, g_pgm2_vram_tail_hits,
+            g_pgm2_vram_misses, g_pgm2_hdd_misses,
+#else
+            0, 0, 0, 0, 0.0, 0, 0u, 0u, 0u, 0u, 0u,
+#endif
+            int_ok, ext_ok, rec_pct,
+            (unsigned long long)rec_calls, (unsigned long long)fb_entries,
+            bg_m, mk_m, cl_m, sn_m,
+            s_pgm2_perf_init_avail_kib, exit_avail_kib);
+        if (top_n > 0) {
+            fprintf(pf, "top_fb_pcs=");
+            for (int i = 0; i < top_n; ++i) {
+                fprintf(pf, "%s%08X:%u", (i ? "," : ""), top_pcs[i], top_hits[i]);
+            }
+            fprintf(pf, "\n");
+        }
+        fclose(pf);
+    }
 }
 #endif
 
@@ -2771,6 +3649,9 @@ INT32 pgm2DoReset()
 		Pgm2IntROM[Pgm2RegionHackAddress] = Pgm2Input[8];
 //		bprintf(0, _T("PGM2: region hack applied at 0x%08X (IntROM) = 0x%02X\n"), Pgm2RegionHackAddress, Pgm2Input[8]);
 	}
+#if defined(__PS3__) && defined(KOV3_ARM9_STATIC_REC) && KOV3_ARM9_STATIC_REC
+	kov3_arm9_rec_cache_invalidate();
+#endif
 	Arm9Open(0);
 	Arm9Reset();
 	Arm9Close();
@@ -2791,6 +3672,9 @@ INT32 pgm2Exit()
 {
 #ifdef __PS3__
     ps3_benchmark_shutdown();
+#endif
+#if defined(__PSL1GHT__)
+    pgm2_perf_dump_on_exit();
 #endif
 //	bprintf(0, _T("PGM2: pgm2Exit() start, Pgm2RomPreDecrypted=%d\n"), Pgm2RomPreDecrypted);
     Arm9Open(0);
@@ -2869,6 +3753,9 @@ INT32 pgm2Exit()
     Pgm2PioOutData = 0;
     memset(Pgm2ModuleRcvBuf, 0, sizeof(Pgm2ModuleRcvBuf));
     memset(Pgm2ModuleSendBuf, 0, sizeof(Pgm2ModuleSendBuf));
+#if defined(__PS3__) && defined(KOV3_ARM9_STATIC_REC) && KOV3_ARM9_STATIC_REC
+    kov3_arm9_rec_cache_invalidate();
+#endif
 
     return 0;
 }
@@ -2877,6 +3764,9 @@ INT32 pgm2Exit()
 // ---------------------------------------------------------------------------
 INT32 pgm2Frame()
 {
+#if defined(__PSL1GHT__)
+    const uint64_t t_frame0 = (uint64_t)sysGetSystemTime();
+#endif
     if (Pgm2Reset) 
 	{
         pgm2DoReset();
@@ -2926,6 +3816,9 @@ INT32 pgm2Frame()
 
 #if defined(PS3_BENCH_FRAME_CENSUS) && PS3_BENCH_FRAME_CENSUS
     ps3_bench_phase_begin(0);
+#endif
+#if defined(__PSL1GHT__)
+    const uint64_t t_arm0 = (uint64_t)sysGetSystemTime();
 #endif
     for (INT32 i = 0; i < PGM2_TOTAL_LINES; i++) {
 		CPU_RUN(0, Arm9);
@@ -3022,15 +3915,27 @@ INT32 pgm2Frame()
     }
 
     Arm9Close();
+#if defined(__PSL1GHT__)
+    const uint64_t t_arm1 = (uint64_t)sysGetSystemTime();
+#endif
 
 	nCyclesExtra = nCyclesDone[0] - nCyclesTotal[0];
 
     // Render after all scanlines (using snapshotted OAM from vblank start)
+#if defined(__PSL1GHT__)
+    uint64_t t_draw_us = 0, t_snd_us = 0;
+#endif
     if (pBurnDraw) {
 #if defined(PS3_BENCH_FRAME_CENSUS) && PS3_BENCH_FRAME_CENSUS
         ps3_bench_phase_begin(2);
 #endif
+#if defined(__PSL1GHT__)
+        const uint64_t td0 = (uint64_t)sysGetSystemTime();
+#endif
         pgm2DoDraw();
+#if defined(__PSL1GHT__)
+        t_draw_us = (uint64_t)sysGetSystemTime() - td0;
+#endif
 #if defined(PS3_BENCH_FRAME_CENSUS) && PS3_BENCH_FRAME_CENSUS
         ps3_bench_phase_end(2);
 #endif
@@ -3041,11 +3946,76 @@ INT32 pgm2Frame()
 #if defined(PS3_BENCH_FRAME_CENSUS) && PS3_BENCH_FRAME_CENSUS
         ps3_bench_phase_begin(1);
 #endif
+#if defined(__PSL1GHT__)
+        const uint64_t ts0 = (uint64_t)sysGetSystemTime();
+#endif
         ymz770_update(pBurnSoundOut, nBurnSoundLen);
+#if defined(__PSL1GHT__)
+        t_snd_us = (uint64_t)sysGetSystemTime() - ts0;
+#endif
 #if defined(PS3_BENCH_FRAME_CENSUS) && PS3_BENCH_FRAME_CENSUS
         ps3_bench_phase_end(1);
 #endif
     }
+
+#if defined(__PSL1GHT__)
+    {
+        const uint64_t t_now = (uint64_t)sysGetSystemTime();
+        const uint64_t dt = t_now - t_frame0;
+        const uint64_t arm9_dt = t_arm1 - t_arm0;
+        s_pgm2_perf_frames++;
+        s_pgm2_perf_tot_us += dt;
+        s_pgm2_perf_arm9_us += arm9_dt;
+        s_pgm2_perf_draw_us += t_draw_us;
+        s_pgm2_perf_snd_us += t_snd_us;
+        if (dt > s_pgm2_perf_max_us) s_pgm2_perf_max_us = dt;
+        if (dt > 17241u) s_pgm2_perf_slow++;
+        if (arm9_dt > 14000u) s_pgm2_perf_slow_arm9++;
+        if (t_draw_us > 10000u) s_pgm2_perf_slow_draw++;
+        if (t_snd_us > 4000u) s_pgm2_perf_slow_snd++;
+
+        uint64_t wdt = 0;
+        if (s_pgm2_perf_prev_wall_us != 0 && t_frame0 > s_pgm2_perf_prev_wall_us) {
+            wdt = t_frame0 - s_pgm2_perf_prev_wall_us;
+        }
+        s_pgm2_perf_prev_wall_us = t_frame0;
+
+        // Exclude one-time decrypt / menu-pause spikes (>500ms) from wall & sliding-120 stats
+        if (wdt > 0 && wdt < 500000u && dt < 500000u) {
+            s_pgm2_perf_wall_frames++;
+            s_pgm2_perf_wall_us += wdt;
+            if (wdt > 18000u) s_pgm2_perf_slow_wall++;
+
+            if (dt > 4000u) {
+                s_pgm2_perf_act_frames++;
+                s_pgm2_perf_act_tot_us += dt;
+                s_pgm2_perf_act_arm9_us += arm9_dt;
+                s_pgm2_perf_act_draw_us += t_draw_us;
+                s_pgm2_perf_act_snd_us += t_snd_us;
+            }
+
+            if (s_pgm2_win_cnt >= 120u) {
+                s_pgm2_win_core_sum -= s_pgm2_win_core[s_pgm2_win_pos];
+                s_pgm2_win_wall_sum -= s_pgm2_win_wall[s_pgm2_win_pos];
+            } else {
+                s_pgm2_win_cnt++;
+            }
+            s_pgm2_win_core[s_pgm2_win_pos] = (uint32_t)dt;
+            s_pgm2_win_wall[s_pgm2_win_pos] = (uint32_t)wdt;
+            s_pgm2_win_core_sum += dt;
+            s_pgm2_win_wall_sum += wdt;
+            s_pgm2_win_pos++;
+            if (s_pgm2_win_pos >= 120u) s_pgm2_win_pos = 0;
+
+            if (s_pgm2_win_cnt == 120u) {
+                if (s_pgm2_win_core_sum > s_pgm2_worst120_core_us)
+                    s_pgm2_worst120_core_us = s_pgm2_win_core_sum;
+                if (s_pgm2_win_wall_sum > s_pgm2_worst120_wall_us)
+                    s_pgm2_worst120_wall_us = s_pgm2_win_wall_sum;
+            }
+        }
+    }
+#endif
 
     return 0;
 }

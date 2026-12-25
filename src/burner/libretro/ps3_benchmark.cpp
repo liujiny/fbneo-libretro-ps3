@@ -420,13 +420,15 @@ void ps3_benchmark_init(void)
 	if (s_rec_masks) { free(s_rec_masks); s_rec_masks = NULL; }
 	if (s_replay_masks) { free(s_replay_masks); s_replay_masks = NULL; }
 
-	// Check if config file exists
+	// Check if config file exists (skip HDD open in release builds when PS3_BENCHMARK_ENABLE=0)
+#if !defined(PS3_BENCHMARK_ENABLE) || PS3_BENCHMARK_ENABLE
 	int cfd = open(PS3_BENCHMARK_CONFIG_PATH, O_RDONLY);
 	if (cfd >= 0) {
 		close(cfd);
 		g_ps3_bench.cfg.enabled = 1; // Default to enabled if config file is present
 		parse_config_file(PS3_BENCHMARK_CONFIG_PATH, &g_ps3_bench.cfg);
 	}
+#endif
 
 	if (!g_ps3_bench.cfg.enabled) {
 		g_ps3_bench.active = 0;
@@ -844,6 +846,18 @@ void ps3_benchmark_frame_before(unsigned frame)
 {
 #if (defined(PS3_FLASH_TRACE) && PS3_FLASH_TRACE) || (defined(PS3_FLASH_IO_PROFILE) && PS3_FLASH_IO_PROFILE)
     g_ps3_bench.current_frame = frame;
+#endif
+#if !(defined(EPIC12_SPU_GATE) && EPIC12_SPU_GATE) && \
+    !(defined(EPIC12_RSX_PHASE_PROFILE) && EPIC12_RSX_PHASE_PROFILE) && \
+    !(defined(EPIC12_OVERLAP_PROFILE) && EPIC12_OVERLAP_PROFILE) && \
+    !(defined(EPIC12_VMX_ALPHA_PROFILE) && EPIC12_VMX_ALPHA_PROFILE) && \
+    !(defined(EPIC12_VMX_SPAN_PROFILE) && EPIC12_VMX_SPAN_PROFILE) && \
+    !(defined(EPIC12_DRAW_PROFILE) && EPIC12_DRAW_PROFILE) && \
+    !(defined(SH3_BATTLE_EXIT_PROFILE) && SH3_BATTLE_EXIT_PROFILE) && \
+    !(defined(SH3_STATIC_PROFILE) && SH3_STATIC_PROFILE >= 2) && \
+    !(defined(SH3_BATTLE_PROFILE) && SH3_BATTLE_PROFILE) && \
+    !(defined(EPIC12_PRESENT_PROFILE) && EPIC12_PRESENT_PROFILE)
+    if (__builtin_expect(!g_ps3_bench.active, 1)) return;
 #endif
     unsigned warm = g_ps3_bench.cfg.warmup_frames;
     if (!g_ps3_bench.cfg.load_state && g_ps3_bench.image_seen && g_ps3_bench.image_frame + 30 > warm)

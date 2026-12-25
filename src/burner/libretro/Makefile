@@ -553,6 +553,24 @@ CXX_SYSTEM = g++
 include Makefile.common
 include $(INCLUDED_MAKEFILE)
 
+KOV3_ARM9_STATIC_REC ?= 0
+ifeq ($(KOV3_ARM9_STATIC_REC), 1)
+	KOV3_REC_DIR  := $(MAIN_FBNEO_DIR)/../standalone/gen_kov3
+	KOV3_REC_SRCS := \
+		$(KOV3_REC_DIR)/arm9_code_0.c \
+		$(KOV3_REC_DIR)/arm9_code_1.c \
+		$(KOV3_REC_DIR)/arm9_code_2.c \
+		$(KOV3_REC_DIR)/arm9_code_3.c \
+		$(KOV3_REC_DIR)/arm9_code_4.c \
+		$(KOV3_REC_DIR)/arm9_code_5.c \
+		$(KOV3_REC_DIR)/arm9_code_6.c \
+		$(KOV3_REC_DIR)/arm9_code_7.c \
+		$(KOV3_REC_DIR)/arm9_dispatch_table.c
+	SOURCES_C     += $(KOV3_REC_SRCS)
+	INCLUDE_DIRS  += $(KOV3_REC_DIR)
+	FBNEO_DEFINES += -DKOV3_ARM9_STATIC_REC=1
+endif
+
 FBNEO_CXXOBJ := $(SOURCES_CXX:.cpp=.o)
 FBNEO_COBJ := $(SOURCES_C:.c=.o)
 FBNEO_SOBJ := $(SOURCES_S:.S=.o)
@@ -668,6 +686,11 @@ ifneq (,$(filter $(platform), ps3 psl1ght))
 	CXXFLAGS += $(PS3_PERF_FLAGS)
 endif
 
+ifeq ($(KOV3_ARM9_STATIC_REC), 1)
+	KOV3_REC_OBJS   := $(KOV3_REC_SRCS:.c=.o)
+	KOV3_REC_CFLAGS := $(filter-out -O% -flto% -finline-limit=% -fforce-addr -fstrict-aliasing -ffast-math,$(CFLAGS)) -O2 -mcpu=cell -mminimal-toc -fno-strict-aliasing -fno-asynchronous-unwind-tables -fno-unwind-tables
+endif
+
 PERL = perl$(EXE_EXT)
 M68KMAKE_EXE = m68kmake$(EXE_EXT)
 CTVMAKE_EXE = ctvmake$(EXE_EXT)
@@ -761,6 +784,11 @@ else
 endif
 else
 	LD = $(CXX)
+endif
+
+ifeq ($(KOV3_ARM9_STATIC_REC), 1)
+$(KOV3_REC_OBJS): %.o: %.c
+	$(CC) -c $(OBJOUT) $@ $< $(KOV3_REC_CFLAGS) $(INCFLAGS)
 endif
 
 %.o: %.c
