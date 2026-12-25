@@ -1343,6 +1343,23 @@ struct Compiler {
 #endif
  }
 #endif
+ // Returns true only when this 32-bit read can trigger CV1000's speedhack_read_long
+ // cycle-burn side effect (Sh3GetPC(-1) in [hacky_idle_pc, hacky_idle_pc + 10]).
+ // Conservative: returns true whenever watch metadata is absent, zero, or dynamic.
+ bool needs_ram_watch() const {
+  if (ram_window.watch == 0xffffffffu) return false;
+  if (!sh3_idle_watch_pc) return true;
+  const UINT32 wp = (*sh3_idle_watch_pc) & AM;
+  if (!wp) return true;
+  if (in_delay_slot) {
+   if (delay_target_mode != 1u) return true;
+   const UINT32 tgt = delay_static_target & AM;
+   const UINT32 dpc = pc & AM;
+   return (tgt >= wp && tgt <= wp + 10u) || (dpc >= wp && dpc <= wp + 10u);
+  }
+  const UINT32 obs_pc = (pc + 2u) & AM;
+  return (obs_pc >= wp && obs_pc <= wp + 10u);
+ }
  bool memory(bool write, int size, int value, int base, int index, int disp,
              UINT32 absolute, bool /*ea*/, bool pre, bool post, unsigned service_opcode=0) {
   CatGuard catScope(*this, CAT_MEMADDR);
@@ -1405,7 +1422,7 @@ struct Compiler {
 #endif
     }
    } else {
-    if (size == 4 && ram.watch != 0xffffffffu) {
+    if (size == 4 && needs_ram_watch()) {
      imm(0, ram.watch);
      cmp(12, 0);
      guard_watch(service_opcode);
@@ -1495,7 +1512,7 @@ struct Compiler {
     cmpi(0,ram.start>>ram.span_bits,true); guard(2,true,device_opcode);
     const unsigned extract_bits=(ram.backing_bits && ram.backing_bits<ram.span_bits)?ram.backing_bits:ram.span_bits;
     rotate(12,11,0,32-extract_bits,31);
-    if(size==4 && ram.watch!=0xffffffffu) {
+    if(size==4 && needs_ram_watch()) {
      UINT32 watch_off=(ram.watch-ram.start)&((1u<<extract_bits)-1);
      if(watch_off<=0xffff) { cmpi(12,(int)watch_off,true); guard(2,false,service_opcode); }
      else { imm(0,watch_off); cmp(12,0); guard_watch(service_opcode); }
@@ -2472,6 +2489,8 @@ static void sh3_drc_mapping_changed(UINT32 start, UINT32 end, INT32 type)
 void Sh3SetDrcIdleWatch(const UINT32* idle_ram, const UINT32* idle_pc)
 {
  sh3_idle_watch_ram=idle_ram; sh3_idle_watch_pc=idle_pc;
+ // Compile-time watch pruning depends on the registered idle_pc range.
+ if (Sh3Ppc::blocks) sh3_drc_reset();
 }
 void Sh3SetDrcDeviceRead(INT32 slot, UINT32 address, INT32 handler)
 {
