@@ -170,6 +170,8 @@ static inline void pgm_unpack8_cached(UINT32 aoffset, UINT32 &col_cur_page, cons
 static INT32   nTileMask = 0;
 static UINT8   sprmsktab[0x100];
 static UINT8  *SpritePrio;		// sprite priorities
+static INT32   s_spr_prev_min_y = 0, s_spr_prev_max_y = -1;
+static INT32   s_spr_cur_min_y  = 0, s_spr_cur_max_y  = -1;
 #ifdef __PS3__
 #define PGM_BG_CACHE_TILES 512
 static UINT8 *pgmBgTileCache;
@@ -512,6 +514,14 @@ static void pgm_draw_sprite_nozoom(INT32 wide, INT32 high, INT32 palt, INT32 bof
 #else
 	#define PGM_FAST_MASK_BYTE(off) pgm_mask_byte(off)
 #endif
+	INT32 y0 = (ypos < 0) ? 0 : ypos;
+	INT32 y1 = ypos + high - 1;
+	if (y1 >= nScreenHeight) y1 = nScreenHeight - 1;
+	if (y0 <= y1) {
+		if (y0 < s_spr_cur_min_y) s_spr_cur_min_y = y0;
+		if (y1 > s_spr_cur_max_y) s_spr_cur_max_y = y1;
+	}
+
 	for (INT32 ycnt = 0; ycnt < high; ycnt++) {
 		if (flipy) {
 			yoff = ypos + ((high-1) - ycnt);
@@ -529,7 +539,7 @@ static void pgm_draw_sprite_nozoom(INT32 wide, INT32 high, INT32 palt, INT32 bof
 			}
 		}
 
-		if (yoff >= 0 && yoff < nScreenHeight && xpos >= 0 && (xpos + wide) < nScreenWidth)
+		if (yoff >= 0 && yoff < nScreenHeight && xpos >= 0 && (xpos + wide) <= nScreenWidth)
 		{
 			for (INT32 xcnt = 0; xcnt < wide; xcnt+=8)
 			{
@@ -894,6 +904,8 @@ static void draw_sprite_new_zoomed(INT32 wide, INT32 high, INT32 xpos, INT32 ypo
 
 	pgm_prepare_sprite(wide, high, palt, boffset);
 
+	INT32 z_min_y = nScreenHeight;
+	INT32 z_max_y = -1;
 	ycnt = 0;
 	ycntdraw = 0;
 	while (ycnt < high)
@@ -906,23 +918,29 @@ static void draw_sprite_new_zoomed(INT32 wide, INT32 high, INT32 xpos, INT32 ypo
 			if (!(flip&0x02)) yoffset = (ycnt*(wide*16));
 			else yoffset = ( (high-ycnt-1)*(wide*16));
 
-			bool y0_ok = (ydrawpos >= 0 && ydrawpos < 224);
-			bool y1_ok = (ydrawpos + 1 >= 0 && ydrawpos + 1 < 224);
+			bool y0_ok = (ydrawpos >= 0 && ydrawpos < nScreenHeight);
+			bool y1_ok = (ydrawpos + 1 >= 0 && ydrawpos + 1 < nScreenHeight);
 			if (y0_ok && y1_ok) {
+				if (ydrawpos < z_min_y) z_min_y = ydrawpos;
+				if (ydrawpos + 1 > z_max_y) z_max_y = ydrawpos + 1;
 				dest = pTempScreen + ydrawpos * nScreenWidth;
 				pdest = SpritePrio + ydrawpos * nScreenWidth;
 				draw_sprite_line(wide, dest, pdest, dest + nScreenWidth, pdest + nScreenWidth, xzoom, xgrow, yoffset, flip, xpos, prio);
 			} else if (y0_ok) {
+				if (ydrawpos < z_min_y) z_min_y = ydrawpos;
+				if (ydrawpos > z_max_y) z_max_y = ydrawpos;
 				dest = pTempScreen + ydrawpos * nScreenWidth;
 				pdest = SpritePrio + ydrawpos * nScreenWidth;
 				draw_sprite_line(wide, dest, pdest, NULL, NULL, xzoom, xgrow, yoffset, flip, xpos, prio);
 			} else if (y1_ok) {
+				if (ydrawpos + 1 < z_min_y) z_min_y = ydrawpos + 1;
+				if (ydrawpos + 1 > z_max_y) z_max_y = ydrawpos + 1;
 				dest = pTempScreen + (ydrawpos + 1) * nScreenWidth;
 				pdest = SpritePrio + (ydrawpos + 1) * nScreenWidth;
 				draw_sprite_line(wide, dest, pdest, NULL, NULL, xzoom, xgrow, yoffset, flip, xpos, prio);
 			}
 			ycntdraw += 2;
-			if (ydrawpos + 1 >= 224) ycnt = high;
+			if (ydrawpos + 1 >= nScreenHeight) ycnt = high;
 		}
 		else if (yzoombit ==1 && ygrow == 0)
 		{
@@ -935,18 +953,24 @@ static void draw_sprite_new_zoomed(INT32 wide, INT32 high, INT32 xpos, INT32 ypo
 
 			if (!(flip&0x02)) yoffset = (ycnt*(wide*16));
 			else yoffset = ( (high-ycnt-1)*(wide*16));
-			if ((ydrawpos >= 0) && (ydrawpos < 224))
+			if ((ydrawpos >= 0) && (ydrawpos < nScreenHeight))
 			{
+				if (ydrawpos < z_min_y) z_min_y = ydrawpos;
+				if (ydrawpos > z_max_y) z_max_y = ydrawpos;
 				dest = pTempScreen + ydrawpos * nScreenWidth;
 				pdest = SpritePrio + ydrawpos * nScreenWidth;
 				draw_sprite_line(wide, dest, pdest, NULL, NULL, xzoom, xgrow, yoffset, flip, xpos, prio);
 			}
 			ycntdraw++;
 
-			if (ydrawpos == 224) ycnt = high;
+			if (ydrawpos == nScreenHeight) ycnt = high;
 		}
 
 		ycnt++;
+	}
+	if (z_min_y <= z_max_y) {
+		if (z_min_y < s_spr_cur_min_y) s_spr_cur_min_y = z_min_y;
+		if (z_max_y > s_spr_cur_max_y) s_spr_cur_max_y = z_max_y;
 	}
 }
 
@@ -1006,16 +1030,21 @@ static void pgm_drawsprites()
 	}
 }
 
-static void copy_sprite_priority(INT32 prio)
+static void copy_sprite_priority(INT32 prio, INT32 min_y, INT32 max_y)
 {
-	UINT16 *src = pTempScreen;
-	UINT8 *pri = SpritePrio;
+	if (min_y > max_y) return;
+	if (min_y < 0) min_y = 0;
+	if (max_y >= nScreenHeight) max_y = nScreenHeight - 1;
+	INT32 start_px = min_y * nScreenWidth;
+	INT32 total_px = (max_y - min_y + 1) * nScreenWidth;
+	UINT16 *src = pTempScreen + start_px;
+	UINT8 *pri = SpritePrio + start_px;
 
 	if (enable_blending) {
-		UINT32 *dest = pTempDraw32;
+		UINT32 *dest = pTempDraw32 + start_px;
 		INT32 blend_levels[16] = { 0x00, 0x1f, 0x2f, 0x3f, 0x4f, 0x5f, 0x6f, 0x7f, 0x8f, 0x9f, 0xaf, 0xbf, 0xcf, 0xdf, 0xef, 0xff };
 
-		for (INT32 i = 0; i < nScreenWidth * nScreenHeight; i++)
+		for (INT32 i = 0; i < total_px; i++)
 		{
 			if (pri[i] == prio) {
 				if (src[i]&0xf000) {
@@ -1026,8 +1055,7 @@ static void copy_sprite_priority(INT32 prio)
 			}
 		}
 	} else {
-		UINT16 *dest = pTransDraw;
-		INT32 total_px = nScreenWidth * nScreenHeight;
+		UINT16 *dest = pTransDraw + start_px;
 #if defined(__PSL1GHT__) && defined(WORDS_BIGENDIAN)
 		if ((((uintptr_t)pri) & 7) == 0 && (total_px & 7) == 0) {
 			const UINT64 broadcast = ((UINT64)(UINT8)prio) * 0x0101010101010101ULL;
@@ -1075,186 +1103,38 @@ static void draw_text()
 	INT32 scrollx = ((OldCodeMode) ? ((INT16)BURN_ENDIAN_SWAP_INT16(PGMVidReg[0x6000 / 2])) : pgm_fg_scrollx) & 0x1ff;
 	INT32 scrolly = ((OldCodeMode) ? ((INT16)BURN_ENDIAN_SWAP_INT16(PGMVidReg[0x5000 / 2])) : pgm_fg_scrolly) & 0x0ff;
 
-	for (INT32 offs = 0; offs < 64 * 32; offs++)
+	INT32 tx0 = (scrollx >> 3) & 0x3f;
+	INT32 ty0 = (scrolly >> 3) & 0x1f;
+	INT32 sx0 = -(scrollx & 7);
+	INT32 sy0 = -(scrolly & 7);
+
+	for (INT32 sy = sy0, ty = ty0; sy < nScreenHeight; sy += 8, ty = (ty + 1) & 0x1f)
 	{
-		INT32 code = BURN_ENDIAN_SWAP_INT16(vram[offs * 2]);
-		if (texttrans[code] == 0) continue; // transparent
-
-		INT32 sx = (offs & 0x3f) << 3;
-		INT32 sy = (offs >> 6) << 3;
-
-		sx -= scrollx;
-		if (sx < -7) sx += 512;
-		sy -= scrolly;
-		if (sy < -7) sy += 256;
-
-		if (sx >= nScreenWidth || sy >= nScreenHeight) continue;
-
-		INT32 attr  = BURN_ENDIAN_SWAP_INT16(vram[offs * 2 + 1]);
-		INT32 color = ((attr & 0x3e) >> 1) | 0x80;
-		INT32 flipx =  (attr & 0x40);
-		INT32 flipy =  (attr & 0x80);
-
-		if (enable_blending) 
+		INT32 row_base = ty << 6;
+		for (INT32 sx = sx0, tx = tx0; sx < nScreenWidth; sx += 8, tx = (tx + 1) & 0x3f)
 		{
-			UINT8 *gfx = PGMTileROM + (code * 0x40);
-			INT32 flip = (flipx ? 0x07 : 0) | (flipy ? 0x38 : 0);
-			UINT32 *pal = RamCurPal + color * 0x10;
-			UINT32 *dst = pTempDraw32 + (sy * nScreenWidth) + sx;
-
-			for (INT32 y = 0; y < 8; y++, dst += nScreenWidth) {
-				if ((sy+y) >= 0 && (sy+y)<nScreenHeight) {
-					for (INT32 x = 0; x < 8; x++) {
-						INT32 pxl = gfx[((y*8)+x)^flip];
-
-						if (pxl != 0xf) {
-							if ((sx+x)>=0 && (sx+x)<nScreenWidth) {
-								dst[x] = pal[pxl];
-							}
-						}
-					}
-				}
-			}
-		}
-		else
-		{
-			if (sx < 0 || sy < 0 || sx >= nScreenWidth - 8 || sy >= nScreenHeight - 8)
-			{
-				if (texttrans[code] & 2) { // opaque
-					if (flipy) {
-						if (flipx) {
-							Render8x8Tile_FlipXY_Clip(pTransDraw, code, sx, sy, color, 4, 0, PGMTileROM);
-						} else {
-							Render8x8Tile_FlipY_Clip(pTransDraw, code, sx, sy, color, 4, 0, PGMTileROM);
-						}
-					} else {
-						if (flipx) {
-							Render8x8Tile_FlipX_Clip(pTransDraw, code, sx, sy, color, 4, 0, PGMTileROM);
-						} else {
-							Render8x8Tile_Clip(pTransDraw, code, sx, sy, color, 4, 0, PGMTileROM);
-						}
-					}
-				} else {
-					if (flipy) {
-						if (flipx) {
-							Render8x8Tile_Mask_FlipXY_Clip(pTransDraw, code, sx, sy, color, 4, 15, 0, PGMTileROM);
-						} else {
-							Render8x8Tile_Mask_FlipY_Clip(pTransDraw, code, sx, sy, color, 4, 15, 0, PGMTileROM);
-						}
-					} else {
-						if (flipx) {
-							Render8x8Tile_Mask_FlipX_Clip(pTransDraw, code, sx, sy, color, 4, 15, 0, PGMTileROM);
-						} else {
-							Render8x8Tile_Mask_Clip(pTransDraw, code, sx, sy, color, 4, 15, 0, PGMTileROM);
-						}
-					}
-				}
-			}
-			else
-			{
-				if (texttrans[code] & 2) { // opaque
-					if (flipy) {
-						if (flipx) {
-							Render8x8Tile_FlipXY(pTransDraw, code, sx, sy, color, 4, 0, PGMTileROM);
-						} else {
-							Render8x8Tile_FlipY(pTransDraw, code, sx, sy, color, 4, 0, PGMTileROM);
-						}
-					} else {
-						if (flipx) {
-							Render8x8Tile_FlipX(pTransDraw, code, sx, sy, color, 4, 0, PGMTileROM);
-						} else {
-							Render8x8Tile(pTransDraw, code, sx, sy, color, 4, 0, PGMTileROM);
-						}
-					}
-				} else {
-					if (flipy) {
-						if (flipx) {
-							Render8x8Tile_Mask_FlipXY(pTransDraw, code, sx, sy, color, 4, 15, 0, PGMTileROM);
-						} else {
-							Render8x8Tile_Mask_FlipY(pTransDraw, code, sx, sy, color, 4, 15, 0, PGMTileROM);
-						}
-					} else {
-						if (flipx) {
-							Render8x8Tile_Mask_FlipX(pTransDraw, code, sx, sy, color, 4, 15, 0, PGMTileROM);
-						} else {
-							Render8x8Tile_Mask(pTransDraw, code, sx, sy, color, 4, 15, 0, PGMTileROM);
-						}
-					}
-				}
-			}
-		}
-	}
-}
-
-static void draw_background()
-{
-	UINT16 *vram = (UINT16*)PGMBgRAM;
-
-	UINT16 *rowscroll = PGMRowRAM;
-	INT32 yscroll = ((OldCodeMode) ? ((INT16)BURN_ENDIAN_SWAP_INT16(PGMVidReg[0x2000 / 2])) : pgm_bg_scrolly);
-	INT32 xscroll = ((OldCodeMode) ? ((INT16)BURN_ENDIAN_SWAP_INT16(PGMVidReg[0x3000 / 2])) : pgm_bg_scrollx);
-
-	// check to see if we need to do line scroll
-	INT32 t = 0;
-	{
-		UINT16 *rs = rowscroll;
-		for (INT32 i = 0; i < 224; i++) {
-			if (BURN_ENDIAN_SWAP_INT16(rs[0]) != BURN_ENDIAN_SWAP_INT16(rs[i])) {
-				t = 1;
-				break;
-			}
-		}
-	}
-
-	// no line scroll (fast)
-	if (t == 0)
-	{
-		yscroll &= 0x1ff;
-		xscroll &= 0x7ff;
-
-		for (INT32 offs = 0; offs < 64 * 16; offs++)
-		{
-			INT32 sx = (offs & 0x3f) << 5;
-			INT32 sy = (offs >> 6) << 5;
-
-			sx -= xscroll;
-			if (sx < -31) sx += 2048;
-			sy -= yscroll;
-			if (sy < -31) sy += 512;
-
-			if (sx >= nScreenWidth || sy >= nScreenHeight) continue;
-
+			INT32 offs = row_base | tx;
 			INT32 code = BURN_ENDIAN_SWAP_INT16(vram[offs * 2]);
-			if (code >= nTileMask) continue;
-			if (tiletrans[code] == 0) continue; // transparent
-			INT32 color = ((BURN_ENDIAN_SWAP_INT16(vram[offs*2+1]) & 0x3e) >> 1) | 0x20;
-			INT32 flipy = BURN_ENDIAN_SWAP_INT16(vram[offs*2+1]) & 0x80;
-			INT32 flipx = BURN_ENDIAN_SWAP_INT16(vram[offs*2+1]) & 0x40;
-			INT32 renderCode = code;
-			UINT8 *renderGfx = PGMTileROMExp;
-#ifdef __PS3__
-			renderCode = 0;
-			renderGfx = pgm_bg_tile(code);
-#endif
+			if (texttrans[code] == 0) continue; // transparent
 
-			if (enable_blending) 
+			INT32 attr  = BURN_ENDIAN_SWAP_INT16(vram[offs * 2 + 1]);
+			INT32 color = ((attr & 0x3e) >> 1) | 0x80;
+			INT32 flipx =  (attr & 0x40);
+			INT32 flipy =  (attr & 0x80);
+
+			if (enable_blending)
 			{
-				UINT8 *gfx =
-#ifdef __PS3__
-					pgm_bg_tile(code);
-#else
-					PGMTileROMExp + (code * 0x400);
-#endif
-				INT32 flip = (flipx ? 0x1f : 0) | (flipy ? 0x3e0 : 0);
-				UINT32 *pal = RamCurPal + color * 0x20;
+				UINT8 *gfx = PGMTileROM + (code * 0x40);
+				INT32 flip = (flipx ? 0x07 : 0) | (flipy ? 0x38 : 0);
+				UINT32 *pal = RamCurPal + color * 0x10;
 				UINT32 *dst = pTempDraw32 + (sy * nScreenWidth) + sx;
-	
-				for (INT32 y = 0; y < 32; y++, dst += nScreenWidth) {
+
+				for (INT32 y = 0; y < 8; y++, dst += nScreenWidth) {
 					if ((sy+y) >= 0 && (sy+y)<nScreenHeight) {
-						for (INT32 x = 0; x < 32; x++) {
-							INT32 pxl = gfx[((y*32)+x)^flip];
-	
-							if (pxl != 0x1f) {
+						for (INT32 x = 0; x < 8; x++) {
+							INT32 pxl = gfx[((y*8)+x)^flip];
+
+							if (pxl != 0xf) {
 								if ((sx+x)>=0 && (sx+x)<nScreenWidth) {
 									dst[x] = pal[pxl];
 								}
@@ -1265,66 +1145,235 @@ static void draw_background()
 			}
 			else
 			{
-				if (sx < 0 || sy < 0 || sx >= nScreenWidth - 32 || sy >= nScreenHeight - 32)
+				if (sx < 0 || sy < 0 || sx >= nScreenWidth - 8 || sy >= nScreenHeight - 8)
 				{
-					if (tiletrans[code] & 2) { // opaque
+					if (texttrans[code] & 2) { // opaque
 						if (flipy) {
 							if (flipx) {
-								Render32x32Tile_FlipXY_Clip(pTransDraw, renderCode, sx, sy, color, 5, 0, renderGfx);
+								Render8x8Tile_FlipXY_Clip(pTransDraw, code, sx, sy, color, 4, 0, PGMTileROM);
 							} else {
-								Render32x32Tile_FlipY_Clip(pTransDraw, renderCode, sx, sy, color, 5, 0, renderGfx);
+								Render8x8Tile_FlipY_Clip(pTransDraw, code, sx, sy, color, 4, 0, PGMTileROM);
 							}
 						} else {
 							if (flipx) {
-								Render32x32Tile_FlipX_Clip(pTransDraw, renderCode, sx, sy, color, 5, 0, renderGfx);
+								Render8x8Tile_FlipX_Clip(pTransDraw, code, sx, sy, color, 4, 0, PGMTileROM);
 							} else {
-								Render32x32Tile_Clip(pTransDraw, renderCode, sx, sy, color, 5, 0, renderGfx);
+								Render8x8Tile_Clip(pTransDraw, code, sx, sy, color, 4, 0, PGMTileROM);
 							}
 						}
 					} else {
 						if (flipy) {
 							if (flipx) {
-								Render32x32Tile_Mask_FlipXY_Clip(pTransDraw, renderCode, sx, sy, color, 5, 0x1f, 0, renderGfx);
+								Render8x8Tile_Mask_FlipXY_Clip(pTransDraw, code, sx, sy, color, 4, 15, 0, PGMTileROM);
 							} else {
-								Render32x32Tile_Mask_FlipY_Clip(pTransDraw, renderCode, sx, sy, color, 5, 0x1f, 0, renderGfx);
+								Render8x8Tile_Mask_FlipY_Clip(pTransDraw, code, sx, sy, color, 4, 15, 0, PGMTileROM);
 							}
 						} else {
 							if (flipx) {
-								Render32x32Tile_Mask_FlipX_Clip(pTransDraw, renderCode, sx, sy, color, 5, 0x1f, 0, renderGfx);
+								Render8x8Tile_Mask_FlipX_Clip(pTransDraw, code, sx, sy, color, 4, 15, 0, PGMTileROM);
 							} else {
-								Render32x32Tile_Mask_Clip(pTransDraw, renderCode, sx, sy, color, 5, 0x1f, 0, renderGfx);
+								Render8x8Tile_Mask_Clip(pTransDraw, code, sx, sy, color, 4, 15, 0, PGMTileROM);
 							}
 						}
 					}
 				}
 				else
 				{
-					if (tiletrans[code] & 2) { // opaque
+					if (texttrans[code] & 2) { // opaque
 						if (flipy) {
 							if (flipx) {
-								Render32x32Tile_FlipXY(pTransDraw, renderCode, sx, sy, color, 5, 0, renderGfx);
+								Render8x8Tile_FlipXY(pTransDraw, code, sx, sy, color, 4, 0, PGMTileROM);
 							} else {
-								Render32x32Tile_FlipY(pTransDraw, renderCode, sx, sy, color, 5, 0, renderGfx);
+								Render8x8Tile_FlipY(pTransDraw, code, sx, sy, color, 4, 0, PGMTileROM);
 							}
 						} else {
 							if (flipx) {
-								Render32x32Tile_FlipX(pTransDraw, renderCode, sx, sy, color, 5, 0, renderGfx);
+								Render8x8Tile_FlipX(pTransDraw, code, sx, sy, color, 4, 0, PGMTileROM);
 							} else {
-								Render32x32Tile(pTransDraw, renderCode, sx, sy, color, 5, 0, renderGfx);
+								Render8x8Tile(pTransDraw, code, sx, sy, color, 4, 0, PGMTileROM);
 							}
 						}
 					} else {
 						if (flipy) {
 							if (flipx) {
-								Render32x32Tile_Mask_FlipXY(pTransDraw, renderCode, sx, sy, color, 5, 0x1f, 0, renderGfx);
+								Render8x8Tile_Mask_FlipXY(pTransDraw, code, sx, sy, color, 4, 15, 0, PGMTileROM);
 							} else {
-								Render32x32Tile_Mask_FlipY(pTransDraw, renderCode, sx, sy, color, 5, 0x1f, 0, renderGfx);
+								Render8x8Tile_Mask_FlipY(pTransDraw, code, sx, sy, color, 4, 15, 0, PGMTileROM);
 							}
 						} else {
 							if (flipx) {
-								Render32x32Tile_Mask_FlipX(pTransDraw, renderCode, sx, sy, color, 5, 0x1f, 0, renderGfx);
+								Render8x8Tile_Mask_FlipX(pTransDraw, code, sx, sy, color, 4, 15, 0, PGMTileROM);
 							} else {
-								Render32x32Tile_Mask(pTransDraw, renderCode, sx, sy, color, 5, 0x1f, 0, renderGfx);
+								Render8x8Tile_Mask(pTransDraw, code, sx, sy, color, 4, 15, 0, PGMTileROM);
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+static inline INT32 pgm_bg_has_linescroll()
+{
+	const UINT16 *rs = PGMRowRAM;
+	const UINT16 r0 = rs[0];
+	for (INT32 i = 1; i < 224; i++) {
+		if (rs[i] != r0) return 1;
+	}
+	return 0;
+}
+
+static bool pgm_bg_is_full_opaque(INT32 xscroll, INT32 yscroll)
+{
+	const UINT16 *vram = (const UINT16 *)PGMBgRAM;
+	INT32 tx0 = (xscroll >> 5) & 0x3f;
+	INT32 ty0 = (yscroll >> 5) & 0x0f;
+	INT32 sx0 = -(xscroll & 0x1f);
+	INT32 sy0 = -(yscroll & 0x1f);
+
+	for (INT32 sy = sy0, ty = ty0; sy < nScreenHeight; sy += 32, ty = (ty + 1) & 0x0f) {
+		INT32 row_base = ty << 6;
+		for (INT32 sx = sx0, tx = tx0; sx < nScreenWidth; sx += 32, tx = (tx + 1) & 0x3f) {
+			INT32 code = BURN_ENDIAN_SWAP_INT16(vram[(row_base | tx) * 2]);
+			if (code >= nTileMask || !(tiletrans[code] & 2))
+				return false;
+		}
+	}
+	return true;
+}
+
+static void draw_background(INT32 has_linescroll)
+{
+	UINT16 *vram = (UINT16*)PGMBgRAM;
+
+	UINT16 *rowscroll = PGMRowRAM;
+	INT32 yscroll = ((OldCodeMode) ? ((INT16)BURN_ENDIAN_SWAP_INT16(PGMVidReg[0x2000 / 2])) : pgm_bg_scrolly);
+	INT32 xscroll = ((OldCodeMode) ? ((INT16)BURN_ENDIAN_SWAP_INT16(PGMVidReg[0x3000 / 2])) : pgm_bg_scrollx);
+
+	// check to see if we need to do line scroll
+	INT32 t = (has_linescroll >= 0) ? has_linescroll : pgm_bg_has_linescroll();
+
+	// no line scroll (fast): iterate only visible 15x8 tile window
+	if (t == 0)
+	{
+		yscroll &= 0x1ff;
+		xscroll &= 0x7ff;
+
+		INT32 tx0 = (xscroll >> 5) & 0x3f;
+		INT32 ty0 = (yscroll >> 5) & 0x0f;
+		INT32 sx0 = -(xscroll & 0x1f);
+		INT32 sy0 = -(yscroll & 0x1f);
+
+		for (INT32 sy = sy0, ty = ty0; sy < nScreenHeight; sy += 32, ty = (ty + 1) & 0x0f)
+		{
+			INT32 row_base = ty << 6;
+			for (INT32 sx = sx0, tx = tx0; sx < nScreenWidth; sx += 32, tx = (tx + 1) & 0x3f)
+			{
+				INT32 offs = row_base | tx;
+				INT32 code = BURN_ENDIAN_SWAP_INT16(vram[offs * 2]);
+				if (code >= nTileMask) continue;
+				if (tiletrans[code] == 0) continue; // transparent
+				INT32 attr  = BURN_ENDIAN_SWAP_INT16(vram[offs * 2 + 1]);
+				INT32 color = ((attr & 0x3e) >> 1) | 0x20;
+				INT32 flipy = attr & 0x80;
+				INT32 flipx = attr & 0x40;
+				INT32 renderCode = code;
+				UINT8 *renderGfx = PGMTileROMExp;
+#ifdef __PS3__
+				renderCode = 0;
+				renderGfx = pgm_bg_tile(code);
+#endif
+
+				if (enable_blending)
+				{
+					UINT8 *gfx =
+#ifdef __PS3__
+						renderGfx;
+#else
+						PGMTileROMExp + (code * 0x400);
+#endif
+					INT32 flip = (flipx ? 0x1f : 0) | (flipy ? 0x3e0 : 0);
+					UINT32 *pal = RamCurPal + color * 0x20;
+					UINT32 *dst = pTempDraw32 + (sy * nScreenWidth) + sx;
+
+					for (INT32 y = 0; y < 32; y++, dst += nScreenWidth) {
+						if ((sy+y) >= 0 && (sy+y)<nScreenHeight) {
+							for (INT32 x = 0; x < 32; x++) {
+								INT32 pxl = gfx[((y*32)+x)^flip];
+
+								if (pxl != 0x1f) {
+									if ((sx+x)>=0 && (sx+x)<nScreenWidth) {
+										dst[x] = pal[pxl];
+									}
+								}
+							}
+						}
+					}
+				}
+				else
+				{
+					if (sx < 0 || sy < 0 || sx >= nScreenWidth - 32 || sy >= nScreenHeight - 32)
+					{
+						if (tiletrans[code] & 2) { // opaque
+							if (flipy) {
+								if (flipx) {
+									Render32x32Tile_FlipXY_Clip(pTransDraw, renderCode, sx, sy, color, 5, 0, renderGfx);
+								} else {
+									Render32x32Tile_FlipY_Clip(pTransDraw, renderCode, sx, sy, color, 5, 0, renderGfx);
+								}
+							} else {
+								if (flipx) {
+									Render32x32Tile_FlipX_Clip(pTransDraw, renderCode, sx, sy, color, 5, 0, renderGfx);
+								} else {
+									Render32x32Tile_Clip(pTransDraw, renderCode, sx, sy, color, 5, 0, renderGfx);
+								}
+							}
+						} else {
+							if (flipy) {
+								if (flipx) {
+									Render32x32Tile_Mask_FlipXY_Clip(pTransDraw, renderCode, sx, sy, color, 5, 0x1f, 0, renderGfx);
+								} else {
+									Render32x32Tile_Mask_FlipY_Clip(pTransDraw, renderCode, sx, sy, color, 5, 0x1f, 0, renderGfx);
+								}
+							} else {
+								if (flipx) {
+									Render32x32Tile_Mask_FlipX_Clip(pTransDraw, renderCode, sx, sy, color, 5, 0x1f, 0, renderGfx);
+								} else {
+									Render32x32Tile_Mask_Clip(pTransDraw, renderCode, sx, sy, color, 5, 0x1f, 0, renderGfx);
+								}
+							}
+						}
+					}
+					else
+					{
+						if (tiletrans[code] & 2) { // opaque
+							if (flipy) {
+								if (flipx) {
+									Render32x32Tile_FlipXY(pTransDraw, renderCode, sx, sy, color, 5, 0, renderGfx);
+								} else {
+									Render32x32Tile_FlipY(pTransDraw, renderCode, sx, sy, color, 5, 0, renderGfx);
+								}
+							} else {
+								if (flipx) {
+									Render32x32Tile_FlipX(pTransDraw, renderCode, sx, sy, color, 5, 0, renderGfx);
+								} else {
+									Render32x32Tile(pTransDraw, renderCode, sx, sy, color, 5, 0, renderGfx);
+								}
+							}
+						} else {
+							if (flipy) {
+								if (flipx) {
+									Render32x32Tile_Mask_FlipXY(pTransDraw, renderCode, sx, sy, color, 5, 0x1f, 0, renderGfx);
+								} else {
+									Render32x32Tile_Mask_FlipY(pTransDraw, renderCode, sx, sy, color, 5, 0x1f, 0, renderGfx);
+								}
+							} else {
+								if (flipx) {
+									Render32x32Tile_Mask_FlipX(pTransDraw, renderCode, sx, sy, color, 5, 0x1f, 0, renderGfx);
+								} else {
+									Render32x32Tile_Mask(pTransDraw, renderCode, sx, sy, color, 5, 0x1f, 0, renderGfx);
+								}
 							}
 						}
 					}
@@ -1463,6 +1512,9 @@ INT32 pgmDraw()
 			return 1;
 		}
 		memset(pTempScreen, 0, nScreenWidth * nScreenHeight * sizeof(UINT16));
+		memset(SpritePrio, 0xff, nScreenWidth * nScreenHeight);
+		s_spr_prev_min_y = 0;
+		s_spr_prev_max_y = -1;
 #ifdef __PS3__
 		bprintf(PRINT_IMPORTANT, _T("[FBNeo] PGM lazy draw buffers ready: draw=%p prio=%p screen=%p\n"), pTempDraw, SpritePrio, pTempScreen);
 #endif
@@ -1484,8 +1536,19 @@ INT32 pgmDraw()
 		RamCurPal[(nTemp+2)/2]	= BurnHighCol(0xff,0x00,0xff,0);
 	}
 
-	// Fill in background color (0x2000/2)
-	// also, clear buffers
+	INT32 bg_linescroll = -1;
+	bool bg_full_opaque = false;
+#ifndef DRAW_SPRITE_NUMBER
+	if (!enable_blending && !OldCodeMode && (nBurnLayer & 1)) {
+		bg_linescroll = pgm_bg_has_linescroll();
+		if (bg_linescroll == 0) {
+			bg_full_opaque = pgm_bg_is_full_opaque(pgm_bg_scrollx & 0x7ff, pgm_bg_scrolly & 0x1ff);
+		}
+	}
+#endif
+
+	// Fill in background color (0x2000/2) unless BG guarantees 100% opaque coverage,
+	// and clear only the previous frame's dirty sprite rows in SpritePrio.
 	{
 		nTemp = (OldCodeMode) ? 0x0900 : 0x1000;
 		INT32 total_px = nScreenWidth * nScreenHeight;
@@ -1493,35 +1556,45 @@ INT32 pgmDraw()
 			UINT32 fill32 = RamCurPal[nTemp];
 			for (INT32 i = 0; i < total_px; i++) pTempDraw32[i] = fill32;
 		}
+		if (!bg_full_opaque) {
 #if defined(__PSL1GHT__) && defined(WORDS_BIGENDIAN)
-		if ((((uintptr_t)pTransDraw) & 7) == 0 && (total_px & 3) == 0) {
-			UINT64 fill64 = (UINT64)(UINT16)nTemp;
-			fill64 |= (fill64 << 16);
-			fill64 |= (fill64 << 32);
-			UINT64 *td64 = (UINT64 *)pTransDraw;
-			INT32 q = total_px >> 2;
-			for (INT32 i = 0; i < q; i++) td64[i] = fill64;
-		} else
+			if ((((uintptr_t)pTransDraw) & 7) == 0 && (total_px & 3) == 0) {
+				UINT64 fill64 = (UINT64)(UINT16)nTemp;
+				fill64 |= (fill64 << 16);
+				fill64 |= (fill64 << 32);
+				UINT64 *td64 = (UINT64 *)pTransDraw;
+				INT32 q = total_px >> 2;
+				for (INT32 i = 0; i < q; i++) td64[i] = fill64;
+			} else
 #endif
-		{
-			for (INT32 i = 0; i < total_px; i++) pTransDraw[i] = nTemp;
+			{
+				for (INT32 i = 0; i < total_px; i++) pTransDraw[i] = nTemp;
+			}
 		}
-		/* pTempScreen pixels are only read when SpritePrio[i] == prio (0 or 1);
-		 * clearing SpritePrio to 0xff invalidates all sprite pixels without a
-		 * redundant 200 KiB memset(pTempScreen, 0) every frame. */
-		memset(SpritePrio, 0xff, total_px);
+		if (s_spr_prev_min_y <= s_spr_prev_max_y) {
+			INT32 y0 = s_spr_prev_min_y < 0 ? 0 : s_spr_prev_min_y;
+			INT32 y1 = s_spr_prev_max_y >= nScreenHeight ? (nScreenHeight - 1) : s_spr_prev_max_y;
+			if (y0 <= y1) {
+				memset(SpritePrio + y0 * nScreenWidth, 0xff, (size_t)(y1 - y0 + 1) * (size_t)nScreenWidth);
+			}
+		}
 	}
+
+	s_spr_cur_min_y = nScreenHeight;
+	s_spr_cur_max_y = -1;
 
 #if defined(__PSL1GHT__) && PS3_KOV2_PROFILE
 	UINT64 tb_draw0 = 0, tb_draw1 = 0, tb_draw2 = 0;
 	if (g_kov2_prof_active) { __asm__ __volatile__("mftb %0" : "=r"(tb_draw0)); }
 #endif
 	pgm_drawsprites();
+	s_spr_prev_min_y = s_spr_cur_min_y;
+	s_spr_prev_max_y = s_spr_cur_max_y;
 #if defined(__PSL1GHT__) && PS3_KOV2_PROFILE
 	if (g_kov2_prof_active) { __asm__ __volatile__("mftb %0" : "=r"(tb_draw1)); g_kov2_prof_spr_tb += (tb_draw1 - tb_draw0); }
 #endif
 
-	if (nSpriteEnable & 1) copy_sprite_priority(1);
+	if ((nSpriteEnable & 1) && !bg_full_opaque) copy_sprite_priority(1, s_spr_cur_min_y, s_spr_cur_max_y);
 
 #ifdef DRAW_SPRITE_NUMBER
 	pgm_drawsprites_fonts(1);
@@ -1529,12 +1602,12 @@ INT32 pgmDraw()
 
 //	if ((pgm_video_control & 0x1000) == 0 && (nBurnLayer & 1)) draw_background();
 	if (nBurnLayer & 1) {
-		draw_background();
+		draw_background(bg_linescroll);
 #if 0
 		if (!OldCodeMode) {
 			if ((pgm_video_control & 0x1000) == 0)
-				draw_background();
-		} else {draw_background();}
+				draw_background(bg_linescroll);
+		} else {draw_background(bg_linescroll);}
 #endif
 	}
 
@@ -1542,8 +1615,8 @@ INT32 pgmDraw()
 	if (nBurnLayer & 2) {
 		if (!OldCodeMode) {
 			if ((pgm_video_control & 0x2000) == 0)
-				copy_sprite_priority(0);
-		} else {copy_sprite_priority(0);}
+				copy_sprite_priority(0, s_spr_cur_min_y, s_spr_cur_max_y);
+		} else {copy_sprite_priority(0, s_spr_cur_min_y, s_spr_cur_max_y);}
 	}
 
 #ifdef DRAW_SPRITE_NUMBER
@@ -1671,6 +1744,10 @@ void pgmInitDraw() // preprocess some things...
 	pTempDraw = NULL;
 	SpritePrio = NULL;
 	pTempScreen = NULL;
+	s_spr_prev_min_y = 0;
+	s_spr_prev_max_y = -1;
+	s_spr_cur_min_y  = 0;
+	s_spr_cur_max_y  = -1;
 
 	if (bBurnUseBlend) pgmBlendInit();
 	if (enable_blending) {
@@ -1697,15 +1774,16 @@ void pgmInitDraw() // preprocess some things...
 #else
 				PGMTileROMExp + (i << 10);
 #endif
-			INT32 k = 0x1f;
+			INT32 has_trans = 0;
 			for (INT32 j = 0; j < 0x400; j++)
 			{
 				if (tile[j] != 0x1f) {
 					tiletrans[i] = 1;
+				} else {
+					has_trans = 1;
 				}
-				k &= (tile[j] ^ 0x1f);
 			}
-			if (k) tiletrans[i] |= 2;
+			if (!has_trans) tiletrans[i] |= 2;
 		}
 
 		// character tiles
@@ -1714,15 +1792,16 @@ void pgmInitDraw() // preprocess some things...
 
 		for (INT32 i = 0; i < 0x400000; i += 0x40)
 		{
-			INT32 k = 0xf;
+			INT32 has_trans = 0;
 			for (INT32 j = 0; j < 0x40; j++)
 			{
 				if (PGMTileROM[i+j] != 0xf) {
 					texttrans[i/0x40] = 1;
+				} else {
+					has_trans = 1;
 				}
-				k &= (PGMTileROM[i+j] ^ 0xf);
 			}
-			if (k) texttrans[i/0x40] |= 2;
+			if (!has_trans) texttrans[i/0x40] |= 2;
 		}
 	}
 
@@ -1759,6 +1838,10 @@ void pgmExitDraw()
 	}
 
 	enable_blending = 0;
+	s_spr_prev_min_y = 0;
+	s_spr_prev_max_y = -1;
+	s_spr_cur_min_y  = 0;
+	s_spr_cur_max_y  = -1;
 
 	GenericTilesExit();
 }
