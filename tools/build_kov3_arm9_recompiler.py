@@ -12,7 +12,9 @@ ROOT = Path("/home/humor/src/fbneo-libretro-ps3")
 ROM_DIR = ROOT / "roms/kov3"
 OUT_DIR = ROOT / "standalone/gen_kov3"
 NUM_SHARDS = 8
-MAX_BLOCKS = 8000  # Covers all 7,111 observed blocks (~2.5 MiB .text)
+MAX_BLOCKS = 9500  # Base 7,310 + 4-hop direct-branch closure from hot seeds (hits >= 1000)
+CLOSURE_SEED_MIN_HITS = 1000
+CLOSURE_MAX_HOPS = 4
 
 
 def read_u32_le(buf: bytes, off: int) -> int:
@@ -796,6 +798,31 @@ def main() -> None:
     blocks = [pc_t for _, pc_t in hot_rows[:MAX_BLOCKS]]
     block_set = set(blocks)
 
+    # Expand 4-hop direct-branch closure from hot seeds (hits >= CLOSURE_SEED_MIN_HITS)
+    # so cold/unobserved branch targets inside hot loops/demonstration paths stay in static rec.
+    frontier = {pc_t for hits, pc_t in hot_rows if hits >= CLOSURE_SEED_MIN_HITS and pc_t in block_set}
+    added_closure = 0
+    for _hop in range(CLOSURE_MAX_HOPS):
+        if not frontier or len(blocks) >= MAX_BLOCKS:
+            break
+        nxt: set[int] = set()
+        for pc_t in frontier:
+            if pc_t & 1:
+                _, tgts, _ = decode_thumb_block(rom, pc_t & ~1)
+            else:
+                _, tgts, _ = decode_arm_block(rom, pc_t)
+            for t in tgts:
+                if t not in block_set and rom.can_fetch(t & ~1):
+                    nxt.add(t)
+        for t in sorted(nxt):
+            if len(blocks) >= MAX_BLOCKS:
+                break
+            block_set.add(t)
+            blocks.append(t)
+            added_closure += 1
+        frontier = nxt
+    print(f"ARM9 closure (hits>={CLOSURE_SEED_MIN_HITS}, {CLOSURE_MAX_HOPS} hops): +{added_closure} blocks -> {len(blocks)} total")
+
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
     # Write arm9_types.h
@@ -847,25 +874,79 @@ static inline uint16_t arm9_bswap16(uint16_t v) {
 #endif
 }
 
+static inline uint32_t arm9_load32_le(const uint8_t *base, uint32_t off) {
+    uint32_t v;
+    __builtin_memcpy(&v, base + (uintptr_t)off, sizeof(v));
+#ifdef WORDS_BIGENDIAN
+#if defined(__GNUC__) && !defined(__SNC__)
+    return __builtin_bswap32(v);
+#else
+    return arm9_bswap32(v);
+#endif
+#else
+    return v;
+#endif
+}
+
+static inline uint16_t arm9_load16_le(const uint8_t *base, uint32_t off) {
+    uint16_t v;
+    __builtin_memcpy(&v, base + (uintptr_t)off, sizeof(v));
+#ifdef WORDS_BIGENDIAN
+#if defined(__GNUC__) && !defined(__SNC__)
+    return __builtin_bswap16(v);
+#else
+    return arm9_bswap16(v);
+#endif
+#else
+    return v;
+#endif
+}
+
+static inline void arm9_store32_le(uint8_t *base, uint32_t off, uint32_t val) {
+#ifdef WORDS_BIGENDIAN
+#if defined(__GNUC__) && !defined(__SNC__)
+    uint32_t v = __builtin_bswap32(val);
+#else
+    uint32_t v = arm9_bswap32(val);
+#endif
+#else
+    uint32_t v = val;
+#endif
+    __builtin_memcpy(base + (uintptr_t)off, &v, sizeof(v));
+}
+
+static inline void arm9_store16_le(uint8_t *base, uint32_t off, uint16_t val) {
+#ifdef WORDS_BIGENDIAN
+#if defined(__GNUC__) && !defined(__SNC__)
+    uint16_t v = __builtin_bswap16(val);
+#else
+    uint16_t v = arm9_bswap16(val);
+#endif
+#else
+    uint16_t v = val;
+#endif
+    __builtin_memcpy(base + (uintptr_t)off, &v, sizeof(v));
+}
+
 static inline uint32_t arm9_read32(Arm9VM *vm, uint32_t addr) {
     addr &= 0x7FFFFFFFu;
     uint32_t rot = (addr & 3u) * 8u;
     uint32_t a = addr & ~3u;
     uint32_t res;
     if (__builtin_expect((a & 0x7FF80000u) == 0x20000000u, 1)) {
-        res = arm9_bswap32(*(const uint32_t *)(vm->arm_ram + (a - 0x20000000u)));
+        res = arm9_load32_le(vm->arm_ram, a & 0x0007FFFFu);
         if (__builtin_expect(a == 0x200000B4u && res == 0u && vm->pc >= 0x10007298u && vm->pc <= 0x1000729eu, 0)) {
-            if (*(const uint32_t *)(vm->arm_ram + 0x00B8u) == 0u) {
+            if (arm9_load32_le(vm->arm_ram, 0x00B8u) == 0u) {
                 vm->cycles = 0;
                 vm->exit_code = 2;
             }
         }
     } else if ((a & 0x7F000000u) == 0x10000000u && a >= 0x10000010u) {
-        res = arm9_bswap32(*(const uint32_t *)(vm->arm_rom + (a - 0x10000000u)));
+        res = arm9_load32_le(vm->arm_rom, a - 0x10000000u);
     } else if (a < 0x00004000u) {
-        res = arm9_bswap32(*(const uint32_t *)(vm->int_rom + a));
+        res = arm9_load32_le(vm->int_rom, a);
     } else if ((a & 0x7FFF0000u) == 0x02000000u) {
-        res = arm9_bswap32(*(const uint32_t *)(vm->ext_ram + (a - 0x02000000u)));
+        res = arm9_load32_le(vm->ext_ram, a & 0x0000FFFFu);
     } else {
         res = arm9_mmio_read32(a);
     }
@@ -878,13 +959,13 @@ static inline uint32_t arm9_read32(Arm9VM *vm, uint32_t addr) {
 static inline uint16_t arm9_read16(Arm9VM *vm, uint32_t addr) {
     addr &= 0x7FFFFFFEu;
     if (__builtin_expect((addr & 0x7FF80000u) == 0x20000000u, 1)) {
-        return arm9_bswap16(*(const uint16_t *)(vm->arm_ram + (addr - 0x20000000u)));
+        return arm9_load16_le(vm->arm_ram, addr & 0x0007FFFFu);
     } else if ((addr & 0x7F000000u) == 0x10000000u && addr >= 0x10000010u) {
-        return arm9_bswap16(*(const uint16_t *)(vm->arm_rom + (addr - 0x10000000u)));
+        return arm9_load16_le(vm->arm_rom, addr - 0x10000000u);
     } else if (addr < 0x00004000u) {
-        return arm9_bswap16(*(const uint16_t *)(vm->int_rom + addr));
+        return arm9_load16_le(vm->int_rom, addr);
     } else if ((addr & 0x7FFF0000u) == 0x02000000u) {
-        return arm9_bswap16(*(const uint16_t *)(vm->ext_ram + (addr - 0x02000000u)));
+        return arm9_load16_le(vm->ext_ram, addr & 0x0000FFFFu);
     }
     return arm9_mmio_read16(addr);
 }
@@ -892,13 +973,13 @@ static inline uint16_t arm9_read16(Arm9VM *vm, uint32_t addr) {
 static inline uint8_t arm9_read8(Arm9VM *vm, uint32_t addr) {
     addr &= 0x7FFFFFFFu;
     if (__builtin_expect((addr & 0x7FF80000u) == 0x20000000u, 1)) {
-        return vm->arm_ram[addr - 0x20000000u];
+        return vm->arm_ram[addr & 0x0007FFFFu];
     } else if ((addr & 0x7F000000u) == 0x10000000u && addr >= 0x10000010u) {
         return vm->arm_rom[addr - 0x10000000u];
     } else if (addr < 0x00004000u) {
         return vm->int_rom[addr];
     } else if ((addr & 0x7FFF0000u) == 0x02000000u) {
-        return vm->ext_ram[addr - 0x02000000u];
+        return vm->ext_ram[addr & 0x0000FFFFu];
     }
     return arm9_mmio_read8(addr);
 }
@@ -906,10 +987,10 @@ static inline uint8_t arm9_read8(Arm9VM *vm, uint32_t addr) {
 static inline void arm9_write32(Arm9VM *vm, uint32_t addr, uint32_t val) {
     addr &= 0x7FFFFFFCu;
     if (__builtin_expect((addr & 0x7FF80000u) == 0x20000000u, 1)) {
-        *(uint32_t *)(vm->arm_ram + (addr - 0x20000000u)) = arm9_bswap32(val);
+        arm9_store32_le(vm->arm_ram, addr & 0x0007FFFFu, val);
         return;
     } else if ((addr & 0x7FFF0000u) == 0x02000000u) {
-        *(uint32_t *)(vm->ext_ram + (addr - 0x02000000u)) = arm9_bswap32(val);
+        arm9_store32_le(vm->ext_ram, addr & 0x0000FFFFu, val);
         return;
     }
     arm9_mmio_write32(addr, val);
@@ -918,10 +999,10 @@ static inline void arm9_write32(Arm9VM *vm, uint32_t addr, uint32_t val) {
 static inline void arm9_write16(Arm9VM *vm, uint32_t addr, uint16_t val) {
     addr &= 0x7FFFFFFEu;
     if (__builtin_expect((addr & 0x7FF80000u) == 0x20000000u, 1)) {
-        *(uint16_t *)(vm->arm_ram + (addr - 0x20000000u)) = arm9_bswap16(val);
+        arm9_store16_le(vm->arm_ram, addr & 0x0007FFFFu, val);
         return;
     } else if ((addr & 0x7FFF0000u) == 0x02000000u) {
-        *(uint16_t *)(vm->ext_ram + (addr - 0x02000000u)) = arm9_bswap16(val);
+        arm9_store16_le(vm->ext_ram, addr & 0x0000FFFFu, val);
         return;
     }
     arm9_mmio_write16(addr, val);
@@ -930,37 +1011,23 @@ static inline void arm9_write16(Arm9VM *vm, uint32_t addr, uint16_t val) {
 static inline void arm9_write8(Arm9VM *vm, uint32_t addr, uint8_t val) {
     addr &= 0x7FFFFFFFu;
     if (__builtin_expect((addr & 0x7FF80000u) == 0x20000000u, 1)) {
-        vm->arm_ram[addr - 0x20000000u] = val;
+        vm->arm_ram[addr & 0x0007FFFFu] = val;
         return;
     } else if ((addr & 0x7FFF0000u) == 0x02000000u) {
-        vm->ext_ram[addr - 0x02000000u] = val;
+        vm->ext_ram[addr & 0x0000FFFFu] = val;
         return;
     }
     arm9_mmio_write8(addr, val);
 }
 
 static inline int arm9_cond_ok(uint32_t cpsr, uint32_t cond) {
-    uint32_t n = (cpsr >> 31) & 1u;
-    uint32_t z = (cpsr >> 30) & 1u;
-    uint32_t c = (cpsr >> 29) & 1u;
-    uint32_t v = (cpsr >> 28) & 1u;
-    switch (cond) {
-        case 0: return z;
-        case 1: return !z;
-        case 2: return c;
-        case 3: return !c;
-        case 4: return n;
-        case 5: return !n;
-        case 6: return v;
-        case 7: return !v;
-        case 8: return c && !z;
-        case 9: return !c || z;
-        case 10: return n == v;
-        case 11: return n != v;
-        case 12: return !z && (n == v);
-        case 13: return z || (n != v);
-        default: return 1;
-    }
+    static const uint16_t lut[16] = {
+        0xF0F0u, 0x0F0Fu, 0xCCCCu, 0x3333u,
+        0xFF00u, 0x00FFu, 0xAAAAu, 0x5555u,
+        0x0C0Cu, 0xF3F3u, 0xAA55u, 0x55AAu,
+        0x0A05u, 0xF5FAu, 0xFFFFu, 0xFFFFu
+    };
+    return (lut[cond & 15u] >> (cpsr >> 28)) & 1;
 }
 
 static inline void arm9_reg_shift(uint32_t val, uint32_t sh, uint32_t stype, uint32_t cin, uint32_t *out, uint32_t *cout) {
@@ -988,18 +1055,29 @@ static inline void arm9_reg_shift(uint32_t val, uint32_t sh, uint32_t stype, uin
 """
     (OUT_DIR / "arm9_types.h").write_text(types_h, encoding="utf-8")
 
-    # Assign blocks to shards
+    # Assign blocks to shards by contiguous sorted PC ranges for maximum same-shard
+    # sibling tail-call chaining (~79.5% vs ~10.3% under i%8 round-robin) and I-cache locality.
+    blocks_sorted = sorted(blocks)
+    n_blocks = len(blocks_sorted)
     shard_blocks: list[list[int]] = [[] for _ in range(NUM_SHARDS)]
     pc_to_shard: dict[int, int] = {}
-    for i, pc_t in enumerate(blocks):
-        sh = i % NUM_SHARDS
+    for i, pc_t in enumerate(blocks_sorted):
+        sh = (i * NUM_SHARDS) // n_blocks
         shard_blocks[sh].append(pc_t)
         pc_to_shard[pc_t] = sh
 
     for sh in range(NUM_SHARDS):
-        c_lines = ['#include "arm9_types.h"', ""]
+        c_lines = [
+            '#include "arm9_types.h"',
+            '#if defined(__GNUC__)',
+            '#define ARM9_BLK_ATTR __attribute__((noinline))',
+            '#else',
+            '#define ARM9_BLK_ATTR',
+            '#endif',
+            "",
+        ]
         for pc_t in shard_blocks[sh]:
-            c_lines.append(f"void arm9_blk_{pc_t:08x}(Arm9VM *vm);")
+            c_lines.append(f"ARM9_BLK_ATTR void arm9_blk_{pc_t:08x}(Arm9VM *vm);")
         c_lines.append("")
 
         for pc_t in shard_blocks[sh]:
@@ -1013,7 +1091,7 @@ static inline void arm9_reg_shift(uint32_t val, uint32_t sh, uint32_t stype, uin
             code_str = "\n".join(body)
             used_regs = [r for r in range(15) if f"r{r}" in code_str]
 
-            c_lines.append(f"void arm9_blk_{pc_t:08x}(Arm9VM *vm) {{")
+            c_lines.append(f"ARM9_BLK_ATTR void arm9_blk_{pc_t:08x}(Arm9VM *vm) {{")
             if used_regs:
                 decls = ", ".join(f"r{r} = vm->r[{r}]" for r in used_regs)
                 c_lines.append(f"    uint32_t {decls};")
@@ -1045,14 +1123,14 @@ static inline void arm9_reg_shift(uint32_t val, uint32_t sh, uint32_t stype, uin
             c_lines.append("")
         (OUT_DIR / f"arm9_code_{sh}.c").write_text("\n".join(c_lines), encoding="utf-8")
 
-    # Write arm9_dispatch_table.c (16384-slot open-addressed hash table + 256-slot L1)
+    # Write arm9_dispatch_table.c (16384-slot open-addressed hash table + 2048-slot L1)
     disp = ['#include "arm9_types.h"', ""]
     for pc_t in blocks:
         disp.append(f"extern void arm9_blk_{pc_t:08x}(Arm9VM *vm);")
     disp.append("")
     disp.append("typedef struct { uint32_t pc_t; Arm9BlockFn fn; } Arm9HashSlot;")
     disp.append("static Arm9HashSlot s_arm9_hash[16384];")
-    disp.append("static Arm9HashSlot s_arm9_l1[256];")
+    disp.append("static Arm9HashSlot s_arm9_l1[2048];")
     disp.append("static int s_arm9_hash_ready = 0;")
     disp.append("static const struct { uint32_t pc_t; Arm9BlockFn fn; } s_arm9_init[] = {")
     for pc_t in blocks:
@@ -1071,7 +1149,7 @@ static void arm9_hash_init(void) {
 }
 
 Arm9BlockFn arm9_find_block(uint32_t pc_t) {
-    uint32_t l1 = ((pc_t >> 1) ^ (pc_t >> 9)) & 255u;
+    uint32_t l1 = ((pc_t >> 1) ^ (pc_t >> 12)) & 2047u;
     if (__builtin_expect(s_arm9_l1[l1].pc_t == pc_t, 1)) return s_arm9_l1[l1].fn;
     if (__builtin_expect(!s_arm9_hash_ready, 0)) arm9_hash_init();
     uint32_t idx = ((pc_t >> 1) * 2654435761u) & 16383u;

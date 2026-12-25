@@ -7310,10 +7310,1252 @@ extern void arm9_blk_0000146c(Arm9VM *vm);
 extern void arm9_blk_00000620(Arm9VM *vm);
 extern void arm9_blk_000005c4(Arm9VM *vm);
 extern void arm9_blk_00000030(Arm9VM *vm);
+extern void arm9_blk_00000060(Arm9VM *vm);
+extern void arm9_blk_0000008c(Arm9VM *vm);
+extern void arm9_blk_000000d0(Arm9VM *vm);
+extern void arm9_blk_00000218(Arm9VM *vm);
+extern void arm9_blk_0000032c(Arm9VM *vm);
+extern void arm9_blk_00000524(Arm9VM *vm);
+extern void arm9_blk_00000678(Arm9VM *vm);
+extern void arm9_blk_000008cc(Arm9VM *vm);
+extern void arm9_blk_00001558(Arm9VM *vm);
+extern void arm9_blk_00001c24(Arm9VM *vm);
+extern void arm9_blk_00002444(Arm9VM *vm);
+extern void arm9_blk_0000259c(Arm9VM *vm);
+extern void arm9_blk_000025cc(Arm9VM *vm);
+extern void arm9_blk_000028e4(Arm9VM *vm);
+extern void arm9_blk_000028fc(Arm9VM *vm);
+extern void arm9_blk_00002910(Arm9VM *vm);
+extern void arm9_blk_00003550(Arm9VM *vm);
+extern void arm9_blk_00003574(Arm9VM *vm);
+extern void arm9_blk_000035a0(Arm9VM *vm);
+extern void arm9_blk_100000e5(Arm9VM *vm);
+extern void arm9_blk_100002f1(Arm9VM *vm);
+extern void arm9_blk_100006b1(Arm9VM *vm);
+extern void arm9_blk_100006f3(Arm9VM *vm);
+extern void arm9_blk_100006f5(Arm9VM *vm);
+extern void arm9_blk_10000715(Arm9VM *vm);
+extern void arm9_blk_1000071f(Arm9VM *vm);
+extern void arm9_blk_10000777(Arm9VM *vm);
+extern void arm9_blk_10000779(Arm9VM *vm);
+extern void arm9_blk_100007c1(Arm9VM *vm);
+extern void arm9_blk_10000929(Arm9VM *vm);
+extern void arm9_blk_10000afd(Arm9VM *vm);
+extern void arm9_blk_10000b0b(Arm9VM *vm);
+extern void arm9_blk_10000cd5(Arm9VM *vm);
+extern void arm9_blk_100012ef(Arm9VM *vm);
+extern void arm9_blk_10002221(Arm9VM *vm);
+extern void arm9_blk_10002c05(Arm9VM *vm);
+extern void arm9_blk_10002cc9(Arm9VM *vm);
+extern void arm9_blk_10002d1f(Arm9VM *vm);
+extern void arm9_blk_10002d8f(Arm9VM *vm);
+extern void arm9_blk_10003c69(Arm9VM *vm);
+extern void arm9_blk_10003c83(Arm9VM *vm);
+extern void arm9_blk_10003cdb(Arm9VM *vm);
+extern void arm9_blk_10003f35(Arm9VM *vm);
+extern void arm9_blk_10003f47(Arm9VM *vm);
+extern void arm9_blk_10003f59(Arm9VM *vm);
+extern void arm9_blk_10003f79(Arm9VM *vm);
+extern void arm9_blk_10004005(Arm9VM *vm);
+extern void arm9_blk_10004057(Arm9VM *vm);
+extern void arm9_blk_10004075(Arm9VM *vm);
+extern void arm9_blk_100040ab(Arm9VM *vm);
+extern void arm9_blk_10005959(Arm9VM *vm);
+extern void arm9_blk_1000597f(Arm9VM *vm);
+extern void arm9_blk_10006ba1(Arm9VM *vm);
+extern void arm9_blk_10006bd3(Arm9VM *vm);
+extern void arm9_blk_10007033(Arm9VM *vm);
+extern void arm9_blk_1000705d(Arm9VM *vm);
+extern void arm9_blk_100072a1(Arm9VM *vm);
+extern void arm9_blk_10007307(Arm9VM *vm);
+extern void arm9_blk_10007311(Arm9VM *vm);
+extern void arm9_blk_10007355(Arm9VM *vm);
+extern void arm9_blk_10007395(Arm9VM *vm);
+extern void arm9_blk_10008fc3(Arm9VM *vm);
+extern void arm9_blk_10008fc5(Arm9VM *vm);
+extern void arm9_blk_10009e75(Arm9VM *vm);
+extern void arm9_blk_10009e87(Arm9VM *vm);
+extern void arm9_blk_10009e91(Arm9VM *vm);
+extern void arm9_blk_10009ea1(Arm9VM *vm);
+extern void arm9_blk_10009eb7(Arm9VM *vm);
+extern void arm9_blk_1000dfbb(Arm9VM *vm);
+extern void arm9_blk_1000e075(Arm9VM *vm);
+extern void arm9_blk_1000e0e5(Arm9VM *vm);
+extern void arm9_blk_1000e10d(Arm9VM *vm);
+extern void arm9_blk_1000ff55(Arm9VM *vm);
+extern void arm9_blk_1000ffe7(Arm9VM *vm);
+extern void arm9_blk_10010077(Arm9VM *vm);
+extern void arm9_blk_1001156b(Arm9VM *vm);
+extern void arm9_blk_1001158f(Arm9VM *vm);
+extern void arm9_blk_1001159f(Arm9VM *vm);
+extern void arm9_blk_100115b9(Arm9VM *vm);
+extern void arm9_blk_10011831(Arm9VM *vm);
+extern void arm9_blk_10011b41(Arm9VM *vm);
+extern void arm9_blk_10011b4b(Arm9VM *vm);
+extern void arm9_blk_10011ba5(Arm9VM *vm);
+extern void arm9_blk_10011c1b(Arm9VM *vm);
+extern void arm9_blk_10011c2d(Arm9VM *vm);
+extern void arm9_blk_10011c93(Arm9VM *vm);
+extern void arm9_blk_10011edf(Arm9VM *vm);
+extern void arm9_blk_10011f6d(Arm9VM *vm);
+extern void arm9_blk_100125fd(Arm9VM *vm);
+extern void arm9_blk_10012609(Arm9VM *vm);
+extern void arm9_blk_10012635(Arm9VM *vm);
+extern void arm9_blk_10012661(Arm9VM *vm);
+extern void arm9_blk_10012675(Arm9VM *vm);
+extern void arm9_blk_10012909(Arm9VM *vm);
+extern void arm9_blk_1001299d(Arm9VM *vm);
+extern void arm9_blk_100129b5(Arm9VM *vm);
+extern void arm9_blk_10012a73(Arm9VM *vm);
+extern void arm9_blk_10013029(Arm9VM *vm);
+extern void arm9_blk_1001380b(Arm9VM *vm);
+extern void arm9_blk_10013813(Arm9VM *vm);
+extern void arm9_blk_1001386d(Arm9VM *vm);
+extern void arm9_blk_1001386f(Arm9VM *vm);
+extern void arm9_blk_10013933(Arm9VM *vm);
+extern void arm9_blk_10013949(Arm9VM *vm);
+extern void arm9_blk_10013b79(Arm9VM *vm);
+extern void arm9_blk_10013b83(Arm9VM *vm);
+extern void arm9_blk_10013beb(Arm9VM *vm);
+extern void arm9_blk_10013d8d(Arm9VM *vm);
+extern void arm9_blk_10013fbd(Arm9VM *vm);
+extern void arm9_blk_100140b9(Arm9VM *vm);
+extern void arm9_blk_100140dd(Arm9VM *vm);
+extern void arm9_blk_100140e7(Arm9VM *vm);
+extern void arm9_blk_1001417d(Arm9VM *vm);
+extern void arm9_blk_1001419d(Arm9VM *vm);
+extern void arm9_blk_100141ef(Arm9VM *vm);
+extern void arm9_blk_10014233(Arm9VM *vm);
+extern void arm9_blk_10014295(Arm9VM *vm);
+extern void arm9_blk_1001433f(Arm9VM *vm);
+extern void arm9_blk_10014423(Arm9VM *vm);
+extern void arm9_blk_1001444f(Arm9VM *vm);
+extern void arm9_blk_10014485(Arm9VM *vm);
+extern void arm9_blk_100144a9(Arm9VM *vm);
+extern void arm9_blk_100144c9(Arm9VM *vm);
+extern void arm9_blk_100144f3(Arm9VM *vm);
+extern void arm9_blk_10014509(Arm9VM *vm);
+extern void arm9_blk_10014523(Arm9VM *vm);
+extern void arm9_blk_10014593(Arm9VM *vm);
+extern void arm9_blk_10015a15(Arm9VM *vm);
+extern void arm9_blk_10015c23(Arm9VM *vm);
+extern void arm9_blk_10015e1b(Arm9VM *vm);
+extern void arm9_blk_10015e51(Arm9VM *vm);
+extern void arm9_blk_10015e5d(Arm9VM *vm);
+extern void arm9_blk_10015e97(Arm9VM *vm);
+extern void arm9_blk_10015ecf(Arm9VM *vm);
+extern void arm9_blk_10015eeb(Arm9VM *vm);
+extern void arm9_blk_10015f15(Arm9VM *vm);
+extern void arm9_blk_10015f61(Arm9VM *vm);
+extern void arm9_blk_100163bf(Arm9VM *vm);
+extern void arm9_blk_100163c9(Arm9VM *vm);
+extern void arm9_blk_100163d3(Arm9VM *vm);
+extern void arm9_blk_10016471(Arm9VM *vm);
+extern void arm9_blk_1001647d(Arm9VM *vm);
+extern void arm9_blk_100164ed(Arm9VM *vm);
+extern void arm9_blk_100164f1(Arm9VM *vm);
+extern void arm9_blk_100165c3(Arm9VM *vm);
+extern void arm9_blk_100165e9(Arm9VM *vm);
+extern void arm9_blk_100165f9(Arm9VM *vm);
+extern void arm9_blk_10016617(Arm9VM *vm);
+extern void arm9_blk_1001662b(Arm9VM *vm);
+extern void arm9_blk_1001a4d5(Arm9VM *vm);
+extern void arm9_blk_1001a509(Arm9VM *vm);
+extern void arm9_blk_1001a529(Arm9VM *vm);
+extern void arm9_blk_1001a531(Arm9VM *vm);
+extern void arm9_blk_1001a545(Arm9VM *vm);
+extern void arm9_blk_1001a563(Arm9VM *vm);
+extern void arm9_blk_1001a575(Arm9VM *vm);
+extern void arm9_blk_1001a5df(Arm9VM *vm);
+extern void arm9_blk_1001a64f(Arm9VM *vm);
+extern void arm9_blk_1001a691(Arm9VM *vm);
+extern void arm9_blk_1001a6a9(Arm9VM *vm);
+extern void arm9_blk_1001a6bd(Arm9VM *vm);
+extern void arm9_blk_1001a6d1(Arm9VM *vm);
+extern void arm9_blk_1001a731(Arm9VM *vm);
+extern void arm9_blk_1001a737(Arm9VM *vm);
+extern void arm9_blk_1001a80f(Arm9VM *vm);
+extern void arm9_blk_1001a81f(Arm9VM *vm);
+extern void arm9_blk_1001a827(Arm9VM *vm);
+extern void arm9_blk_1001a82f(Arm9VM *vm);
+extern void arm9_blk_1001a839(Arm9VM *vm);
+extern void arm9_blk_1001a83d(Arm9VM *vm);
+extern void arm9_blk_1001a857(Arm9VM *vm);
+extern void arm9_blk_1001a85d(Arm9VM *vm);
+extern void arm9_blk_1001a879(Arm9VM *vm);
+extern void arm9_blk_1001a895(Arm9VM *vm);
+extern void arm9_blk_1001a951(Arm9VM *vm);
+extern void arm9_blk_1001a96b(Arm9VM *vm);
+extern void arm9_blk_1001a975(Arm9VM *vm);
+extern void arm9_blk_1001a989(Arm9VM *vm);
+extern void arm9_blk_1001a99d(Arm9VM *vm);
+extern void arm9_blk_1001a9c9(Arm9VM *vm);
+extern void arm9_blk_1001aaa3(Arm9VM *vm);
+extern void arm9_blk_1001aac3(Arm9VM *vm);
+extern void arm9_blk_1001aadd(Arm9VM *vm);
+extern void arm9_blk_1001aae3(Arm9VM *vm);
+extern void arm9_blk_1001ab0d(Arm9VM *vm);
+extern void arm9_blk_1001b7bd(Arm9VM *vm);
+extern void arm9_blk_1001b8d7(Arm9VM *vm);
+extern void arm9_blk_1001bf6d(Arm9VM *vm);
+extern void arm9_blk_1001c3c3(Arm9VM *vm);
+extern void arm9_blk_1001c7f1(Arm9VM *vm);
+extern void arm9_blk_1001c805(Arm9VM *vm);
+extern void arm9_blk_1001c90f(Arm9VM *vm);
+extern void arm9_blk_1001c993(Arm9VM *vm);
+extern void arm9_blk_1001ca25(Arm9VM *vm);
+extern void arm9_blk_1001cd91(Arm9VM *vm);
+extern void arm9_blk_1001e62d(Arm9VM *vm);
+extern void arm9_blk_1001e681(Arm9VM *vm);
+extern void arm9_blk_1001e6d7(Arm9VM *vm);
+extern void arm9_blk_1001e6f5(Arm9VM *vm);
+extern void arm9_blk_1001eae1(Arm9VM *vm);
+extern void arm9_blk_1001eb0f(Arm9VM *vm);
+extern void arm9_blk_1001ebcb(Arm9VM *vm);
+extern void arm9_blk_1001eda1(Arm9VM *vm);
+extern void arm9_blk_1001ef41(Arm9VM *vm);
+extern void arm9_blk_1001f027(Arm9VM *vm);
+extern void arm9_blk_1001f08f(Arm9VM *vm);
+extern void arm9_blk_1001f0b5(Arm9VM *vm);
+extern void arm9_blk_1001f17b(Arm9VM *vm);
+extern void arm9_blk_1001f1bb(Arm9VM *vm);
+extern void arm9_blk_1001f1ef(Arm9VM *vm);
+extern void arm9_blk_1001f3ed(Arm9VM *vm);
+extern void arm9_blk_1001f44f(Arm9VM *vm);
+extern void arm9_blk_1001f475(Arm9VM *vm);
+extern void arm9_blk_1001f4ad(Arm9VM *vm);
+extern void arm9_blk_1001f577(Arm9VM *vm);
+extern void arm9_blk_1001f5c5(Arm9VM *vm);
+extern void arm9_blk_1001f80f(Arm9VM *vm);
+extern void arm9_blk_1001f843(Arm9VM *vm);
+extern void arm9_blk_1001fcc3(Arm9VM *vm);
+extern void arm9_blk_1001fccf(Arm9VM *vm);
+extern void arm9_blk_1001fd29(Arm9VM *vm);
+extern void arm9_blk_1001fd43(Arm9VM *vm);
+extern void arm9_blk_1001fd61(Arm9VM *vm);
+extern void arm9_blk_1001fd75(Arm9VM *vm);
+extern void arm9_blk_1001fd91(Arm9VM *vm);
+extern void arm9_blk_1001fdd9(Arm9VM *vm);
+extern void arm9_blk_1001fe1f(Arm9VM *vm);
+extern void arm9_blk_1001fe31(Arm9VM *vm);
+extern void arm9_blk_1001fe49(Arm9VM *vm);
+extern void arm9_blk_1001fe5f(Arm9VM *vm);
+extern void arm9_blk_100213e9(Arm9VM *vm);
+extern void arm9_blk_10024017(Arm9VM *vm);
+extern void arm9_blk_1002402f(Arm9VM *vm);
+extern void arm9_blk_1002403f(Arm9VM *vm);
+extern void arm9_blk_10024049(Arm9VM *vm);
+extern void arm9_blk_10026249(Arm9VM *vm);
+extern void arm9_blk_1002632d(Arm9VM *vm);
+extern void arm9_blk_10026577(Arm9VM *vm);
+extern void arm9_blk_10026581(Arm9VM *vm);
+extern void arm9_blk_10028c07(Arm9VM *vm);
+extern void arm9_blk_10028ddd(Arm9VM *vm);
+extern void arm9_blk_10028e15(Arm9VM *vm);
+extern void arm9_blk_10028eb5(Arm9VM *vm);
+extern void arm9_blk_10028f33(Arm9VM *vm);
+extern void arm9_blk_10028f43(Arm9VM *vm);
+extern void arm9_blk_10028faf(Arm9VM *vm);
+extern void arm9_blk_1002900d(Arm9VM *vm);
+extern void arm9_blk_1002903b(Arm9VM *vm);
+extern void arm9_blk_10029077(Arm9VM *vm);
+extern void arm9_blk_10029089(Arm9VM *vm);
+extern void arm9_blk_100290ab(Arm9VM *vm);
+extern void arm9_blk_100290dd(Arm9VM *vm);
+extern void arm9_blk_10029107(Arm9VM *vm);
+extern void arm9_blk_100291cb(Arm9VM *vm);
+extern void arm9_blk_10029361(Arm9VM *vm);
+extern void arm9_blk_1002a0cd(Arm9VM *vm);
+extern void arm9_blk_1002a12f(Arm9VM *vm);
+extern void arm9_blk_1002a1e9(Arm9VM *vm);
+extern void arm9_blk_1002a259(Arm9VM *vm);
+extern void arm9_blk_1002a277(Arm9VM *vm);
+extern void arm9_blk_1002a28b(Arm9VM *vm);
+extern void arm9_blk_1002a38f(Arm9VM *vm);
+extern void arm9_blk_1002a4a7(Arm9VM *vm);
+extern void arm9_blk_1002a4dd(Arm9VM *vm);
+extern void arm9_blk_1002cbe1(Arm9VM *vm);
+extern void arm9_blk_1002cc91(Arm9VM *vm);
+extern void arm9_blk_1002ccbd(Arm9VM *vm);
+extern void arm9_blk_1002ccef(Arm9VM *vm);
+extern void arm9_blk_1002cd03(Arm9VM *vm);
+extern void arm9_blk_1002cf85(Arm9VM *vm);
+extern void arm9_blk_1002cf8f(Arm9VM *vm);
+extern void arm9_blk_1002cfeb(Arm9VM *vm);
+extern void arm9_blk_1002cff5(Arm9VM *vm);
+extern void arm9_blk_1002d29b(Arm9VM *vm);
+extern void arm9_blk_1002d363(Arm9VM *vm);
+extern void arm9_blk_1002d47b(Arm9VM *vm);
+extern void arm9_blk_1002d4e7(Arm9VM *vm);
+extern void arm9_blk_1002d5eb(Arm9VM *vm);
+extern void arm9_blk_1002d671(Arm9VM *vm);
+extern void arm9_blk_1002d793(Arm9VM *vm);
+extern void arm9_blk_1002dad5(Arm9VM *vm);
+extern void arm9_blk_1002dbe5(Arm9VM *vm);
+extern void arm9_blk_1002dc51(Arm9VM *vm);
+extern void arm9_blk_1002dd4d(Arm9VM *vm);
+extern void arm9_blk_1002ddd3(Arm9VM *vm);
+extern void arm9_blk_1002def7(Arm9VM *vm);
+extern void arm9_blk_1002e2cb(Arm9VM *vm);
+extern void arm9_blk_1002e2eb(Arm9VM *vm);
+extern void arm9_blk_1002e2f7(Arm9VM *vm);
+extern void arm9_blk_1002e309(Arm9VM *vm);
+extern void arm9_blk_1002e43d(Arm9VM *vm);
+extern void arm9_blk_1002e447(Arm9VM *vm);
+extern void arm9_blk_1002e457(Arm9VM *vm);
+extern void arm9_blk_1002e4c7(Arm9VM *vm);
+extern void arm9_blk_1002e537(Arm9VM *vm);
+extern void arm9_blk_1002e633(Arm9VM *vm);
+extern void arm9_blk_1002eacf(Arm9VM *vm);
+extern void arm9_blk_1002eb61(Arm9VM *vm);
+extern void arm9_blk_1002ebd5(Arm9VM *vm);
+extern void arm9_blk_1002ec09(Arm9VM *vm);
+extern void arm9_blk_1002ec49(Arm9VM *vm);
+extern void arm9_blk_1002ec81(Arm9VM *vm);
+extern void arm9_blk_1002ecb9(Arm9VM *vm);
+extern void arm9_blk_1002eced(Arm9VM *vm);
+extern void arm9_blk_1002ed1f(Arm9VM *vm);
+extern void arm9_blk_1002ed49(Arm9VM *vm);
+extern void arm9_blk_1002ed7d(Arm9VM *vm);
+extern void arm9_blk_1002ed85(Arm9VM *vm);
+extern void arm9_blk_1002ed91(Arm9VM *vm);
+extern void arm9_blk_1002ee53(Arm9VM *vm);
+extern void arm9_blk_1002eead(Arm9VM *vm);
+extern void arm9_blk_1002eecf(Arm9VM *vm);
+extern void arm9_blk_1002ef21(Arm9VM *vm);
+extern void arm9_blk_1002ef3f(Arm9VM *vm);
+extern void arm9_blk_1002ef47(Arm9VM *vm);
+extern void arm9_blk_1002ef8f(Arm9VM *vm);
+extern void arm9_blk_1002efa1(Arm9VM *vm);
+extern void arm9_blk_1002efd7(Arm9VM *vm);
+extern void arm9_blk_1002eff5(Arm9VM *vm);
+extern void arm9_blk_1002f02d(Arm9VM *vm);
+extern void arm9_blk_1002f05d(Arm9VM *vm);
+extern void arm9_blk_1002f07b(Arm9VM *vm);
+extern void arm9_blk_1002f0a7(Arm9VM *vm);
+extern void arm9_blk_1002f0bf(Arm9VM *vm);
+extern void arm9_blk_1002f0cb(Arm9VM *vm);
+extern void arm9_blk_1002f0ed(Arm9VM *vm);
+extern void arm9_blk_1002f1a3(Arm9VM *vm);
+extern void arm9_blk_1002f1b1(Arm9VM *vm);
+extern void arm9_blk_1002fb23(Arm9VM *vm);
+extern void arm9_blk_1002fb7b(Arm9VM *vm);
+extern void arm9_blk_1002fba1(Arm9VM *vm);
+extern void arm9_blk_100300f5(Arm9VM *vm);
+extern void arm9_blk_10030101(Arm9VM *vm);
+extern void arm9_blk_1003010f(Arm9VM *vm);
+extern void arm9_blk_10030119(Arm9VM *vm);
+extern void arm9_blk_10030159(Arm9VM *vm);
+extern void arm9_blk_10030197(Arm9VM *vm);
+extern void arm9_blk_1003019f(Arm9VM *vm);
+extern void arm9_blk_1003020d(Arm9VM *vm);
+extern void arm9_blk_10030235(Arm9VM *vm);
+extern void arm9_blk_100307e3(Arm9VM *vm);
+extern void arm9_blk_100307f1(Arm9VM *vm);
+extern void arm9_blk_10030831(Arm9VM *vm);
+extern void arm9_blk_10030875(Arm9VM *vm);
+extern void arm9_blk_100308d1(Arm9VM *vm);
+extern void arm9_blk_1003094b(Arm9VM *vm);
+extern void arm9_blk_10030ae7(Arm9VM *vm);
+extern void arm9_blk_10030b53(Arm9VM *vm);
+extern void arm9_blk_10030b7f(Arm9VM *vm);
+extern void arm9_blk_10030b91(Arm9VM *vm);
+extern void arm9_blk_1003102f(Arm9VM *vm);
+extern void arm9_blk_1003105b(Arm9VM *vm);
+extern void arm9_blk_100310a5(Arm9VM *vm);
+extern void arm9_blk_100310f7(Arm9VM *vm);
+extern void arm9_blk_100311c7(Arm9VM *vm);
+extern void arm9_blk_1003120b(Arm9VM *vm);
+extern void arm9_blk_10031e31(Arm9VM *vm);
+extern void arm9_blk_10031e83(Arm9VM *vm);
+extern void arm9_blk_10032a01(Arm9VM *vm);
+extern void arm9_blk_10032a4f(Arm9VM *vm);
+extern void arm9_blk_10032a69(Arm9VM *vm);
+extern void arm9_blk_10032a9d(Arm9VM *vm);
+extern void arm9_blk_10032adf(Arm9VM *vm);
+extern void arm9_blk_10032ae7(Arm9VM *vm);
+extern void arm9_blk_10032b77(Arm9VM *vm);
+extern void arm9_blk_10032ce9(Arm9VM *vm);
+extern void arm9_blk_10032d53(Arm9VM *vm);
+extern void arm9_blk_10032dc7(Arm9VM *vm);
+extern void arm9_blk_10032dd1(Arm9VM *vm);
+extern void arm9_blk_10033f3d(Arm9VM *vm);
+extern void arm9_blk_10033fa9(Arm9VM *vm);
+extern void arm9_blk_10034027(Arm9VM *vm);
+extern void arm9_blk_10034057(Arm9VM *vm);
+extern void arm9_blk_10034091(Arm9VM *vm);
+extern void arm9_blk_100340b9(Arm9VM *vm);
+extern void arm9_blk_100340c7(Arm9VM *vm);
+extern void arm9_blk_100340d1(Arm9VM *vm);
+extern void arm9_blk_100340e1(Arm9VM *vm);
+extern void arm9_blk_100340f5(Arm9VM *vm);
+extern void arm9_blk_10034113(Arm9VM *vm);
+extern void arm9_blk_10034137(Arm9VM *vm);
+extern void arm9_blk_100341d7(Arm9VM *vm);
+extern void arm9_blk_100341df(Arm9VM *vm);
+extern void arm9_blk_1003420d(Arm9VM *vm);
+extern void arm9_blk_1003421b(Arm9VM *vm);
+extern void arm9_blk_1003425d(Arm9VM *vm);
+extern void arm9_blk_10034277(Arm9VM *vm);
+extern void arm9_blk_10034295(Arm9VM *vm);
+extern void arm9_blk_100342ad(Arm9VM *vm);
+extern void arm9_blk_100342f3(Arm9VM *vm);
+extern void arm9_blk_10034303(Arm9VM *vm);
+extern void arm9_blk_1003d869(Arm9VM *vm);
+extern void arm9_blk_1003d96b(Arm9VM *vm);
+extern void arm9_blk_1003df2d(Arm9VM *vm);
+extern void arm9_blk_1003df3d(Arm9VM *vm);
+extern void arm9_blk_1003df67(Arm9VM *vm);
+extern void arm9_blk_1003e047(Arm9VM *vm);
+extern void arm9_blk_1003e0cb(Arm9VM *vm);
+extern void arm9_blk_1003e141(Arm9VM *vm);
+extern void arm9_blk_1003e19f(Arm9VM *vm);
+extern void arm9_blk_1003fa63(Arm9VM *vm);
+extern void arm9_blk_1003fa95(Arm9VM *vm);
+extern void arm9_blk_1003fac1(Arm9VM *vm);
+extern void arm9_blk_1003fb17(Arm9VM *vm);
+extern void arm9_blk_1003fb35(Arm9VM *vm);
+extern void arm9_blk_1003ff11(Arm9VM *vm);
+extern void arm9_blk_1003ff1b(Arm9VM *vm);
+extern void arm9_blk_1003ff49(Arm9VM *vm);
+extern void arm9_blk_1003ffb9(Arm9VM *vm);
+extern void arm9_blk_10040005(Arm9VM *vm);
+extern void arm9_blk_10040011(Arm9VM *vm);
+extern void arm9_blk_10040019(Arm9VM *vm);
+extern void arm9_blk_100401db(Arm9VM *vm);
+extern void arm9_blk_100402ff(Arm9VM *vm);
+extern void arm9_blk_100403e5(Arm9VM *vm);
+extern void arm9_blk_1004044d(Arm9VM *vm);
+extern void arm9_blk_1004052d(Arm9VM *vm);
+extern void arm9_blk_10040563(Arm9VM *vm);
+extern void arm9_blk_10040575(Arm9VM *vm);
+extern void arm9_blk_1004058d(Arm9VM *vm);
+extern void arm9_blk_100405f5(Arm9VM *vm);
+extern void arm9_blk_100407e3(Arm9VM *vm);
+extern void arm9_blk_100407f7(Arm9VM *vm);
+extern void arm9_blk_10040853(Arm9VM *vm);
+extern void arm9_blk_1004087f(Arm9VM *vm);
+extern void arm9_blk_100408b7(Arm9VM *vm);
+extern void arm9_blk_10040989(Arm9VM *vm);
+extern void arm9_blk_100409d7(Arm9VM *vm);
+extern void arm9_blk_10040c17(Arm9VM *vm);
+extern void arm9_blk_10040c49(Arm9VM *vm);
+extern void arm9_blk_10040dbf(Arm9VM *vm);
+extern void arm9_blk_10040dcb(Arm9VM *vm);
+extern void arm9_blk_10040e25(Arm9VM *vm);
+extern void arm9_blk_10040e4d(Arm9VM *vm);
+extern void arm9_blk_10040e5d(Arm9VM *vm);
+extern void arm9_blk_10040e71(Arm9VM *vm);
+extern void arm9_blk_10040e8d(Arm9VM *vm);
+extern void arm9_blk_10040ed5(Arm9VM *vm);
+extern void arm9_blk_10040ef1(Arm9VM *vm);
+extern void arm9_blk_100410bd(Arm9VM *vm);
+extern void arm9_blk_100410c7(Arm9VM *vm);
+extern void arm9_blk_100800b7(Arm9VM *vm);
+extern void arm9_blk_100800c9(Arm9VM *vm);
+extern void arm9_blk_100800f3(Arm9VM *vm);
+extern void arm9_blk_1008011d(Arm9VM *vm);
+extern void arm9_blk_10080147(Arm9VM *vm);
+extern void arm9_blk_10080171(Arm9VM *vm);
+extern void arm9_blk_100802df(Arm9VM *vm);
+extern void arm9_blk_100804a3(Arm9VM *vm);
+extern void arm9_blk_100804e1(Arm9VM *vm);
+extern void arm9_blk_10081633(Arm9VM *vm);
+extern void arm9_blk_1008163d(Arm9VM *vm);
+extern void arm9_blk_10081649(Arm9VM *vm);
+extern void arm9_blk_100816f1(Arm9VM *vm);
+extern void arm9_blk_1008175b(Arm9VM *vm);
+extern void arm9_blk_10081777(Arm9VM *vm);
+extern void arm9_blk_100817bf(Arm9VM *vm);
+extern void arm9_blk_100817cd(Arm9VM *vm);
+extern void arm9_blk_100818af(Arm9VM *vm);
+extern void arm9_blk_100818d9(Arm9VM *vm);
+extern void arm9_blk_1008241b(Arm9VM *vm);
+extern void arm9_blk_10084f83(Arm9VM *vm);
+extern void arm9_blk_10084fb3(Arm9VM *vm);
+extern void arm9_blk_10084ff1(Arm9VM *vm);
+extern void arm9_blk_1008dca3(Arm9VM *vm);
+extern void arm9_blk_1008dcad(Arm9VM *vm);
+extern void arm9_blk_10096595(Arm9VM *vm);
+extern void arm9_blk_100965bb(Arm9VM *vm);
+extern void arm9_blk_100965e5(Arm9VM *vm);
+extern void arm9_blk_100965f7(Arm9VM *vm);
+extern void arm9_blk_10096689(Arm9VM *vm);
+extern void arm9_blk_1009b71b(Arm9VM *vm);
+extern void arm9_blk_1009b77d(Arm9VM *vm);
+extern void arm9_blk_1009dbb7(Arm9VM *vm);
+extern void arm9_blk_1009dd05(Arm9VM *vm);
+extern void arm9_blk_1009dd07(Arm9VM *vm);
+extern void arm9_blk_1009dd3d(Arm9VM *vm);
+extern void arm9_blk_100a5385(Arm9VM *vm);
+extern void arm9_blk_100a5395(Arm9VM *vm);
+extern void arm9_blk_100a53db(Arm9VM *vm);
+extern void arm9_blk_100a53e3(Arm9VM *vm);
+extern void arm9_blk_100a66dd(Arm9VM *vm);
+extern void arm9_blk_100a6973(Arm9VM *vm);
+extern void arm9_blk_100a69a7(Arm9VM *vm);
+extern void arm9_blk_100a6f11(Arm9VM *vm);
+extern void arm9_blk_100a6f4f(Arm9VM *vm);
+extern void arm9_blk_100a6f55(Arm9VM *vm);
+extern void arm9_blk_100a6f91(Arm9VM *vm);
+extern void arm9_blk_100a6fb3(Arm9VM *vm);
+extern void arm9_blk_100a6fe5(Arm9VM *vm);
+extern void arm9_blk_100a6ff9(Arm9VM *vm);
+extern void arm9_blk_100a700d(Arm9VM *vm);
+extern void arm9_blk_100a703b(Arm9VM *vm);
+extern void arm9_blk_100a7059(Arm9VM *vm);
+extern void arm9_blk_100a7079(Arm9VM *vm);
+extern void arm9_blk_100a70ad(Arm9VM *vm);
+extern void arm9_blk_100a70e9(Arm9VM *vm);
+extern void arm9_blk_100a70ff(Arm9VM *vm);
+extern void arm9_blk_100a742d(Arm9VM *vm);
+extern void arm9_blk_100a743d(Arm9VM *vm);
+extern void arm9_blk_100a744b(Arm9VM *vm);
+extern void arm9_blk_100a748b(Arm9VM *vm);
+extern void arm9_blk_100a7577(Arm9VM *vm);
+extern void arm9_blk_100a7593(Arm9VM *vm);
+extern void arm9_blk_100a75a9(Arm9VM *vm);
+extern void arm9_blk_100a75f7(Arm9VM *vm);
+extern void arm9_blk_100a7659(Arm9VM *vm);
+extern void arm9_blk_100a76a1(Arm9VM *vm);
+extern void arm9_blk_100a76df(Arm9VM *vm);
+extern void arm9_blk_100a7715(Arm9VM *vm);
+extern void arm9_blk_100a7735(Arm9VM *vm);
+extern void arm9_blk_100a7759(Arm9VM *vm);
+extern void arm9_blk_100a7765(Arm9VM *vm);
+extern void arm9_blk_100a8b3b(Arm9VM *vm);
+extern void arm9_blk_100a8b45(Arm9VM *vm);
+extern void arm9_blk_100a8bdf(Arm9VM *vm);
+extern void arm9_blk_100b10d5(Arm9VM *vm);
+extern void arm9_blk_100b12df(Arm9VM *vm);
+extern void arm9_blk_100b1447(Arm9VM *vm);
+extern void arm9_blk_100b1455(Arm9VM *vm);
+extern void arm9_blk_100b14a9(Arm9VM *vm);
+extern void arm9_blk_100b14d1(Arm9VM *vm);
+extern void arm9_blk_100b14df(Arm9VM *vm);
+extern void arm9_blk_100b179f(Arm9VM *vm);
+extern void arm9_blk_100b17b5(Arm9VM *vm);
+extern void arm9_blk_100b1859(Arm9VM *vm);
+extern void arm9_blk_100b186d(Arm9VM *vm);
+extern void arm9_blk_100b18a5(Arm9VM *vm);
+extern void arm9_blk_100b18c3(Arm9VM *vm);
+extern void arm9_blk_100b18dd(Arm9VM *vm);
+extern void arm9_blk_100b1b83(Arm9VM *vm);
+extern void arm9_blk_100b1b91(Arm9VM *vm);
+extern void arm9_blk_100b1d71(Arm9VM *vm);
+extern void arm9_blk_100b22ed(Arm9VM *vm);
+extern void arm9_blk_100b4a3d(Arm9VM *vm);
+extern void arm9_blk_100b4a65(Arm9VM *vm);
+extern void arm9_blk_100b6b33(Arm9VM *vm);
+extern void arm9_blk_100b6b35(Arm9VM *vm);
+extern void arm9_blk_100ba239(Arm9VM *vm);
+extern void arm9_blk_100ba23b(Arm9VM *vm);
+extern void arm9_blk_100ba385(Arm9VM *vm);
+extern void arm9_blk_100bb3c5(Arm9VM *vm);
+extern void arm9_blk_101035bc(Arm9VM *vm);
+extern void arm9_blk_10103638(Arm9VM *vm);
+extern void arm9_blk_10103678(Arm9VM *vm);
+extern void arm9_blk_101038e8(Arm9VM *vm);
+extern void arm9_blk_00000068(Arm9VM *vm);
+extern void arm9_blk_0000023c(Arm9VM *vm);
+extern void arm9_blk_00001c40(Arm9VM *vm);
+extern void arm9_blk_0000284c(Arm9VM *vm);
+extern void arm9_blk_100000eb(Arm9VM *vm);
+extern void arm9_blk_1000071d(Arm9VM *vm);
+extern void arm9_blk_100007cb(Arm9VM *vm);
+extern void arm9_blk_100007df(Arm9VM *vm);
+extern void arm9_blk_10000ce9(Arm9VM *vm);
+extern void arm9_blk_10002239(Arm9VM *vm);
+extern void arm9_blk_10002cd3(Arm9VM *vm);
+extern void arm9_blk_10003c8b(Arm9VM *vm);
+extern void arm9_blk_10003ce1(Arm9VM *vm);
+extern void arm9_blk_1000650f(Arm9VM *vm);
+extern void arm9_blk_100065a1(Arm9VM *vm);
+extern void arm9_blk_100065bb(Arm9VM *vm);
+extern void arm9_blk_10006bb1(Arm9VM *vm);
+extern void arm9_blk_10006bdd(Arm9VM *vm);
+extern void arm9_blk_10006bed(Arm9VM *vm);
+extern void arm9_blk_10007359(Arm9VM *vm);
+extern void arm9_blk_10008fd1(Arm9VM *vm);
+extern void arm9_blk_10008fd3(Arm9VM *vm);
+extern void arm9_blk_10009291(Arm9VM *vm);
+extern void arm9_blk_1000dfc7(Arm9VM *vm);
+extern void arm9_blk_1000e083(Arm9VM *vm);
+extern void arm9_blk_1000e095(Arm9VM *vm);
+extern void arm9_blk_1000e111(Arm9VM *vm);
+extern void arm9_blk_1000e141(Arm9VM *vm);
+extern void arm9_blk_1000ff5d(Arm9VM *vm);
+extern void arm9_blk_1001000d(Arm9VM *vm);
+extern void arm9_blk_100100a9(Arm9VM *vm);
+extern void arm9_blk_100100bd(Arm9VM *vm);
+extern void arm9_blk_1001179f(Arm9VM *vm);
+extern void arm9_blk_1001183f(Arm9VM *vm);
+extern void arm9_blk_1001185f(Arm9VM *vm);
+extern void arm9_blk_10011bb1(Arm9VM *vm);
+extern void arm9_blk_10011bbb(Arm9VM *vm);
+extern void arm9_blk_10011c27(Arm9VM *vm);
+extern void arm9_blk_10011eeb(Arm9VM *vm);
+extern void arm9_blk_10011ef5(Arm9VM *vm);
+extern void arm9_blk_10011f73(Arm9VM *vm);
+extern void arm9_blk_10011f85(Arm9VM *vm);
+extern void arm9_blk_1001260d(Arm9VM *vm);
+extern void arm9_blk_10012681(Arm9VM *vm);
+extern void arm9_blk_10012689(Arm9VM *vm);
+extern void arm9_blk_10012915(Arm9VM *vm);
+extern void arm9_blk_1001291f(Arm9VM *vm);
+extern void arm9_blk_10013881(Arm9VM *vm);
+extern void arm9_blk_1001388b(Arm9VM *vm);
+extern void arm9_blk_10013d95(Arm9VM *vm);
+extern void arm9_blk_10013d9f(Arm9VM *vm);
+extern void arm9_blk_10013fc7(Arm9VM *vm);
+extern void arm9_blk_10013fc9(Arm9VM *vm);
+extern void arm9_blk_100140f5(Arm9VM *vm);
+extern void arm9_blk_100141bf(Arm9VM *vm);
+extern void arm9_blk_100141fd(Arm9VM *vm);
+extern void arm9_blk_10014205(Arm9VM *vm);
+extern void arm9_blk_10014257(Arm9VM *vm);
+extern void arm9_blk_10014263(Arm9VM *vm);
+extern void arm9_blk_100142bb(Arm9VM *vm);
+extern void arm9_blk_10014349(Arm9VM *vm);
+extern void arm9_blk_1001442b(Arm9VM *vm);
+extern void arm9_blk_10014475(Arm9VM *vm);
+extern void arm9_blk_10014531(Arm9VM *vm);
+extern void arm9_blk_1001459d(Arm9VM *vm);
+extern void arm9_blk_10015a23(Arm9VM *vm);
+extern void arm9_blk_10015f39(Arm9VM *vm);
+extern void arm9_blk_10015f67(Arm9VM *vm);
+extern void arm9_blk_10016003(Arm9VM *vm);
+extern void arm9_blk_10016485(Arm9VM *vm);
+extern void arm9_blk_100164fb(Arm9VM *vm);
+extern void arm9_blk_1001652d(Arm9VM *vm);
+extern void arm9_blk_10016647(Arm9VM *vm);
+extern void arm9_blk_1001a4db(Arm9VM *vm);
+extern void arm9_blk_1001a4e1(Arm9VM *vm);
+extern void arm9_blk_1001a5e9(Arm9VM *vm);
+extern void arm9_blk_1001a6a1(Arm9VM *vm);
+extern void arm9_blk_1001a6c7(Arm9VM *vm);
+extern void arm9_blk_1001a6d7(Arm9VM *vm);
+extern void arm9_blk_1001a6e5(Arm9VM *vm);
+extern void arm9_blk_1001a73b(Arm9VM *vm);
+extern void arm9_blk_1001a841(Arm9VM *vm);
+extern void arm9_blk_1001a87f(Arm9VM *vm);
+extern void arm9_blk_1001a887(Arm9VM *vm);
+extern void arm9_blk_1001a8c1(Arm9VM *vm);
+extern void arm9_blk_1001a957(Arm9VM *vm);
+extern void arm9_blk_1001a95f(Arm9VM *vm);
+extern void arm9_blk_1001a981(Arm9VM *vm);
+extern void arm9_blk_1001a9a5(Arm9VM *vm);
+extern void arm9_blk_1001a9d7(Arm9VM *vm);
+extern void arm9_blk_1001aac9(Arm9VM *vm);
+extern void arm9_blk_1001aae9(Arm9VM *vm);
+extern void arm9_blk_1001aaf1(Arm9VM *vm);
+extern void arm9_blk_1001ab1b(Arm9VM *vm);
+extern void arm9_blk_1001ab1f(Arm9VM *vm);
+extern void arm9_blk_1001c7f5(Arm9VM *vm);
+extern void arm9_blk_1001c81b(Arm9VM *vm);
+extern void arm9_blk_1001c825(Arm9VM *vm);
+extern void arm9_blk_1001c979(Arm9VM *vm);
+extern void arm9_blk_1001c9f1(Arm9VM *vm);
+extern void arm9_blk_1001e5ab(Arm9VM *vm);
+extern void arm9_blk_1001e63b(Arm9VM *vm);
+extern void arm9_blk_1001e689(Arm9VM *vm);
+extern void arm9_blk_1001e701(Arm9VM *vm);
+extern void arm9_blk_1001e7ed(Arm9VM *vm);
+extern void arm9_blk_1001eae5(Arm9VM *vm);
+extern void arm9_blk_1001eb5b(Arm9VM *vm);
+extern void arm9_blk_1001edab(Arm9VM *vm);
+extern void arm9_blk_1001edb5(Arm9VM *vm);
+extern void arm9_blk_1001f085(Arm9VM *vm);
+extern void arm9_blk_1001f09d(Arm9VM *vm);
+extern void arm9_blk_1001f1f9(Arm9VM *vm);
+extern void arm9_blk_1001f21b(Arm9VM *vm);
+extern void arm9_blk_1001f47b(Arm9VM *vm);
+extern void arm9_blk_1001f47d(Arm9VM *vm);
+extern void arm9_blk_1001f4b7(Arm9VM *vm);
+extern void arm9_blk_1001f5a9(Arm9VM *vm);
+extern void arm9_blk_1001f5d3(Arm9VM *vm);
+extern void arm9_blk_1001f5e5(Arm9VM *vm);
+extern void arm9_blk_1001f84d(Arm9VM *vm);
+extern void arm9_blk_1001f857(Arm9VM *vm);
+extern void arm9_blk_1001fcd9(Arm9VM *vm);
+extern void arm9_blk_1001fd33(Arm9VM *vm);
+extern void arm9_blk_1001fe67(Arm9VM *vm);
+extern void arm9_blk_1002401b(Arm9VM *vm);
+extern void arm9_blk_1002401f(Arm9VM *vm);
+extern void arm9_blk_10024035(Arm9VM *vm);
+extern void arm9_blk_10028c15(Arm9VM *vm);
+extern void arm9_blk_10028ceb(Arm9VM *vm);
+extern void arm9_blk_10028e5f(Arm9VM *vm);
+extern void arm9_blk_10028ec1(Arm9VM *vm);
+extern void arm9_blk_10028ed9(Arm9VM *vm);
+extern void arm9_blk_10028f99(Arm9VM *vm);
+extern void arm9_blk_10028ffb(Arm9VM *vm);
+extern void arm9_blk_10029043(Arm9VM *vm);
+extern void arm9_blk_10029111(Arm9VM *vm);
+extern void arm9_blk_10029143(Arm9VM *vm);
+extern void arm9_blk_100291d1(Arm9VM *vm);
+extern void arm9_blk_10029449(Arm9VM *vm);
+extern void arm9_blk_1002a0d9(Arm9VM *vm);
+extern void arm9_blk_1002a13b(Arm9VM *vm);
+extern void arm9_blk_1002a1f7(Arm9VM *vm);
+extern void arm9_blk_1002a209(Arm9VM *vm);
+extern void arm9_blk_1002a27b(Arm9VM *vm);
+extern void arm9_blk_1002cb7b(Arm9VM *vm);
+extern void arm9_blk_1002cbed(Arm9VM *vm);
+extern void arm9_blk_1002cce1(Arm9VM *vm);
+extern void arm9_blk_1002cd11(Arm9VM *vm);
+extern void arm9_blk_1002cd31(Arm9VM *vm);
+extern void arm9_blk_1002cff3(Arm9VM *vm);
+extern void arm9_blk_1002cfff(Arm9VM *vm);
+extern void arm9_blk_1002d2a7(Arm9VM *vm);
+extern void arm9_blk_1002d2b1(Arm9VM *vm);
+extern void arm9_blk_1002d367(Arm9VM *vm);
+extern void arm9_blk_1002d39d(Arm9VM *vm);
+extern void arm9_blk_1002d4f1(Arm9VM *vm);
+extern void arm9_blk_1002d5db(Arm9VM *vm);
+extern void arm9_blk_1002d5f5(Arm9VM *vm);
+extern void arm9_blk_1002d67b(Arm9VM *vm);
+extern void arm9_blk_1002d6fb(Arm9VM *vm);
+extern void arm9_blk_1002d79d(Arm9VM *vm);
+extern void arm9_blk_1002dad9(Arm9VM *vm);
+extern void arm9_blk_1002db0d(Arm9VM *vm);
+extern void arm9_blk_1002dc5b(Arm9VM *vm);
+extern void arm9_blk_1002dd3d(Arm9VM *vm);
+extern void arm9_blk_1002dd57(Arm9VM *vm);
+extern void arm9_blk_1002dddd(Arm9VM *vm);
+extern void arm9_blk_1002de5d(Arm9VM *vm);
+extern void arm9_blk_1002df01(Arm9VM *vm);
+extern void arm9_blk_1002e2d3(Arm9VM *vm);
+extern void arm9_blk_1002e30f(Arm9VM *vm);
+extern void arm9_blk_1002e465(Arm9VM *vm);
+extern void arm9_blk_1002e63d(Arm9VM *vm);
+extern void arm9_blk_1002e647(Arm9VM *vm);
+extern void arm9_blk_1002ead7(Arm9VM *vm);
+extern void arm9_blk_1002eb7f(Arm9VM *vm);
+extern void arm9_blk_1002eb89(Arm9VM *vm);
+extern void arm9_blk_1002ebf3(Arm9VM *vm);
+extern void arm9_blk_1002ec27(Arm9VM *vm);
+extern void arm9_blk_1002ec67(Arm9VM *vm);
+extern void arm9_blk_1002ec9f(Arm9VM *vm);
+extern void arm9_blk_1002ecd7(Arm9VM *vm);
+extern void arm9_blk_1002ecf3(Arm9VM *vm);
+extern void arm9_blk_1002ed99(Arm9VM *vm);
+extern void arm9_blk_1002ee71(Arm9VM *vm);
+extern void arm9_blk_1002eeb5(Arm9VM *vm);
+extern void arm9_blk_1002ef51(Arm9VM *vm);
+extern void arm9_blk_1002ef97(Arm9VM *vm);
+extern void arm9_blk_1002efb3(Arm9VM *vm);
+extern void arm9_blk_1002efdf(Arm9VM *vm);
+extern void arm9_blk_1002effd(Arm9VM *vm);
+extern void arm9_blk_1002f003(Arm9VM *vm);
+extern void arm9_blk_1002f04d(Arm9VM *vm);
+extern void arm9_blk_1002f083(Arm9VM *vm);
+extern void arm9_blk_1002fb2f(Arm9VM *vm);
+extern void arm9_blk_1002fb47(Arm9VM *vm);
+extern void arm9_blk_10030121(Arm9VM *vm);
+extern void arm9_blk_100301a7(Arm9VM *vm);
+extern void arm9_blk_1003023d(Arm9VM *vm);
+extern void arm9_blk_1003083b(Arm9VM *vm);
+extern void arm9_blk_10030893(Arm9VM *vm);
+extern void arm9_blk_100310ad(Arm9VM *vm);
+extern void arm9_blk_10031213(Arm9VM *vm);
+extern void arm9_blk_10031e3f(Arm9VM *vm);
+extern void arm9_blk_10031e41(Arm9VM *vm);
+extern void arm9_blk_10031e8f(Arm9VM *vm);
+extern void arm9_blk_10032a0f(Arm9VM *vm);
+extern void arm9_blk_10032aed(Arm9VM *vm);
+extern void arm9_blk_10032aef(Arm9VM *vm);
+extern void arm9_blk_10032b83(Arm9VM *vm);
+extern void arm9_blk_10032cf3(Arm9VM *vm);
+extern void arm9_blk_10032d57(Arm9VM *vm);
+extern void arm9_blk_10032d63(Arm9VM *vm);
+extern void arm9_blk_10033f9f(Arm9VM *vm);
+extern void arm9_blk_10033fb5(Arm9VM *vm);
+extern void arm9_blk_10034031(Arm9VM *vm);
+extern void arm9_blk_10034075(Arm9VM *vm);
+extern void arm9_blk_100340e9(Arm9VM *vm);
+extern void arm9_blk_10034111(Arm9VM *vm);
+extern void arm9_blk_1003411d(Arm9VM *vm);
+extern void arm9_blk_10034155(Arm9VM *vm);
+extern void arm9_blk_1003415d(Arm9VM *vm);
+extern void arm9_blk_100341eb(Arm9VM *vm);
+extern void arm9_blk_10034227(Arm9VM *vm);
+extern void arm9_blk_1003429d(Arm9VM *vm);
+extern void arm9_blk_10034315(Arm9VM *vm);
+extern void arm9_blk_1003c919(Arm9VM *vm);
+extern void arm9_blk_1003df31(Arm9VM *vm);
+extern void arm9_blk_1003df53(Arm9VM *vm);
+extern void arm9_blk_1003df7d(Arm9VM *vm);
+extern void arm9_blk_1003e0b1(Arm9VM *vm);
+extern void arm9_blk_1003e129(Arm9VM *vm);
+extern void arm9_blk_1003fa01(Arm9VM *vm);
+extern void arm9_blk_1003fac9(Arm9VM *vm);
+extern void arm9_blk_1003fb41(Arm9VM *vm);
+extern void arm9_blk_1003fc2d(Arm9VM *vm);
+extern void arm9_blk_1003ff1f(Arm9VM *vm);
+extern void arm9_blk_100401e5(Arm9VM *vm);
+extern void arm9_blk_100401ef(Arm9VM *vm);
+extern void arm9_blk_1004045b(Arm9VM *vm);
+extern void arm9_blk_100405ff(Arm9VM *vm);
+extern void arm9_blk_10040621(Arm9VM *vm);
+extern void arm9_blk_10040885(Arm9VM *vm);
+extern void arm9_blk_10040887(Arm9VM *vm);
+extern void arm9_blk_100408c1(Arm9VM *vm);
+extern void arm9_blk_100409bb(Arm9VM *vm);
+extern void arm9_blk_100409e5(Arm9VM *vm);
+extern void arm9_blk_100409f7(Arm9VM *vm);
+extern void arm9_blk_10040dd5(Arm9VM *vm);
+extern void arm9_blk_10040e2f(Arm9VM *vm);
+extern void arm9_blk_100800bb(Arm9VM *vm);
+extern void arm9_blk_1008036f(Arm9VM *vm);
+extern void arm9_blk_100804a9(Arm9VM *vm);
+extern void arm9_blk_100815cf(Arm9VM *vm);
+extern void arm9_blk_10081651(Arm9VM *vm);
+extern void arm9_blk_100816e7(Arm9VM *vm);
+extern void arm9_blk_100816f9(Arm9VM *vm);
+extern void arm9_blk_10081733(Arm9VM *vm);
+extern void arm9_blk_1008177f(Arm9VM *vm);
+extern void arm9_blk_100817d3(Arm9VM *vm);
+extern void arm9_blk_10082423(Arm9VM *vm);
+extern void arm9_blk_1008242d(Arm9VM *vm);
+extern void arm9_blk_10084fb9(Arm9VM *vm);
+extern void arm9_blk_1009b731(Arm9VM *vm);
+extern void arm9_blk_1009b795(Arm9VM *vm);
+extern void arm9_blk_1009b7a7(Arm9VM *vm);
+extern void arm9_blk_1009dd23(Arm9VM *vm);
+extern void arm9_blk_1009dd2d(Arm9VM *vm);
+extern void arm9_blk_100a53b7(Arm9VM *vm);
+extern void arm9_blk_100a5433(Arm9VM *vm);
+extern void arm9_blk_100a6985(Arm9VM *vm);
+extern void arm9_blk_100a69bd(Arm9VM *vm);
+extern void arm9_blk_100a6e97(Arm9VM *vm);
+extern void arm9_blk_100a6f97(Arm9VM *vm);
+extern void arm9_blk_100a6f99(Arm9VM *vm);
+extern void arm9_blk_100a6fbd(Arm9VM *vm);
+extern void arm9_blk_100a6fc3(Arm9VM *vm);
+extern void arm9_blk_100a7017(Arm9VM *vm);
+extern void arm9_blk_100a701d(Arm9VM *vm);
+extern void arm9_blk_100a7045(Arm9VM *vm);
+extern void arm9_blk_100a7063(Arm9VM *vm);
+extern void arm9_blk_100a7087(Arm9VM *vm);
+extern void arm9_blk_100a70bb(Arm9VM *vm);
+extern void arm9_blk_100a7109(Arm9VM *vm);
+extern void arm9_blk_100a720d(Arm9VM *vm);
+extern void arm9_blk_100a745b(Arm9VM *vm);
+extern void arm9_blk_100a7479(Arm9VM *vm);
+extern void arm9_blk_100a7499(Arm9VM *vm);
+extern void arm9_blk_100a7679(Arm9VM *vm);
+extern void arm9_blk_100a76eb(Arm9VM *vm);
+extern void arm9_blk_100a86bb(Arm9VM *vm);
+extern void arm9_blk_100a8b4d(Arm9VM *vm);
+extern void arm9_blk_100a8b53(Arm9VM *vm);
+extern void arm9_blk_100ae285(Arm9VM *vm);
+extern void arm9_blk_100b10df(Arm9VM *vm);
+extern void arm9_blk_100b12e5(Arm9VM *vm);
+extern void arm9_blk_100b14b3(Arm9VM *vm);
+extern void arm9_blk_100b14b7(Arm9VM *vm);
+extern void arm9_blk_100b17bd(Arm9VM *vm);
+extern void arm9_blk_100b17eb(Arm9VM *vm);
+extern void arm9_blk_100b187d(Arm9VM *vm);
+extern void arm9_blk_100b1ba9(Arm9VM *vm);
+extern void arm9_blk_100b6b3d(Arm9VM *vm);
+extern void arm9_blk_100b6bb7(Arm9VM *vm);
+extern void arm9_blk_100ba245(Arm9VM *vm);
+extern void arm9_blk_100ba2e7(Arm9VM *vm);
+extern void arm9_blk_100badc5(Arm9VM *vm);
+extern void arm9_blk_100bb7ad(Arm9VM *vm);
+extern void arm9_blk_100bb899(Arm9VM *vm);
+extern void arm9_blk_101035c4(Arm9VM *vm);
+extern void arm9_blk_10103650(Arm9VM *vm);
+extern void arm9_blk_101036c8(Arm9VM *vm);
+extern void arm9_blk_10103730(Arm9VM *vm);
+extern void arm9_blk_00000070(Arm9VM *vm);
+extern void arm9_blk_00000120(Arm9VM *vm);
+extern void arm9_blk_00001c68(Arm9VM *vm);
+extern void arm9_blk_0000285c(Arm9VM *vm);
+extern void arm9_blk_00002860(Arm9VM *vm);
+extern void arm9_blk_100000f1(Arm9VM *vm);
+extern void arm9_blk_10003c95(Arm9VM *vm);
+extern void arm9_blk_10006c01(Arm9VM *vm);
+extern void arm9_blk_10006c17(Arm9VM *vm);
+extern void arm9_blk_10006c25(Arm9VM *vm);
+extern void arm9_blk_1000735d(Arm9VM *vm);
+extern void arm9_blk_10008e55(Arm9VM *vm);
+extern void arm9_blk_10008fdb(Arm9VM *vm);
+extern void arm9_blk_10008fe5(Arm9VM *vm);
+extern void arm9_blk_10009c09(Arm9VM *vm);
+extern void arm9_blk_1000e115(Arm9VM *vm);
+extern void arm9_blk_1000e14b(Arm9VM *vm);
+extern void arm9_blk_1000e159(Arm9VM *vm);
+extern void arm9_blk_100117ad(Arm9VM *vm);
+extern void arm9_blk_100117af(Arm9VM *vm);
+extern void arm9_blk_10011a59(Arm9VM *vm);
+extern void arm9_blk_10011bb5(Arm9VM *vm);
+extern void arm9_blk_10011bdf(Arm9VM *vm);
+extern void arm9_blk_10011c07(Arm9VM *vm);
+extern void arm9_blk_10011c2f(Arm9VM *vm);
+extern void arm9_blk_10011eef(Arm9VM *vm);
+extern void arm9_blk_10011f17(Arm9VM *vm);
+extern void arm9_blk_10011f6b(Arm9VM *vm);
+extern void arm9_blk_10011f81(Arm9VM *vm);
+extern void arm9_blk_10011f8d(Arm9VM *vm);
+extern void arm9_blk_10012611(Arm9VM *vm);
+extern void arm9_blk_100126ab(Arm9VM *vm);
+extern void arm9_blk_100126d3(Arm9VM *vm);
+extern void arm9_blk_10012919(Arm9VM *vm);
+extern void arm9_blk_10012941(Arm9VM *vm);
+extern void arm9_blk_10012995(Arm9VM *vm);
+extern void arm9_blk_1001389d(Arm9VM *vm);
+extern void arm9_blk_100138a5(Arm9VM *vm);
+extern void arm9_blk_10013d99(Arm9VM *vm);
+extern void arm9_blk_10013da1(Arm9VM *vm);
+extern void arm9_blk_10013dab(Arm9VM *vm);
+extern void arm9_blk_10013e87(Arm9VM *vm);
+extern void arm9_blk_10013f7d(Arm9VM *vm);
+extern void arm9_blk_100141cb(Arm9VM *vm);
+extern void arm9_blk_100141d7(Arm9VM *vm);
+extern void arm9_blk_1001426f(Arm9VM *vm);
+extern void arm9_blk_100142c9(Arm9VM *vm);
+extern void arm9_blk_100142f3(Arm9VM *vm);
+extern void arm9_blk_10014353(Arm9VM *vm);
+extern void arm9_blk_1001453b(Arm9VM *vm);
+extern void arm9_blk_10015f89(Arm9VM *vm);
+extern void arm9_blk_10016011(Arm9VM *vm);
+extern void arm9_blk_10016051(Arm9VM *vm);
+extern void arm9_blk_1001651b(Arm9VM *vm);
+extern void arm9_blk_10016529(Arm9VM *vm);
+extern void arm9_blk_1001654b(Arm9VM *vm);
+extern void arm9_blk_1001655d(Arm9VM *vm);
+extern void arm9_blk_10016651(Arm9VM *vm);
+extern void arm9_blk_1001a4e7(Arm9VM *vm);
+extern void arm9_blk_1001a4ed(Arm9VM *vm);
+extern void arm9_blk_1001a5f1(Arm9VM *vm);
+extern void arm9_blk_1001a6db(Arm9VM *vm);
+extern void arm9_blk_1001a6eb(Arm9VM *vm);
+extern void arm9_blk_1001a6fd(Arm9VM *vm);
+extern void arm9_blk_1001a847(Arm9VM *vm);
+extern void arm9_blk_1001a84d(Arm9VM *vm);
+extern void arm9_blk_1001a8cf(Arm9VM *vm);
+extern void arm9_blk_1001c7f9(Arm9VM *vm);
+extern void arm9_blk_1001c82f(Arm9VM *vm);
+extern void arm9_blk_1001c83d(Arm9VM *vm);
+extern void arm9_blk_1001c931(Arm9VM *vm);
+extern void arm9_blk_1001c9a9(Arm9VM *vm);
+extern void arm9_blk_1001e70b(Arm9VM *vm);
+extern void arm9_blk_1001eae9(Arm9VM *vm);
+extern void arm9_blk_1001eb7f(Arm9VM *vm);
+extern void arm9_blk_1001ebcd(Arm9VM *vm);
+extern void arm9_blk_1001edaf(Arm9VM *vm);
+extern void arm9_blk_1001edd5(Arm9VM *vm);
+extern void arm9_blk_1001ee23(Arm9VM *vm);
+extern void arm9_blk_1001f0a7(Arm9VM *vm);
+extern void arm9_blk_1001f227(Arm9VM *vm);
+extern void arm9_blk_1001f26d(Arm9VM *vm);
+extern void arm9_blk_1001f285(Arm9VM *vm);
+extern void arm9_blk_1001f4c3(Arm9VM *vm);
+extern void arm9_blk_1001f4c7(Arm9VM *vm);
+extern void arm9_blk_1001f5df(Arm9VM *vm);
+extern void arm9_blk_1001f5e3(Arm9VM *vm);
+extern void arm9_blk_1001f5ef(Arm9VM *vm);
+extern void arm9_blk_1001f6bb(Arm9VM *vm);
+extern void arm9_blk_1001f86f(Arm9VM *vm);
+extern void arm9_blk_1001fd21(Arm9VM *vm);
+extern void arm9_blk_1001fd3b(Arm9VM *vm);
+extern void arm9_blk_10028c75(Arm9VM *vm);
+extern void arm9_blk_10028d5f(Arm9VM *vm);
+extern void arm9_blk_10028e1d(Arm9VM *vm);
+extern void arm9_blk_10028ee7(Arm9VM *vm);
+extern void arm9_blk_10028efd(Arm9VM *vm);
+extern void arm9_blk_10028f5d(Arm9VM *vm);
+extern void arm9_blk_10028fbf(Arm9VM *vm);
+extern void arm9_blk_1002904f(Arm9VM *vm);
+extern void arm9_blk_1002911b(Arm9VM *vm);
+extern void arm9_blk_10029155(Arm9VM *vm);
+extern void arm9_blk_10029179(Arm9VM *vm);
+extern void arm9_blk_100291df(Arm9VM *vm);
+extern void arm9_blk_10029219(Arm9VM *vm);
+extern void arm9_blk_10029459(Arm9VM *vm);
+extern void arm9_blk_1002945b(Arm9VM *vm);
+extern void arm9_blk_1002a0e3(Arm9VM *vm);
+extern void arm9_blk_1002a27f(Arm9VM *vm);
+extern void arm9_blk_1002cf4b(Arm9VM *vm);
+extern void arm9_blk_1002d00b(Arm9VM *vm);
+extern void arm9_blk_1002d2ab(Arm9VM *vm);
+extern void arm9_blk_1002d2d1(Arm9VM *vm);
+extern void arm9_blk_1002d333(Arm9VM *vm);
+extern void arm9_blk_1002d36b(Arm9VM *vm);
+extern void arm9_blk_1002d39b(Arm9VM *vm);
+extern void arm9_blk_1002d4fb(Arm9VM *vm);
+extern void arm9_blk_1002d5ff(Arm9VM *vm);
+extern void arm9_blk_1002d68d(Arm9VM *vm);
+extern void arm9_blk_1002d6c5(Arm9VM *vm);
+extern void arm9_blk_1002d7a9(Arm9VM *vm);
+extern void arm9_blk_1002dadd(Arm9VM *vm);
+extern void arm9_blk_1002dc65(Arm9VM *vm);
+extern void arm9_blk_1002dd61(Arm9VM *vm);
+extern void arm9_blk_1002ddef(Arm9VM *vm);
+extern void arm9_blk_1002de27(Arm9VM *vm);
+extern void arm9_blk_1002df0b(Arm9VM *vm);
+extern void arm9_blk_1002e317(Arm9VM *vm);
+extern void arm9_blk_1002e491(Arm9VM *vm);
+extern void arm9_blk_1002e641(Arm9VM *vm);
+extern void arm9_blk_1002e649(Arm9VM *vm);
+extern void arm9_blk_1002e655(Arm9VM *vm);
+extern void arm9_blk_1002e72d(Arm9VM *vm);
+extern void arm9_blk_1002eae5(Arm9VM *vm);
+extern void arm9_blk_1002eba7(Arm9VM *vm);
+extern void arm9_blk_1002eda1(Arm9VM *vm);
+extern void arm9_blk_1002ef69(Arm9VM *vm);
+extern void arm9_blk_1002f00b(Arm9VM *vm);
+extern void arm9_blk_1002f013(Arm9VM *vm);
+extern void arm9_blk_1002f019(Arm9VM *vm);
+extern void arm9_blk_1002f08b(Arm9VM *vm);
+extern void arm9_blk_1002fb53(Arm9VM *vm);
+extern void arm9_blk_10030245(Arm9VM *vm);
+extern void arm9_blk_100308b1(Arm9VM *vm);
+extern void arm9_blk_10031859(Arm9VM *vm);
+extern void arm9_blk_10032a1b(Arm9VM *vm);
+extern void arm9_blk_10032b97(Arm9VM *vm);
+extern void arm9_blk_10032b9f(Arm9VM *vm);
+extern void arm9_blk_10032da3(Arm9VM *vm);
+extern void arm9_blk_10033fcb(Arm9VM *vm);
+extern void arm9_blk_10034125(Arm9VM *vm);
+extern void arm9_blk_10034163(Arm9VM *vm);
+extern void arm9_blk_10034233(Arm9VM *vm);
+extern void arm9_blk_100342a5(Arm9VM *vm);
+extern void arm9_blk_1003b01b(Arm9VM *vm);
+extern void arm9_blk_1003df87(Arm9VM *vm);
+extern void arm9_blk_1003e069(Arm9VM *vm);
+extern void arm9_blk_1003e0e1(Arm9VM *vm);
+extern void arm9_blk_1003fb4b(Arm9VM *vm);
+extern void arm9_blk_1003fb55(Arm9VM *vm);
+extern void arm9_blk_1003ff23(Arm9VM *vm);
+extern void arm9_blk_100401e9(Arm9VM *vm);
+extern void arm9_blk_1004020f(Arm9VM *vm);
+extern void arm9_blk_1004025d(Arm9VM *vm);
+extern void arm9_blk_10040465(Arm9VM *vm);
+extern void arm9_blk_1004062d(Arm9VM *vm);
+extern void arm9_blk_10040673(Arm9VM *vm);
+extern void arm9_blk_1004068b(Arm9VM *vm);
+extern void arm9_blk_100408cd(Arm9VM *vm);
+extern void arm9_blk_100408d1(Arm9VM *vm);
+extern void arm9_blk_100409f1(Arm9VM *vm);
+extern void arm9_blk_100409f5(Arm9VM *vm);
+extern void arm9_blk_10040a01(Arm9VM *vm);
+extern void arm9_blk_10040acf(Arm9VM *vm);
+extern void arm9_blk_10040e37(Arm9VM *vm);
+extern void arm9_blk_100800bf(Arm9VM *vm);
+extern void arm9_blk_100801b3(Arm9VM *vm);
+extern void arm9_blk_100802e5(Arm9VM *vm);
+extern void arm9_blk_10080373(Arm9VM *vm);
+extern void arm9_blk_100804b1(Arm9VM *vm);
+extern void arm9_blk_100815d7(Arm9VM *vm);
+extern void arm9_blk_100815e3(Arm9VM *vm);
+extern void arm9_blk_10081659(Arm9VM *vm);
+extern void arm9_blk_100816a9(Arm9VM *vm);
+extern void arm9_blk_100817db(Arm9VM *vm);
+extern void arm9_blk_10081ce9(Arm9VM *vm);
+extern void arm9_blk_1009b75f(Arm9VM *vm);
+extern void arm9_blk_1009b7c1(Arm9VM *vm);
+extern void arm9_blk_1009da13(Arm9VM *vm);
+extern void arm9_blk_1009dc77(Arm9VM *vm);
+extern void arm9_blk_100a5441(Arm9VM *vm);
+extern void arm9_blk_100a6ea3(Arm9VM *vm);
+extern void arm9_blk_100a6ec1(Arm9VM *vm);
+extern void arm9_blk_100a7027(Arm9VM *vm);
+extern void arm9_blk_100a7091(Arm9VM *vm);
+extern void arm9_blk_100a70d7(Arm9VM *vm);
+extern void arm9_blk_100a7127(Arm9VM *vm);
+extern void arm9_blk_100a7231(Arm9VM *vm);
+extern void arm9_blk_100a7325(Arm9VM *vm);
+extern void arm9_blk_100a7461(Arm9VM *vm);
+extern void arm9_blk_100a74a5(Arm9VM *vm);
+extern void arm9_blk_100a76f7(Arm9VM *vm);
+extern void arm9_blk_100a86c7(Arm9VM *vm);
+extern void arm9_blk_100a86cb(Arm9VM *vm);
+extern void arm9_blk_100b10e5(Arm9VM *vm);
+extern void arm9_blk_100b14c1(Arm9VM *vm);
+extern void arm9_blk_100b17cb(Arm9VM *vm);
+extern void arm9_blk_100b17f5(Arm9VM *vm);
+extern void arm9_blk_100b6b57(Arm9VM *vm);
+extern void arm9_blk_100b6b6f(Arm9VM *vm);
+extern void arm9_blk_100b7af3(Arm9VM *vm);
+extern void arm9_blk_100ba205(Arm9VM *vm);
+extern void arm9_blk_100ba24d(Arm9VM *vm);
+extern void arm9_blk_100ba26f(Arm9VM *vm);
+extern void arm9_blk_100ba2ef(Arm9VM *vm);
+extern void arm9_blk_100ba311(Arm9VM *vm);
+extern void arm9_blk_100badd7(Arm9VM *vm);
+extern void arm9_blk_100baddb(Arm9VM *vm);
+extern void arm9_blk_100bb7b9(Arm9VM *vm);
+extern void arm9_blk_100bb7bb(Arm9VM *vm);
+extern void arm9_blk_100bb8a7(Arm9VM *vm);
+extern void arm9_blk_100bb8ab(Arm9VM *vm);
+extern void arm9_blk_101035cc(Arm9VM *vm);
+extern void arm9_blk_10103775(Arm9VM *vm);
+extern void arm9_blk_10003c9b(Arm9VM *vm);
+extern void arm9_blk_10008e59(Arm9VM *vm);
+extern void arm9_blk_10008e69(Arm9VM *vm);
+extern void arm9_blk_1000e161(Arm9VM *vm);
+extern void arm9_blk_1000e16b(Arm9VM *vm);
+extern void arm9_blk_100115db(Arm9VM *vm);
+extern void arm9_blk_100117bb(Arm9VM *vm);
+extern void arm9_blk_10011a67(Arm9VM *vm);
+extern void arm9_blk_10011a69(Arm9VM *vm);
+extern void arm9_blk_10011bb9(Arm9VM *vm);
+extern void arm9_blk_10011c53(Arm9VM *vm);
+extern void arm9_blk_10011ca9(Arm9VM *vm);
+extern void arm9_blk_10011ef3(Arm9VM *vm);
+extern void arm9_blk_100126dd(Arm9VM *vm);
+extern void arm9_blk_100126fd(Arm9VM *vm);
+extern void arm9_blk_10012795(Arm9VM *vm);
+extern void arm9_blk_1001291d(Arm9VM *vm);
+extern void arm9_blk_100138b7(Arm9VM *vm);
+extern void arm9_blk_100138c1(Arm9VM *vm);
+extern void arm9_blk_10013d9d(Arm9VM *vm);
+extern void arm9_blk_10013db3(Arm9VM *vm);
+extern void arm9_blk_10013e25(Arm9VM *vm);
+extern void arm9_blk_10013e7f(Arm9VM *vm);
+extern void arm9_blk_10013e8f(Arm9VM *vm);
+extern void arm9_blk_10013eff(Arm9VM *vm);
+extern void arm9_blk_10014301(Arm9VM *vm);
+extern void arm9_blk_10014369(Arm9VM *vm);
+extern void arm9_blk_100143ed(Arm9VM *vm);
+extern void arm9_blk_10014545(Arm9VM *vm);
+extern void arm9_blk_10015f8f(Arm9VM *vm);
+extern void arm9_blk_10015fc9(Arm9VM *vm);
+extern void arm9_blk_1001608d(Arm9VM *vm);
+extern void arm9_blk_10016095(Arm9VM *vm);
+extern void arm9_blk_100160cb(Arm9VM *vm);
+extern void arm9_blk_10016523(Arm9VM *vm);
+extern void arm9_blk_10016555(Arm9VM *vm);
+extern void arm9_blk_100166a5(Arm9VM *vm);
+extern void arm9_blk_1001a5fb(Arm9VM *vm);
+extern void arm9_blk_1001a6df(Arm9VM *vm);
+extern void arm9_blk_1001a6f1(Arm9VM *vm);
+extern void arm9_blk_1001a8db(Arm9VM *vm);
+extern void arm9_blk_1001c845(Arm9VM *vm);
+extern void arm9_blk_1001c84f(Arm9VM *vm);
+extern void arm9_blk_1001e70f(Arm9VM *vm);
+extern void arm9_blk_1001e787(Arm9VM *vm);
+extern void arm9_blk_1001ebd7(Arm9VM *vm);
+extern void arm9_blk_1001ebdf(Arm9VM *vm);
+extern void arm9_blk_1001ec4b(Arm9VM *vm);
+extern void arm9_blk_1001edb3(Arm9VM *vm);
+extern void arm9_blk_1001f291(Arm9VM *vm);
+extern void arm9_blk_1001f313(Arm9VM *vm);
+extern void arm9_blk_1001f5f5(Arm9VM *vm);
+extern void arm9_blk_1001f713(Arm9VM *vm);
+extern void arm9_blk_1001f88b(Arm9VM *vm);
+extern void arm9_blk_1001f891(Arm9VM *vm);
+extern void arm9_blk_10028c2b(Arm9VM *vm);
+extern void arm9_blk_10028c83(Arm9VM *vm);
+extern void arm9_blk_10028d99(Arm9VM *vm);
+extern void arm9_blk_10028f07(Arm9VM *vm);
+extern void arm9_blk_10028f1b(Arm9VM *vm);
+extern void arm9_blk_10029125(Arm9VM *vm);
+extern void arm9_blk_1002919d(Arm9VM *vm);
+extern void arm9_blk_100292df(Arm9VM *vm);
+extern void arm9_blk_10029463(Arm9VM *vm);
+extern void arm9_blk_10029465(Arm9VM *vm);
+extern void arm9_blk_1002a2d5(Arm9VM *vm);
+extern void arm9_blk_1002cf59(Arm9VM *vm);
+extern void arm9_blk_1002cf5b(Arm9VM *vm);
+extern void arm9_blk_1002d00f(Arm9VM *vm);
+extern void arm9_blk_1002d2af(Arm9VM *vm);
+extern void arm9_blk_1002d3cd(Arm9VM *vm);
+extern void arm9_blk_1002d505(Arm9VM *vm);
+extern void arm9_blk_1002d609(Arm9VM *vm);
+extern void arm9_blk_1002d7ad(Arm9VM *vm);
+extern void arm9_blk_1002d7f7(Arm9VM *vm);
+extern void arm9_blk_1002db3b(Arm9VM *vm);
+extern void arm9_blk_1002dc6f(Arm9VM *vm);
+extern void arm9_blk_1002dd6b(Arm9VM *vm);
+extern void arm9_blk_1002df15(Arm9VM *vm);
+extern void arm9_blk_1002e49b(Arm9VM *vm);
+extern void arm9_blk_1002e645(Arm9VM *vm);
+extern void arm9_blk_1002e65f(Arm9VM *vm);
+extern void arm9_blk_1002e72f(Arm9VM *vm);
+extern void arm9_blk_1002e899(Arm9VM *vm);
+extern void arm9_blk_1002eb03(Arm9VM *vm);
+extern void arm9_blk_1002eb0d(Arm9VM *vm);
+extern void arm9_blk_1002ebb9(Arm9VM *vm);
+extern void arm9_blk_1002ef73(Arm9VM *vm);
+extern void arm9_blk_1002ef7d(Arm9VM *vm);
+extern void arm9_blk_100308b5(Arm9VM *vm);
+extern void arm9_blk_10031867(Arm9VM *vm);
+extern void arm9_blk_10031869(Arm9VM *vm);
+extern void arm9_blk_10032baf(Arm9VM *vm);
+extern void arm9_blk_10032bb1(Arm9VM *vm);
+extern void arm9_blk_10032d6f(Arm9VM *vm);
+extern void arm9_blk_10032da9(Arm9VM *vm);
+extern void arm9_blk_1003b027(Arm9VM *vm);
+extern void arm9_blk_1003b02b(Arm9VM *vm);
+extern void arm9_blk_1003df91(Arm9VM *vm);
+extern void arm9_blk_1003dfbf(Arm9VM *vm);
+extern void arm9_blk_1003fb4f(Arm9VM *vm);
+extern void arm9_blk_1003fb7b(Arm9VM *vm);
+extern void arm9_blk_1003fbc5(Arm9VM *vm);
+extern void arm9_blk_100401ed(Arm9VM *vm);
+extern void arm9_blk_10040697(Arm9VM *vm);
+extern void arm9_blk_1004075b(Arm9VM *vm);
+extern void arm9_blk_10040a07(Arm9VM *vm);
+extern void arm9_blk_10040b21(Arm9VM *vm);
+extern void arm9_blk_10080203(Arm9VM *vm);
+extern void arm9_blk_100802eb(Arm9VM *vm);
+extern void arm9_blk_100802ed(Arm9VM *vm);
+extern void arm9_blk_100804b7(Arm9VM *vm);
+extern void arm9_blk_100804bf(Arm9VM *vm);
+extern void arm9_blk_100815ed(Arm9VM *vm);
+extern void arm9_blk_10081661(Arm9VM *vm);
+extern void arm9_blk_10081685(Arm9VM *vm);
+extern void arm9_blk_100817e3(Arm9VM *vm);
+extern void arm9_blk_10081807(Arm9VM *vm);
+extern void arm9_blk_10081d13(Arm9VM *vm);
+extern void arm9_blk_10081d1f(Arm9VM *vm);
+extern void arm9_blk_1009dc85(Arm9VM *vm);
+extern void arm9_blk_1009dc89(Arm9VM *vm);
+extern void arm9_blk_100a5503(Arm9VM *vm);
+extern void arm9_blk_100a6ead(Arm9VM *vm);
+extern void arm9_blk_100a6ed1(Arm9VM *vm);
+extern void arm9_blk_100a724f(Arm9VM *vm);
+extern void arm9_blk_100a7277(Arm9VM *vm);
+extern void arm9_blk_100a73d5(Arm9VM *vm);
+extern void arm9_blk_100a7467(Arm9VM *vm);
+extern void arm9_blk_100a74b5(Arm9VM *vm);
+extern void arm9_blk_100a74bb(Arm9VM *vm);
+extern void arm9_blk_100a86d3(Arm9VM *vm);
+extern void arm9_blk_100a86d9(Arm9VM *vm);
+extern void arm9_blk_100b10ed(Arm9VM *vm);
+extern void arm9_blk_100b17db(Arm9VM *vm);
+extern void arm9_blk_100b180d(Arm9VM *vm);
+extern void arm9_blk_100b6b63(Arm9VM *vm);
+extern void arm9_blk_100b6b79(Arm9VM *vm);
+extern void arm9_blk_100b6b81(Arm9VM *vm);
+extern void arm9_blk_100b7b05(Arm9VM *vm);
+extern void arm9_blk_100b7b07(Arm9VM *vm);
+extern void arm9_blk_100ba213(Arm9VM *vm);
+extern void arm9_blk_100ba223(Arm9VM *vm);
+extern void arm9_blk_100ba253(Arm9VM *vm);
+extern void arm9_blk_100ba25d(Arm9VM *vm);
+extern void arm9_blk_100ba275(Arm9VM *vm);
+extern void arm9_blk_100ba27f(Arm9VM *vm);
+extern void arm9_blk_100ba2f5(Arm9VM *vm);
+extern void arm9_blk_100ba2ff(Arm9VM *vm);
+extern void arm9_blk_100ba317(Arm9VM *vm);
+extern void arm9_blk_100ba321(Arm9VM *vm);
+extern void arm9_blk_100bade7(Arm9VM *vm);
+extern void arm9_blk_100badf5(Arm9VM *vm);
+extern void arm9_blk_100bb7c7(Arm9VM *vm);
+extern void arm9_blk_100bb7c9(Arm9VM *vm);
+extern void arm9_blk_100bb8b5(Arm9VM *vm);
+extern void arm9_blk_100bb8b7(Arm9VM *vm);
+extern void arm9_blk_1010378b(Arm9VM *vm);
+extern void arm9_blk_10103799(Arm9VM *vm);
 
 typedef struct { uint32_t pc_t; Arm9BlockFn fn; } Arm9HashSlot;
 static Arm9HashSlot s_arm9_hash[16384];
-static Arm9HashSlot s_arm9_l1[256];
+static Arm9HashSlot s_arm9_l1[2048];
 static int s_arm9_hash_ready = 0;
 static const struct { uint32_t pc_t; Arm9BlockFn fn; } s_arm9_init[] = {
     { 0x0000258cu, arm9_blk_0000258c },
@@ -14626,6 +15868,1248 @@ static const struct { uint32_t pc_t; Arm9BlockFn fn; } s_arm9_init[] = {
     { 0x00000620u, arm9_blk_00000620 },
     { 0x000005c4u, arm9_blk_000005c4 },
     { 0x00000030u, arm9_blk_00000030 },
+    { 0x00000060u, arm9_blk_00000060 },
+    { 0x0000008cu, arm9_blk_0000008c },
+    { 0x000000d0u, arm9_blk_000000d0 },
+    { 0x00000218u, arm9_blk_00000218 },
+    { 0x0000032cu, arm9_blk_0000032c },
+    { 0x00000524u, arm9_blk_00000524 },
+    { 0x00000678u, arm9_blk_00000678 },
+    { 0x000008ccu, arm9_blk_000008cc },
+    { 0x00001558u, arm9_blk_00001558 },
+    { 0x00001c24u, arm9_blk_00001c24 },
+    { 0x00002444u, arm9_blk_00002444 },
+    { 0x0000259cu, arm9_blk_0000259c },
+    { 0x000025ccu, arm9_blk_000025cc },
+    { 0x000028e4u, arm9_blk_000028e4 },
+    { 0x000028fcu, arm9_blk_000028fc },
+    { 0x00002910u, arm9_blk_00002910 },
+    { 0x00003550u, arm9_blk_00003550 },
+    { 0x00003574u, arm9_blk_00003574 },
+    { 0x000035a0u, arm9_blk_000035a0 },
+    { 0x100000e5u, arm9_blk_100000e5 },
+    { 0x100002f1u, arm9_blk_100002f1 },
+    { 0x100006b1u, arm9_blk_100006b1 },
+    { 0x100006f3u, arm9_blk_100006f3 },
+    { 0x100006f5u, arm9_blk_100006f5 },
+    { 0x10000715u, arm9_blk_10000715 },
+    { 0x1000071fu, arm9_blk_1000071f },
+    { 0x10000777u, arm9_blk_10000777 },
+    { 0x10000779u, arm9_blk_10000779 },
+    { 0x100007c1u, arm9_blk_100007c1 },
+    { 0x10000929u, arm9_blk_10000929 },
+    { 0x10000afdu, arm9_blk_10000afd },
+    { 0x10000b0bu, arm9_blk_10000b0b },
+    { 0x10000cd5u, arm9_blk_10000cd5 },
+    { 0x100012efu, arm9_blk_100012ef },
+    { 0x10002221u, arm9_blk_10002221 },
+    { 0x10002c05u, arm9_blk_10002c05 },
+    { 0x10002cc9u, arm9_blk_10002cc9 },
+    { 0x10002d1fu, arm9_blk_10002d1f },
+    { 0x10002d8fu, arm9_blk_10002d8f },
+    { 0x10003c69u, arm9_blk_10003c69 },
+    { 0x10003c83u, arm9_blk_10003c83 },
+    { 0x10003cdbu, arm9_blk_10003cdb },
+    { 0x10003f35u, arm9_blk_10003f35 },
+    { 0x10003f47u, arm9_blk_10003f47 },
+    { 0x10003f59u, arm9_blk_10003f59 },
+    { 0x10003f79u, arm9_blk_10003f79 },
+    { 0x10004005u, arm9_blk_10004005 },
+    { 0x10004057u, arm9_blk_10004057 },
+    { 0x10004075u, arm9_blk_10004075 },
+    { 0x100040abu, arm9_blk_100040ab },
+    { 0x10005959u, arm9_blk_10005959 },
+    { 0x1000597fu, arm9_blk_1000597f },
+    { 0x10006ba1u, arm9_blk_10006ba1 },
+    { 0x10006bd3u, arm9_blk_10006bd3 },
+    { 0x10007033u, arm9_blk_10007033 },
+    { 0x1000705du, arm9_blk_1000705d },
+    { 0x100072a1u, arm9_blk_100072a1 },
+    { 0x10007307u, arm9_blk_10007307 },
+    { 0x10007311u, arm9_blk_10007311 },
+    { 0x10007355u, arm9_blk_10007355 },
+    { 0x10007395u, arm9_blk_10007395 },
+    { 0x10008fc3u, arm9_blk_10008fc3 },
+    { 0x10008fc5u, arm9_blk_10008fc5 },
+    { 0x10009e75u, arm9_blk_10009e75 },
+    { 0x10009e87u, arm9_blk_10009e87 },
+    { 0x10009e91u, arm9_blk_10009e91 },
+    { 0x10009ea1u, arm9_blk_10009ea1 },
+    { 0x10009eb7u, arm9_blk_10009eb7 },
+    { 0x1000dfbbu, arm9_blk_1000dfbb },
+    { 0x1000e075u, arm9_blk_1000e075 },
+    { 0x1000e0e5u, arm9_blk_1000e0e5 },
+    { 0x1000e10du, arm9_blk_1000e10d },
+    { 0x1000ff55u, arm9_blk_1000ff55 },
+    { 0x1000ffe7u, arm9_blk_1000ffe7 },
+    { 0x10010077u, arm9_blk_10010077 },
+    { 0x1001156bu, arm9_blk_1001156b },
+    { 0x1001158fu, arm9_blk_1001158f },
+    { 0x1001159fu, arm9_blk_1001159f },
+    { 0x100115b9u, arm9_blk_100115b9 },
+    { 0x10011831u, arm9_blk_10011831 },
+    { 0x10011b41u, arm9_blk_10011b41 },
+    { 0x10011b4bu, arm9_blk_10011b4b },
+    { 0x10011ba5u, arm9_blk_10011ba5 },
+    { 0x10011c1bu, arm9_blk_10011c1b },
+    { 0x10011c2du, arm9_blk_10011c2d },
+    { 0x10011c93u, arm9_blk_10011c93 },
+    { 0x10011edfu, arm9_blk_10011edf },
+    { 0x10011f6du, arm9_blk_10011f6d },
+    { 0x100125fdu, arm9_blk_100125fd },
+    { 0x10012609u, arm9_blk_10012609 },
+    { 0x10012635u, arm9_blk_10012635 },
+    { 0x10012661u, arm9_blk_10012661 },
+    { 0x10012675u, arm9_blk_10012675 },
+    { 0x10012909u, arm9_blk_10012909 },
+    { 0x1001299du, arm9_blk_1001299d },
+    { 0x100129b5u, arm9_blk_100129b5 },
+    { 0x10012a73u, arm9_blk_10012a73 },
+    { 0x10013029u, arm9_blk_10013029 },
+    { 0x1001380bu, arm9_blk_1001380b },
+    { 0x10013813u, arm9_blk_10013813 },
+    { 0x1001386du, arm9_blk_1001386d },
+    { 0x1001386fu, arm9_blk_1001386f },
+    { 0x10013933u, arm9_blk_10013933 },
+    { 0x10013949u, arm9_blk_10013949 },
+    { 0x10013b79u, arm9_blk_10013b79 },
+    { 0x10013b83u, arm9_blk_10013b83 },
+    { 0x10013bebu, arm9_blk_10013beb },
+    { 0x10013d8du, arm9_blk_10013d8d },
+    { 0x10013fbdu, arm9_blk_10013fbd },
+    { 0x100140b9u, arm9_blk_100140b9 },
+    { 0x100140ddu, arm9_blk_100140dd },
+    { 0x100140e7u, arm9_blk_100140e7 },
+    { 0x1001417du, arm9_blk_1001417d },
+    { 0x1001419du, arm9_blk_1001419d },
+    { 0x100141efu, arm9_blk_100141ef },
+    { 0x10014233u, arm9_blk_10014233 },
+    { 0x10014295u, arm9_blk_10014295 },
+    { 0x1001433fu, arm9_blk_1001433f },
+    { 0x10014423u, arm9_blk_10014423 },
+    { 0x1001444fu, arm9_blk_1001444f },
+    { 0x10014485u, arm9_blk_10014485 },
+    { 0x100144a9u, arm9_blk_100144a9 },
+    { 0x100144c9u, arm9_blk_100144c9 },
+    { 0x100144f3u, arm9_blk_100144f3 },
+    { 0x10014509u, arm9_blk_10014509 },
+    { 0x10014523u, arm9_blk_10014523 },
+    { 0x10014593u, arm9_blk_10014593 },
+    { 0x10015a15u, arm9_blk_10015a15 },
+    { 0x10015c23u, arm9_blk_10015c23 },
+    { 0x10015e1bu, arm9_blk_10015e1b },
+    { 0x10015e51u, arm9_blk_10015e51 },
+    { 0x10015e5du, arm9_blk_10015e5d },
+    { 0x10015e97u, arm9_blk_10015e97 },
+    { 0x10015ecfu, arm9_blk_10015ecf },
+    { 0x10015eebu, arm9_blk_10015eeb },
+    { 0x10015f15u, arm9_blk_10015f15 },
+    { 0x10015f61u, arm9_blk_10015f61 },
+    { 0x100163bfu, arm9_blk_100163bf },
+    { 0x100163c9u, arm9_blk_100163c9 },
+    { 0x100163d3u, arm9_blk_100163d3 },
+    { 0x10016471u, arm9_blk_10016471 },
+    { 0x1001647du, arm9_blk_1001647d },
+    { 0x100164edu, arm9_blk_100164ed },
+    { 0x100164f1u, arm9_blk_100164f1 },
+    { 0x100165c3u, arm9_blk_100165c3 },
+    { 0x100165e9u, arm9_blk_100165e9 },
+    { 0x100165f9u, arm9_blk_100165f9 },
+    { 0x10016617u, arm9_blk_10016617 },
+    { 0x1001662bu, arm9_blk_1001662b },
+    { 0x1001a4d5u, arm9_blk_1001a4d5 },
+    { 0x1001a509u, arm9_blk_1001a509 },
+    { 0x1001a529u, arm9_blk_1001a529 },
+    { 0x1001a531u, arm9_blk_1001a531 },
+    { 0x1001a545u, arm9_blk_1001a545 },
+    { 0x1001a563u, arm9_blk_1001a563 },
+    { 0x1001a575u, arm9_blk_1001a575 },
+    { 0x1001a5dfu, arm9_blk_1001a5df },
+    { 0x1001a64fu, arm9_blk_1001a64f },
+    { 0x1001a691u, arm9_blk_1001a691 },
+    { 0x1001a6a9u, arm9_blk_1001a6a9 },
+    { 0x1001a6bdu, arm9_blk_1001a6bd },
+    { 0x1001a6d1u, arm9_blk_1001a6d1 },
+    { 0x1001a731u, arm9_blk_1001a731 },
+    { 0x1001a737u, arm9_blk_1001a737 },
+    { 0x1001a80fu, arm9_blk_1001a80f },
+    { 0x1001a81fu, arm9_blk_1001a81f },
+    { 0x1001a827u, arm9_blk_1001a827 },
+    { 0x1001a82fu, arm9_blk_1001a82f },
+    { 0x1001a839u, arm9_blk_1001a839 },
+    { 0x1001a83du, arm9_blk_1001a83d },
+    { 0x1001a857u, arm9_blk_1001a857 },
+    { 0x1001a85du, arm9_blk_1001a85d },
+    { 0x1001a879u, arm9_blk_1001a879 },
+    { 0x1001a895u, arm9_blk_1001a895 },
+    { 0x1001a951u, arm9_blk_1001a951 },
+    { 0x1001a96bu, arm9_blk_1001a96b },
+    { 0x1001a975u, arm9_blk_1001a975 },
+    { 0x1001a989u, arm9_blk_1001a989 },
+    { 0x1001a99du, arm9_blk_1001a99d },
+    { 0x1001a9c9u, arm9_blk_1001a9c9 },
+    { 0x1001aaa3u, arm9_blk_1001aaa3 },
+    { 0x1001aac3u, arm9_blk_1001aac3 },
+    { 0x1001aaddu, arm9_blk_1001aadd },
+    { 0x1001aae3u, arm9_blk_1001aae3 },
+    { 0x1001ab0du, arm9_blk_1001ab0d },
+    { 0x1001b7bdu, arm9_blk_1001b7bd },
+    { 0x1001b8d7u, arm9_blk_1001b8d7 },
+    { 0x1001bf6du, arm9_blk_1001bf6d },
+    { 0x1001c3c3u, arm9_blk_1001c3c3 },
+    { 0x1001c7f1u, arm9_blk_1001c7f1 },
+    { 0x1001c805u, arm9_blk_1001c805 },
+    { 0x1001c90fu, arm9_blk_1001c90f },
+    { 0x1001c993u, arm9_blk_1001c993 },
+    { 0x1001ca25u, arm9_blk_1001ca25 },
+    { 0x1001cd91u, arm9_blk_1001cd91 },
+    { 0x1001e62du, arm9_blk_1001e62d },
+    { 0x1001e681u, arm9_blk_1001e681 },
+    { 0x1001e6d7u, arm9_blk_1001e6d7 },
+    { 0x1001e6f5u, arm9_blk_1001e6f5 },
+    { 0x1001eae1u, arm9_blk_1001eae1 },
+    { 0x1001eb0fu, arm9_blk_1001eb0f },
+    { 0x1001ebcbu, arm9_blk_1001ebcb },
+    { 0x1001eda1u, arm9_blk_1001eda1 },
+    { 0x1001ef41u, arm9_blk_1001ef41 },
+    { 0x1001f027u, arm9_blk_1001f027 },
+    { 0x1001f08fu, arm9_blk_1001f08f },
+    { 0x1001f0b5u, arm9_blk_1001f0b5 },
+    { 0x1001f17bu, arm9_blk_1001f17b },
+    { 0x1001f1bbu, arm9_blk_1001f1bb },
+    { 0x1001f1efu, arm9_blk_1001f1ef },
+    { 0x1001f3edu, arm9_blk_1001f3ed },
+    { 0x1001f44fu, arm9_blk_1001f44f },
+    { 0x1001f475u, arm9_blk_1001f475 },
+    { 0x1001f4adu, arm9_blk_1001f4ad },
+    { 0x1001f577u, arm9_blk_1001f577 },
+    { 0x1001f5c5u, arm9_blk_1001f5c5 },
+    { 0x1001f80fu, arm9_blk_1001f80f },
+    { 0x1001f843u, arm9_blk_1001f843 },
+    { 0x1001fcc3u, arm9_blk_1001fcc3 },
+    { 0x1001fccfu, arm9_blk_1001fccf },
+    { 0x1001fd29u, arm9_blk_1001fd29 },
+    { 0x1001fd43u, arm9_blk_1001fd43 },
+    { 0x1001fd61u, arm9_blk_1001fd61 },
+    { 0x1001fd75u, arm9_blk_1001fd75 },
+    { 0x1001fd91u, arm9_blk_1001fd91 },
+    { 0x1001fdd9u, arm9_blk_1001fdd9 },
+    { 0x1001fe1fu, arm9_blk_1001fe1f },
+    { 0x1001fe31u, arm9_blk_1001fe31 },
+    { 0x1001fe49u, arm9_blk_1001fe49 },
+    { 0x1001fe5fu, arm9_blk_1001fe5f },
+    { 0x100213e9u, arm9_blk_100213e9 },
+    { 0x10024017u, arm9_blk_10024017 },
+    { 0x1002402fu, arm9_blk_1002402f },
+    { 0x1002403fu, arm9_blk_1002403f },
+    { 0x10024049u, arm9_blk_10024049 },
+    { 0x10026249u, arm9_blk_10026249 },
+    { 0x1002632du, arm9_blk_1002632d },
+    { 0x10026577u, arm9_blk_10026577 },
+    { 0x10026581u, arm9_blk_10026581 },
+    { 0x10028c07u, arm9_blk_10028c07 },
+    { 0x10028dddu, arm9_blk_10028ddd },
+    { 0x10028e15u, arm9_blk_10028e15 },
+    { 0x10028eb5u, arm9_blk_10028eb5 },
+    { 0x10028f33u, arm9_blk_10028f33 },
+    { 0x10028f43u, arm9_blk_10028f43 },
+    { 0x10028fafu, arm9_blk_10028faf },
+    { 0x1002900du, arm9_blk_1002900d },
+    { 0x1002903bu, arm9_blk_1002903b },
+    { 0x10029077u, arm9_blk_10029077 },
+    { 0x10029089u, arm9_blk_10029089 },
+    { 0x100290abu, arm9_blk_100290ab },
+    { 0x100290ddu, arm9_blk_100290dd },
+    { 0x10029107u, arm9_blk_10029107 },
+    { 0x100291cbu, arm9_blk_100291cb },
+    { 0x10029361u, arm9_blk_10029361 },
+    { 0x1002a0cdu, arm9_blk_1002a0cd },
+    { 0x1002a12fu, arm9_blk_1002a12f },
+    { 0x1002a1e9u, arm9_blk_1002a1e9 },
+    { 0x1002a259u, arm9_blk_1002a259 },
+    { 0x1002a277u, arm9_blk_1002a277 },
+    { 0x1002a28bu, arm9_blk_1002a28b },
+    { 0x1002a38fu, arm9_blk_1002a38f },
+    { 0x1002a4a7u, arm9_blk_1002a4a7 },
+    { 0x1002a4ddu, arm9_blk_1002a4dd },
+    { 0x1002cbe1u, arm9_blk_1002cbe1 },
+    { 0x1002cc91u, arm9_blk_1002cc91 },
+    { 0x1002ccbdu, arm9_blk_1002ccbd },
+    { 0x1002ccefu, arm9_blk_1002ccef },
+    { 0x1002cd03u, arm9_blk_1002cd03 },
+    { 0x1002cf85u, arm9_blk_1002cf85 },
+    { 0x1002cf8fu, arm9_blk_1002cf8f },
+    { 0x1002cfebu, arm9_blk_1002cfeb },
+    { 0x1002cff5u, arm9_blk_1002cff5 },
+    { 0x1002d29bu, arm9_blk_1002d29b },
+    { 0x1002d363u, arm9_blk_1002d363 },
+    { 0x1002d47bu, arm9_blk_1002d47b },
+    { 0x1002d4e7u, arm9_blk_1002d4e7 },
+    { 0x1002d5ebu, arm9_blk_1002d5eb },
+    { 0x1002d671u, arm9_blk_1002d671 },
+    { 0x1002d793u, arm9_blk_1002d793 },
+    { 0x1002dad5u, arm9_blk_1002dad5 },
+    { 0x1002dbe5u, arm9_blk_1002dbe5 },
+    { 0x1002dc51u, arm9_blk_1002dc51 },
+    { 0x1002dd4du, arm9_blk_1002dd4d },
+    { 0x1002ddd3u, arm9_blk_1002ddd3 },
+    { 0x1002def7u, arm9_blk_1002def7 },
+    { 0x1002e2cbu, arm9_blk_1002e2cb },
+    { 0x1002e2ebu, arm9_blk_1002e2eb },
+    { 0x1002e2f7u, arm9_blk_1002e2f7 },
+    { 0x1002e309u, arm9_blk_1002e309 },
+    { 0x1002e43du, arm9_blk_1002e43d },
+    { 0x1002e447u, arm9_blk_1002e447 },
+    { 0x1002e457u, arm9_blk_1002e457 },
+    { 0x1002e4c7u, arm9_blk_1002e4c7 },
+    { 0x1002e537u, arm9_blk_1002e537 },
+    { 0x1002e633u, arm9_blk_1002e633 },
+    { 0x1002eacfu, arm9_blk_1002eacf },
+    { 0x1002eb61u, arm9_blk_1002eb61 },
+    { 0x1002ebd5u, arm9_blk_1002ebd5 },
+    { 0x1002ec09u, arm9_blk_1002ec09 },
+    { 0x1002ec49u, arm9_blk_1002ec49 },
+    { 0x1002ec81u, arm9_blk_1002ec81 },
+    { 0x1002ecb9u, arm9_blk_1002ecb9 },
+    { 0x1002ecedu, arm9_blk_1002eced },
+    { 0x1002ed1fu, arm9_blk_1002ed1f },
+    { 0x1002ed49u, arm9_blk_1002ed49 },
+    { 0x1002ed7du, arm9_blk_1002ed7d },
+    { 0x1002ed85u, arm9_blk_1002ed85 },
+    { 0x1002ed91u, arm9_blk_1002ed91 },
+    { 0x1002ee53u, arm9_blk_1002ee53 },
+    { 0x1002eeadu, arm9_blk_1002eead },
+    { 0x1002eecfu, arm9_blk_1002eecf },
+    { 0x1002ef21u, arm9_blk_1002ef21 },
+    { 0x1002ef3fu, arm9_blk_1002ef3f },
+    { 0x1002ef47u, arm9_blk_1002ef47 },
+    { 0x1002ef8fu, arm9_blk_1002ef8f },
+    { 0x1002efa1u, arm9_blk_1002efa1 },
+    { 0x1002efd7u, arm9_blk_1002efd7 },
+    { 0x1002eff5u, arm9_blk_1002eff5 },
+    { 0x1002f02du, arm9_blk_1002f02d },
+    { 0x1002f05du, arm9_blk_1002f05d },
+    { 0x1002f07bu, arm9_blk_1002f07b },
+    { 0x1002f0a7u, arm9_blk_1002f0a7 },
+    { 0x1002f0bfu, arm9_blk_1002f0bf },
+    { 0x1002f0cbu, arm9_blk_1002f0cb },
+    { 0x1002f0edu, arm9_blk_1002f0ed },
+    { 0x1002f1a3u, arm9_blk_1002f1a3 },
+    { 0x1002f1b1u, arm9_blk_1002f1b1 },
+    { 0x1002fb23u, arm9_blk_1002fb23 },
+    { 0x1002fb7bu, arm9_blk_1002fb7b },
+    { 0x1002fba1u, arm9_blk_1002fba1 },
+    { 0x100300f5u, arm9_blk_100300f5 },
+    { 0x10030101u, arm9_blk_10030101 },
+    { 0x1003010fu, arm9_blk_1003010f },
+    { 0x10030119u, arm9_blk_10030119 },
+    { 0x10030159u, arm9_blk_10030159 },
+    { 0x10030197u, arm9_blk_10030197 },
+    { 0x1003019fu, arm9_blk_1003019f },
+    { 0x1003020du, arm9_blk_1003020d },
+    { 0x10030235u, arm9_blk_10030235 },
+    { 0x100307e3u, arm9_blk_100307e3 },
+    { 0x100307f1u, arm9_blk_100307f1 },
+    { 0x10030831u, arm9_blk_10030831 },
+    { 0x10030875u, arm9_blk_10030875 },
+    { 0x100308d1u, arm9_blk_100308d1 },
+    { 0x1003094bu, arm9_blk_1003094b },
+    { 0x10030ae7u, arm9_blk_10030ae7 },
+    { 0x10030b53u, arm9_blk_10030b53 },
+    { 0x10030b7fu, arm9_blk_10030b7f },
+    { 0x10030b91u, arm9_blk_10030b91 },
+    { 0x1003102fu, arm9_blk_1003102f },
+    { 0x1003105bu, arm9_blk_1003105b },
+    { 0x100310a5u, arm9_blk_100310a5 },
+    { 0x100310f7u, arm9_blk_100310f7 },
+    { 0x100311c7u, arm9_blk_100311c7 },
+    { 0x1003120bu, arm9_blk_1003120b },
+    { 0x10031e31u, arm9_blk_10031e31 },
+    { 0x10031e83u, arm9_blk_10031e83 },
+    { 0x10032a01u, arm9_blk_10032a01 },
+    { 0x10032a4fu, arm9_blk_10032a4f },
+    { 0x10032a69u, arm9_blk_10032a69 },
+    { 0x10032a9du, arm9_blk_10032a9d },
+    { 0x10032adfu, arm9_blk_10032adf },
+    { 0x10032ae7u, arm9_blk_10032ae7 },
+    { 0x10032b77u, arm9_blk_10032b77 },
+    { 0x10032ce9u, arm9_blk_10032ce9 },
+    { 0x10032d53u, arm9_blk_10032d53 },
+    { 0x10032dc7u, arm9_blk_10032dc7 },
+    { 0x10032dd1u, arm9_blk_10032dd1 },
+    { 0x10033f3du, arm9_blk_10033f3d },
+    { 0x10033fa9u, arm9_blk_10033fa9 },
+    { 0x10034027u, arm9_blk_10034027 },
+    { 0x10034057u, arm9_blk_10034057 },
+    { 0x10034091u, arm9_blk_10034091 },
+    { 0x100340b9u, arm9_blk_100340b9 },
+    { 0x100340c7u, arm9_blk_100340c7 },
+    { 0x100340d1u, arm9_blk_100340d1 },
+    { 0x100340e1u, arm9_blk_100340e1 },
+    { 0x100340f5u, arm9_blk_100340f5 },
+    { 0x10034113u, arm9_blk_10034113 },
+    { 0x10034137u, arm9_blk_10034137 },
+    { 0x100341d7u, arm9_blk_100341d7 },
+    { 0x100341dfu, arm9_blk_100341df },
+    { 0x1003420du, arm9_blk_1003420d },
+    { 0x1003421bu, arm9_blk_1003421b },
+    { 0x1003425du, arm9_blk_1003425d },
+    { 0x10034277u, arm9_blk_10034277 },
+    { 0x10034295u, arm9_blk_10034295 },
+    { 0x100342adu, arm9_blk_100342ad },
+    { 0x100342f3u, arm9_blk_100342f3 },
+    { 0x10034303u, arm9_blk_10034303 },
+    { 0x1003d869u, arm9_blk_1003d869 },
+    { 0x1003d96bu, arm9_blk_1003d96b },
+    { 0x1003df2du, arm9_blk_1003df2d },
+    { 0x1003df3du, arm9_blk_1003df3d },
+    { 0x1003df67u, arm9_blk_1003df67 },
+    { 0x1003e047u, arm9_blk_1003e047 },
+    { 0x1003e0cbu, arm9_blk_1003e0cb },
+    { 0x1003e141u, arm9_blk_1003e141 },
+    { 0x1003e19fu, arm9_blk_1003e19f },
+    { 0x1003fa63u, arm9_blk_1003fa63 },
+    { 0x1003fa95u, arm9_blk_1003fa95 },
+    { 0x1003fac1u, arm9_blk_1003fac1 },
+    { 0x1003fb17u, arm9_blk_1003fb17 },
+    { 0x1003fb35u, arm9_blk_1003fb35 },
+    { 0x1003ff11u, arm9_blk_1003ff11 },
+    { 0x1003ff1bu, arm9_blk_1003ff1b },
+    { 0x1003ff49u, arm9_blk_1003ff49 },
+    { 0x1003ffb9u, arm9_blk_1003ffb9 },
+    { 0x10040005u, arm9_blk_10040005 },
+    { 0x10040011u, arm9_blk_10040011 },
+    { 0x10040019u, arm9_blk_10040019 },
+    { 0x100401dbu, arm9_blk_100401db },
+    { 0x100402ffu, arm9_blk_100402ff },
+    { 0x100403e5u, arm9_blk_100403e5 },
+    { 0x1004044du, arm9_blk_1004044d },
+    { 0x1004052du, arm9_blk_1004052d },
+    { 0x10040563u, arm9_blk_10040563 },
+    { 0x10040575u, arm9_blk_10040575 },
+    { 0x1004058du, arm9_blk_1004058d },
+    { 0x100405f5u, arm9_blk_100405f5 },
+    { 0x100407e3u, arm9_blk_100407e3 },
+    { 0x100407f7u, arm9_blk_100407f7 },
+    { 0x10040853u, arm9_blk_10040853 },
+    { 0x1004087fu, arm9_blk_1004087f },
+    { 0x100408b7u, arm9_blk_100408b7 },
+    { 0x10040989u, arm9_blk_10040989 },
+    { 0x100409d7u, arm9_blk_100409d7 },
+    { 0x10040c17u, arm9_blk_10040c17 },
+    { 0x10040c49u, arm9_blk_10040c49 },
+    { 0x10040dbfu, arm9_blk_10040dbf },
+    { 0x10040dcbu, arm9_blk_10040dcb },
+    { 0x10040e25u, arm9_blk_10040e25 },
+    { 0x10040e4du, arm9_blk_10040e4d },
+    { 0x10040e5du, arm9_blk_10040e5d },
+    { 0x10040e71u, arm9_blk_10040e71 },
+    { 0x10040e8du, arm9_blk_10040e8d },
+    { 0x10040ed5u, arm9_blk_10040ed5 },
+    { 0x10040ef1u, arm9_blk_10040ef1 },
+    { 0x100410bdu, arm9_blk_100410bd },
+    { 0x100410c7u, arm9_blk_100410c7 },
+    { 0x100800b7u, arm9_blk_100800b7 },
+    { 0x100800c9u, arm9_blk_100800c9 },
+    { 0x100800f3u, arm9_blk_100800f3 },
+    { 0x1008011du, arm9_blk_1008011d },
+    { 0x10080147u, arm9_blk_10080147 },
+    { 0x10080171u, arm9_blk_10080171 },
+    { 0x100802dfu, arm9_blk_100802df },
+    { 0x100804a3u, arm9_blk_100804a3 },
+    { 0x100804e1u, arm9_blk_100804e1 },
+    { 0x10081633u, arm9_blk_10081633 },
+    { 0x1008163du, arm9_blk_1008163d },
+    { 0x10081649u, arm9_blk_10081649 },
+    { 0x100816f1u, arm9_blk_100816f1 },
+    { 0x1008175bu, arm9_blk_1008175b },
+    { 0x10081777u, arm9_blk_10081777 },
+    { 0x100817bfu, arm9_blk_100817bf },
+    { 0x100817cdu, arm9_blk_100817cd },
+    { 0x100818afu, arm9_blk_100818af },
+    { 0x100818d9u, arm9_blk_100818d9 },
+    { 0x1008241bu, arm9_blk_1008241b },
+    { 0x10084f83u, arm9_blk_10084f83 },
+    { 0x10084fb3u, arm9_blk_10084fb3 },
+    { 0x10084ff1u, arm9_blk_10084ff1 },
+    { 0x1008dca3u, arm9_blk_1008dca3 },
+    { 0x1008dcadu, arm9_blk_1008dcad },
+    { 0x10096595u, arm9_blk_10096595 },
+    { 0x100965bbu, arm9_blk_100965bb },
+    { 0x100965e5u, arm9_blk_100965e5 },
+    { 0x100965f7u, arm9_blk_100965f7 },
+    { 0x10096689u, arm9_blk_10096689 },
+    { 0x1009b71bu, arm9_blk_1009b71b },
+    { 0x1009b77du, arm9_blk_1009b77d },
+    { 0x1009dbb7u, arm9_blk_1009dbb7 },
+    { 0x1009dd05u, arm9_blk_1009dd05 },
+    { 0x1009dd07u, arm9_blk_1009dd07 },
+    { 0x1009dd3du, arm9_blk_1009dd3d },
+    { 0x100a5385u, arm9_blk_100a5385 },
+    { 0x100a5395u, arm9_blk_100a5395 },
+    { 0x100a53dbu, arm9_blk_100a53db },
+    { 0x100a53e3u, arm9_blk_100a53e3 },
+    { 0x100a66ddu, arm9_blk_100a66dd },
+    { 0x100a6973u, arm9_blk_100a6973 },
+    { 0x100a69a7u, arm9_blk_100a69a7 },
+    { 0x100a6f11u, arm9_blk_100a6f11 },
+    { 0x100a6f4fu, arm9_blk_100a6f4f },
+    { 0x100a6f55u, arm9_blk_100a6f55 },
+    { 0x100a6f91u, arm9_blk_100a6f91 },
+    { 0x100a6fb3u, arm9_blk_100a6fb3 },
+    { 0x100a6fe5u, arm9_blk_100a6fe5 },
+    { 0x100a6ff9u, arm9_blk_100a6ff9 },
+    { 0x100a700du, arm9_blk_100a700d },
+    { 0x100a703bu, arm9_blk_100a703b },
+    { 0x100a7059u, arm9_blk_100a7059 },
+    { 0x100a7079u, arm9_blk_100a7079 },
+    { 0x100a70adu, arm9_blk_100a70ad },
+    { 0x100a70e9u, arm9_blk_100a70e9 },
+    { 0x100a70ffu, arm9_blk_100a70ff },
+    { 0x100a742du, arm9_blk_100a742d },
+    { 0x100a743du, arm9_blk_100a743d },
+    { 0x100a744bu, arm9_blk_100a744b },
+    { 0x100a748bu, arm9_blk_100a748b },
+    { 0x100a7577u, arm9_blk_100a7577 },
+    { 0x100a7593u, arm9_blk_100a7593 },
+    { 0x100a75a9u, arm9_blk_100a75a9 },
+    { 0x100a75f7u, arm9_blk_100a75f7 },
+    { 0x100a7659u, arm9_blk_100a7659 },
+    { 0x100a76a1u, arm9_blk_100a76a1 },
+    { 0x100a76dfu, arm9_blk_100a76df },
+    { 0x100a7715u, arm9_blk_100a7715 },
+    { 0x100a7735u, arm9_blk_100a7735 },
+    { 0x100a7759u, arm9_blk_100a7759 },
+    { 0x100a7765u, arm9_blk_100a7765 },
+    { 0x100a8b3bu, arm9_blk_100a8b3b },
+    { 0x100a8b45u, arm9_blk_100a8b45 },
+    { 0x100a8bdfu, arm9_blk_100a8bdf },
+    { 0x100b10d5u, arm9_blk_100b10d5 },
+    { 0x100b12dfu, arm9_blk_100b12df },
+    { 0x100b1447u, arm9_blk_100b1447 },
+    { 0x100b1455u, arm9_blk_100b1455 },
+    { 0x100b14a9u, arm9_blk_100b14a9 },
+    { 0x100b14d1u, arm9_blk_100b14d1 },
+    { 0x100b14dfu, arm9_blk_100b14df },
+    { 0x100b179fu, arm9_blk_100b179f },
+    { 0x100b17b5u, arm9_blk_100b17b5 },
+    { 0x100b1859u, arm9_blk_100b1859 },
+    { 0x100b186du, arm9_blk_100b186d },
+    { 0x100b18a5u, arm9_blk_100b18a5 },
+    { 0x100b18c3u, arm9_blk_100b18c3 },
+    { 0x100b18ddu, arm9_blk_100b18dd },
+    { 0x100b1b83u, arm9_blk_100b1b83 },
+    { 0x100b1b91u, arm9_blk_100b1b91 },
+    { 0x100b1d71u, arm9_blk_100b1d71 },
+    { 0x100b22edu, arm9_blk_100b22ed },
+    { 0x100b4a3du, arm9_blk_100b4a3d },
+    { 0x100b4a65u, arm9_blk_100b4a65 },
+    { 0x100b6b33u, arm9_blk_100b6b33 },
+    { 0x100b6b35u, arm9_blk_100b6b35 },
+    { 0x100ba239u, arm9_blk_100ba239 },
+    { 0x100ba23bu, arm9_blk_100ba23b },
+    { 0x100ba385u, arm9_blk_100ba385 },
+    { 0x100bb3c5u, arm9_blk_100bb3c5 },
+    { 0x101035bcu, arm9_blk_101035bc },
+    { 0x10103638u, arm9_blk_10103638 },
+    { 0x10103678u, arm9_blk_10103678 },
+    { 0x101038e8u, arm9_blk_101038e8 },
+    { 0x00000068u, arm9_blk_00000068 },
+    { 0x0000023cu, arm9_blk_0000023c },
+    { 0x00001c40u, arm9_blk_00001c40 },
+    { 0x0000284cu, arm9_blk_0000284c },
+    { 0x100000ebu, arm9_blk_100000eb },
+    { 0x1000071du, arm9_blk_1000071d },
+    { 0x100007cbu, arm9_blk_100007cb },
+    { 0x100007dfu, arm9_blk_100007df },
+    { 0x10000ce9u, arm9_blk_10000ce9 },
+    { 0x10002239u, arm9_blk_10002239 },
+    { 0x10002cd3u, arm9_blk_10002cd3 },
+    { 0x10003c8bu, arm9_blk_10003c8b },
+    { 0x10003ce1u, arm9_blk_10003ce1 },
+    { 0x1000650fu, arm9_blk_1000650f },
+    { 0x100065a1u, arm9_blk_100065a1 },
+    { 0x100065bbu, arm9_blk_100065bb },
+    { 0x10006bb1u, arm9_blk_10006bb1 },
+    { 0x10006bddu, arm9_blk_10006bdd },
+    { 0x10006bedu, arm9_blk_10006bed },
+    { 0x10007359u, arm9_blk_10007359 },
+    { 0x10008fd1u, arm9_blk_10008fd1 },
+    { 0x10008fd3u, arm9_blk_10008fd3 },
+    { 0x10009291u, arm9_blk_10009291 },
+    { 0x1000dfc7u, arm9_blk_1000dfc7 },
+    { 0x1000e083u, arm9_blk_1000e083 },
+    { 0x1000e095u, arm9_blk_1000e095 },
+    { 0x1000e111u, arm9_blk_1000e111 },
+    { 0x1000e141u, arm9_blk_1000e141 },
+    { 0x1000ff5du, arm9_blk_1000ff5d },
+    { 0x1001000du, arm9_blk_1001000d },
+    { 0x100100a9u, arm9_blk_100100a9 },
+    { 0x100100bdu, arm9_blk_100100bd },
+    { 0x1001179fu, arm9_blk_1001179f },
+    { 0x1001183fu, arm9_blk_1001183f },
+    { 0x1001185fu, arm9_blk_1001185f },
+    { 0x10011bb1u, arm9_blk_10011bb1 },
+    { 0x10011bbbu, arm9_blk_10011bbb },
+    { 0x10011c27u, arm9_blk_10011c27 },
+    { 0x10011eebu, arm9_blk_10011eeb },
+    { 0x10011ef5u, arm9_blk_10011ef5 },
+    { 0x10011f73u, arm9_blk_10011f73 },
+    { 0x10011f85u, arm9_blk_10011f85 },
+    { 0x1001260du, arm9_blk_1001260d },
+    { 0x10012681u, arm9_blk_10012681 },
+    { 0x10012689u, arm9_blk_10012689 },
+    { 0x10012915u, arm9_blk_10012915 },
+    { 0x1001291fu, arm9_blk_1001291f },
+    { 0x10013881u, arm9_blk_10013881 },
+    { 0x1001388bu, arm9_blk_1001388b },
+    { 0x10013d95u, arm9_blk_10013d95 },
+    { 0x10013d9fu, arm9_blk_10013d9f },
+    { 0x10013fc7u, arm9_blk_10013fc7 },
+    { 0x10013fc9u, arm9_blk_10013fc9 },
+    { 0x100140f5u, arm9_blk_100140f5 },
+    { 0x100141bfu, arm9_blk_100141bf },
+    { 0x100141fdu, arm9_blk_100141fd },
+    { 0x10014205u, arm9_blk_10014205 },
+    { 0x10014257u, arm9_blk_10014257 },
+    { 0x10014263u, arm9_blk_10014263 },
+    { 0x100142bbu, arm9_blk_100142bb },
+    { 0x10014349u, arm9_blk_10014349 },
+    { 0x1001442bu, arm9_blk_1001442b },
+    { 0x10014475u, arm9_blk_10014475 },
+    { 0x10014531u, arm9_blk_10014531 },
+    { 0x1001459du, arm9_blk_1001459d },
+    { 0x10015a23u, arm9_blk_10015a23 },
+    { 0x10015f39u, arm9_blk_10015f39 },
+    { 0x10015f67u, arm9_blk_10015f67 },
+    { 0x10016003u, arm9_blk_10016003 },
+    { 0x10016485u, arm9_blk_10016485 },
+    { 0x100164fbu, arm9_blk_100164fb },
+    { 0x1001652du, arm9_blk_1001652d },
+    { 0x10016647u, arm9_blk_10016647 },
+    { 0x1001a4dbu, arm9_blk_1001a4db },
+    { 0x1001a4e1u, arm9_blk_1001a4e1 },
+    { 0x1001a5e9u, arm9_blk_1001a5e9 },
+    { 0x1001a6a1u, arm9_blk_1001a6a1 },
+    { 0x1001a6c7u, arm9_blk_1001a6c7 },
+    { 0x1001a6d7u, arm9_blk_1001a6d7 },
+    { 0x1001a6e5u, arm9_blk_1001a6e5 },
+    { 0x1001a73bu, arm9_blk_1001a73b },
+    { 0x1001a841u, arm9_blk_1001a841 },
+    { 0x1001a87fu, arm9_blk_1001a87f },
+    { 0x1001a887u, arm9_blk_1001a887 },
+    { 0x1001a8c1u, arm9_blk_1001a8c1 },
+    { 0x1001a957u, arm9_blk_1001a957 },
+    { 0x1001a95fu, arm9_blk_1001a95f },
+    { 0x1001a981u, arm9_blk_1001a981 },
+    { 0x1001a9a5u, arm9_blk_1001a9a5 },
+    { 0x1001a9d7u, arm9_blk_1001a9d7 },
+    { 0x1001aac9u, arm9_blk_1001aac9 },
+    { 0x1001aae9u, arm9_blk_1001aae9 },
+    { 0x1001aaf1u, arm9_blk_1001aaf1 },
+    { 0x1001ab1bu, arm9_blk_1001ab1b },
+    { 0x1001ab1fu, arm9_blk_1001ab1f },
+    { 0x1001c7f5u, arm9_blk_1001c7f5 },
+    { 0x1001c81bu, arm9_blk_1001c81b },
+    { 0x1001c825u, arm9_blk_1001c825 },
+    { 0x1001c979u, arm9_blk_1001c979 },
+    { 0x1001c9f1u, arm9_blk_1001c9f1 },
+    { 0x1001e5abu, arm9_blk_1001e5ab },
+    { 0x1001e63bu, arm9_blk_1001e63b },
+    { 0x1001e689u, arm9_blk_1001e689 },
+    { 0x1001e701u, arm9_blk_1001e701 },
+    { 0x1001e7edu, arm9_blk_1001e7ed },
+    { 0x1001eae5u, arm9_blk_1001eae5 },
+    { 0x1001eb5bu, arm9_blk_1001eb5b },
+    { 0x1001edabu, arm9_blk_1001edab },
+    { 0x1001edb5u, arm9_blk_1001edb5 },
+    { 0x1001f085u, arm9_blk_1001f085 },
+    { 0x1001f09du, arm9_blk_1001f09d },
+    { 0x1001f1f9u, arm9_blk_1001f1f9 },
+    { 0x1001f21bu, arm9_blk_1001f21b },
+    { 0x1001f47bu, arm9_blk_1001f47b },
+    { 0x1001f47du, arm9_blk_1001f47d },
+    { 0x1001f4b7u, arm9_blk_1001f4b7 },
+    { 0x1001f5a9u, arm9_blk_1001f5a9 },
+    { 0x1001f5d3u, arm9_blk_1001f5d3 },
+    { 0x1001f5e5u, arm9_blk_1001f5e5 },
+    { 0x1001f84du, arm9_blk_1001f84d },
+    { 0x1001f857u, arm9_blk_1001f857 },
+    { 0x1001fcd9u, arm9_blk_1001fcd9 },
+    { 0x1001fd33u, arm9_blk_1001fd33 },
+    { 0x1001fe67u, arm9_blk_1001fe67 },
+    { 0x1002401bu, arm9_blk_1002401b },
+    { 0x1002401fu, arm9_blk_1002401f },
+    { 0x10024035u, arm9_blk_10024035 },
+    { 0x10028c15u, arm9_blk_10028c15 },
+    { 0x10028cebu, arm9_blk_10028ceb },
+    { 0x10028e5fu, arm9_blk_10028e5f },
+    { 0x10028ec1u, arm9_blk_10028ec1 },
+    { 0x10028ed9u, arm9_blk_10028ed9 },
+    { 0x10028f99u, arm9_blk_10028f99 },
+    { 0x10028ffbu, arm9_blk_10028ffb },
+    { 0x10029043u, arm9_blk_10029043 },
+    { 0x10029111u, arm9_blk_10029111 },
+    { 0x10029143u, arm9_blk_10029143 },
+    { 0x100291d1u, arm9_blk_100291d1 },
+    { 0x10029449u, arm9_blk_10029449 },
+    { 0x1002a0d9u, arm9_blk_1002a0d9 },
+    { 0x1002a13bu, arm9_blk_1002a13b },
+    { 0x1002a1f7u, arm9_blk_1002a1f7 },
+    { 0x1002a209u, arm9_blk_1002a209 },
+    { 0x1002a27bu, arm9_blk_1002a27b },
+    { 0x1002cb7bu, arm9_blk_1002cb7b },
+    { 0x1002cbedu, arm9_blk_1002cbed },
+    { 0x1002cce1u, arm9_blk_1002cce1 },
+    { 0x1002cd11u, arm9_blk_1002cd11 },
+    { 0x1002cd31u, arm9_blk_1002cd31 },
+    { 0x1002cff3u, arm9_blk_1002cff3 },
+    { 0x1002cfffu, arm9_blk_1002cfff },
+    { 0x1002d2a7u, arm9_blk_1002d2a7 },
+    { 0x1002d2b1u, arm9_blk_1002d2b1 },
+    { 0x1002d367u, arm9_blk_1002d367 },
+    { 0x1002d39du, arm9_blk_1002d39d },
+    { 0x1002d4f1u, arm9_blk_1002d4f1 },
+    { 0x1002d5dbu, arm9_blk_1002d5db },
+    { 0x1002d5f5u, arm9_blk_1002d5f5 },
+    { 0x1002d67bu, arm9_blk_1002d67b },
+    { 0x1002d6fbu, arm9_blk_1002d6fb },
+    { 0x1002d79du, arm9_blk_1002d79d },
+    { 0x1002dad9u, arm9_blk_1002dad9 },
+    { 0x1002db0du, arm9_blk_1002db0d },
+    { 0x1002dc5bu, arm9_blk_1002dc5b },
+    { 0x1002dd3du, arm9_blk_1002dd3d },
+    { 0x1002dd57u, arm9_blk_1002dd57 },
+    { 0x1002ddddu, arm9_blk_1002dddd },
+    { 0x1002de5du, arm9_blk_1002de5d },
+    { 0x1002df01u, arm9_blk_1002df01 },
+    { 0x1002e2d3u, arm9_blk_1002e2d3 },
+    { 0x1002e30fu, arm9_blk_1002e30f },
+    { 0x1002e465u, arm9_blk_1002e465 },
+    { 0x1002e63du, arm9_blk_1002e63d },
+    { 0x1002e647u, arm9_blk_1002e647 },
+    { 0x1002ead7u, arm9_blk_1002ead7 },
+    { 0x1002eb7fu, arm9_blk_1002eb7f },
+    { 0x1002eb89u, arm9_blk_1002eb89 },
+    { 0x1002ebf3u, arm9_blk_1002ebf3 },
+    { 0x1002ec27u, arm9_blk_1002ec27 },
+    { 0x1002ec67u, arm9_blk_1002ec67 },
+    { 0x1002ec9fu, arm9_blk_1002ec9f },
+    { 0x1002ecd7u, arm9_blk_1002ecd7 },
+    { 0x1002ecf3u, arm9_blk_1002ecf3 },
+    { 0x1002ed99u, arm9_blk_1002ed99 },
+    { 0x1002ee71u, arm9_blk_1002ee71 },
+    { 0x1002eeb5u, arm9_blk_1002eeb5 },
+    { 0x1002ef51u, arm9_blk_1002ef51 },
+    { 0x1002ef97u, arm9_blk_1002ef97 },
+    { 0x1002efb3u, arm9_blk_1002efb3 },
+    { 0x1002efdfu, arm9_blk_1002efdf },
+    { 0x1002effdu, arm9_blk_1002effd },
+    { 0x1002f003u, arm9_blk_1002f003 },
+    { 0x1002f04du, arm9_blk_1002f04d },
+    { 0x1002f083u, arm9_blk_1002f083 },
+    { 0x1002fb2fu, arm9_blk_1002fb2f },
+    { 0x1002fb47u, arm9_blk_1002fb47 },
+    { 0x10030121u, arm9_blk_10030121 },
+    { 0x100301a7u, arm9_blk_100301a7 },
+    { 0x1003023du, arm9_blk_1003023d },
+    { 0x1003083bu, arm9_blk_1003083b },
+    { 0x10030893u, arm9_blk_10030893 },
+    { 0x100310adu, arm9_blk_100310ad },
+    { 0x10031213u, arm9_blk_10031213 },
+    { 0x10031e3fu, arm9_blk_10031e3f },
+    { 0x10031e41u, arm9_blk_10031e41 },
+    { 0x10031e8fu, arm9_blk_10031e8f },
+    { 0x10032a0fu, arm9_blk_10032a0f },
+    { 0x10032aedu, arm9_blk_10032aed },
+    { 0x10032aefu, arm9_blk_10032aef },
+    { 0x10032b83u, arm9_blk_10032b83 },
+    { 0x10032cf3u, arm9_blk_10032cf3 },
+    { 0x10032d57u, arm9_blk_10032d57 },
+    { 0x10032d63u, arm9_blk_10032d63 },
+    { 0x10033f9fu, arm9_blk_10033f9f },
+    { 0x10033fb5u, arm9_blk_10033fb5 },
+    { 0x10034031u, arm9_blk_10034031 },
+    { 0x10034075u, arm9_blk_10034075 },
+    { 0x100340e9u, arm9_blk_100340e9 },
+    { 0x10034111u, arm9_blk_10034111 },
+    { 0x1003411du, arm9_blk_1003411d },
+    { 0x10034155u, arm9_blk_10034155 },
+    { 0x1003415du, arm9_blk_1003415d },
+    { 0x100341ebu, arm9_blk_100341eb },
+    { 0x10034227u, arm9_blk_10034227 },
+    { 0x1003429du, arm9_blk_1003429d },
+    { 0x10034315u, arm9_blk_10034315 },
+    { 0x1003c919u, arm9_blk_1003c919 },
+    { 0x1003df31u, arm9_blk_1003df31 },
+    { 0x1003df53u, arm9_blk_1003df53 },
+    { 0x1003df7du, arm9_blk_1003df7d },
+    { 0x1003e0b1u, arm9_blk_1003e0b1 },
+    { 0x1003e129u, arm9_blk_1003e129 },
+    { 0x1003fa01u, arm9_blk_1003fa01 },
+    { 0x1003fac9u, arm9_blk_1003fac9 },
+    { 0x1003fb41u, arm9_blk_1003fb41 },
+    { 0x1003fc2du, arm9_blk_1003fc2d },
+    { 0x1003ff1fu, arm9_blk_1003ff1f },
+    { 0x100401e5u, arm9_blk_100401e5 },
+    { 0x100401efu, arm9_blk_100401ef },
+    { 0x1004045bu, arm9_blk_1004045b },
+    { 0x100405ffu, arm9_blk_100405ff },
+    { 0x10040621u, arm9_blk_10040621 },
+    { 0x10040885u, arm9_blk_10040885 },
+    { 0x10040887u, arm9_blk_10040887 },
+    { 0x100408c1u, arm9_blk_100408c1 },
+    { 0x100409bbu, arm9_blk_100409bb },
+    { 0x100409e5u, arm9_blk_100409e5 },
+    { 0x100409f7u, arm9_blk_100409f7 },
+    { 0x10040dd5u, arm9_blk_10040dd5 },
+    { 0x10040e2fu, arm9_blk_10040e2f },
+    { 0x100800bbu, arm9_blk_100800bb },
+    { 0x1008036fu, arm9_blk_1008036f },
+    { 0x100804a9u, arm9_blk_100804a9 },
+    { 0x100815cfu, arm9_blk_100815cf },
+    { 0x10081651u, arm9_blk_10081651 },
+    { 0x100816e7u, arm9_blk_100816e7 },
+    { 0x100816f9u, arm9_blk_100816f9 },
+    { 0x10081733u, arm9_blk_10081733 },
+    { 0x1008177fu, arm9_blk_1008177f },
+    { 0x100817d3u, arm9_blk_100817d3 },
+    { 0x10082423u, arm9_blk_10082423 },
+    { 0x1008242du, arm9_blk_1008242d },
+    { 0x10084fb9u, arm9_blk_10084fb9 },
+    { 0x1009b731u, arm9_blk_1009b731 },
+    { 0x1009b795u, arm9_blk_1009b795 },
+    { 0x1009b7a7u, arm9_blk_1009b7a7 },
+    { 0x1009dd23u, arm9_blk_1009dd23 },
+    { 0x1009dd2du, arm9_blk_1009dd2d },
+    { 0x100a53b7u, arm9_blk_100a53b7 },
+    { 0x100a5433u, arm9_blk_100a5433 },
+    { 0x100a6985u, arm9_blk_100a6985 },
+    { 0x100a69bdu, arm9_blk_100a69bd },
+    { 0x100a6e97u, arm9_blk_100a6e97 },
+    { 0x100a6f97u, arm9_blk_100a6f97 },
+    { 0x100a6f99u, arm9_blk_100a6f99 },
+    { 0x100a6fbdu, arm9_blk_100a6fbd },
+    { 0x100a6fc3u, arm9_blk_100a6fc3 },
+    { 0x100a7017u, arm9_blk_100a7017 },
+    { 0x100a701du, arm9_blk_100a701d },
+    { 0x100a7045u, arm9_blk_100a7045 },
+    { 0x100a7063u, arm9_blk_100a7063 },
+    { 0x100a7087u, arm9_blk_100a7087 },
+    { 0x100a70bbu, arm9_blk_100a70bb },
+    { 0x100a7109u, arm9_blk_100a7109 },
+    { 0x100a720du, arm9_blk_100a720d },
+    { 0x100a745bu, arm9_blk_100a745b },
+    { 0x100a7479u, arm9_blk_100a7479 },
+    { 0x100a7499u, arm9_blk_100a7499 },
+    { 0x100a7679u, arm9_blk_100a7679 },
+    { 0x100a76ebu, arm9_blk_100a76eb },
+    { 0x100a86bbu, arm9_blk_100a86bb },
+    { 0x100a8b4du, arm9_blk_100a8b4d },
+    { 0x100a8b53u, arm9_blk_100a8b53 },
+    { 0x100ae285u, arm9_blk_100ae285 },
+    { 0x100b10dfu, arm9_blk_100b10df },
+    { 0x100b12e5u, arm9_blk_100b12e5 },
+    { 0x100b14b3u, arm9_blk_100b14b3 },
+    { 0x100b14b7u, arm9_blk_100b14b7 },
+    { 0x100b17bdu, arm9_blk_100b17bd },
+    { 0x100b17ebu, arm9_blk_100b17eb },
+    { 0x100b187du, arm9_blk_100b187d },
+    { 0x100b1ba9u, arm9_blk_100b1ba9 },
+    { 0x100b6b3du, arm9_blk_100b6b3d },
+    { 0x100b6bb7u, arm9_blk_100b6bb7 },
+    { 0x100ba245u, arm9_blk_100ba245 },
+    { 0x100ba2e7u, arm9_blk_100ba2e7 },
+    { 0x100badc5u, arm9_blk_100badc5 },
+    { 0x100bb7adu, arm9_blk_100bb7ad },
+    { 0x100bb899u, arm9_blk_100bb899 },
+    { 0x101035c4u, arm9_blk_101035c4 },
+    { 0x10103650u, arm9_blk_10103650 },
+    { 0x101036c8u, arm9_blk_101036c8 },
+    { 0x10103730u, arm9_blk_10103730 },
+    { 0x00000070u, arm9_blk_00000070 },
+    { 0x00000120u, arm9_blk_00000120 },
+    { 0x00001c68u, arm9_blk_00001c68 },
+    { 0x0000285cu, arm9_blk_0000285c },
+    { 0x00002860u, arm9_blk_00002860 },
+    { 0x100000f1u, arm9_blk_100000f1 },
+    { 0x10003c95u, arm9_blk_10003c95 },
+    { 0x10006c01u, arm9_blk_10006c01 },
+    { 0x10006c17u, arm9_blk_10006c17 },
+    { 0x10006c25u, arm9_blk_10006c25 },
+    { 0x1000735du, arm9_blk_1000735d },
+    { 0x10008e55u, arm9_blk_10008e55 },
+    { 0x10008fdbu, arm9_blk_10008fdb },
+    { 0x10008fe5u, arm9_blk_10008fe5 },
+    { 0x10009c09u, arm9_blk_10009c09 },
+    { 0x1000e115u, arm9_blk_1000e115 },
+    { 0x1000e14bu, arm9_blk_1000e14b },
+    { 0x1000e159u, arm9_blk_1000e159 },
+    { 0x100117adu, arm9_blk_100117ad },
+    { 0x100117afu, arm9_blk_100117af },
+    { 0x10011a59u, arm9_blk_10011a59 },
+    { 0x10011bb5u, arm9_blk_10011bb5 },
+    { 0x10011bdfu, arm9_blk_10011bdf },
+    { 0x10011c07u, arm9_blk_10011c07 },
+    { 0x10011c2fu, arm9_blk_10011c2f },
+    { 0x10011eefu, arm9_blk_10011eef },
+    { 0x10011f17u, arm9_blk_10011f17 },
+    { 0x10011f6bu, arm9_blk_10011f6b },
+    { 0x10011f81u, arm9_blk_10011f81 },
+    { 0x10011f8du, arm9_blk_10011f8d },
+    { 0x10012611u, arm9_blk_10012611 },
+    { 0x100126abu, arm9_blk_100126ab },
+    { 0x100126d3u, arm9_blk_100126d3 },
+    { 0x10012919u, arm9_blk_10012919 },
+    { 0x10012941u, arm9_blk_10012941 },
+    { 0x10012995u, arm9_blk_10012995 },
+    { 0x1001389du, arm9_blk_1001389d },
+    { 0x100138a5u, arm9_blk_100138a5 },
+    { 0x10013d99u, arm9_blk_10013d99 },
+    { 0x10013da1u, arm9_blk_10013da1 },
+    { 0x10013dabu, arm9_blk_10013dab },
+    { 0x10013e87u, arm9_blk_10013e87 },
+    { 0x10013f7du, arm9_blk_10013f7d },
+    { 0x100141cbu, arm9_blk_100141cb },
+    { 0x100141d7u, arm9_blk_100141d7 },
+    { 0x1001426fu, arm9_blk_1001426f },
+    { 0x100142c9u, arm9_blk_100142c9 },
+    { 0x100142f3u, arm9_blk_100142f3 },
+    { 0x10014353u, arm9_blk_10014353 },
+    { 0x1001453bu, arm9_blk_1001453b },
+    { 0x10015f89u, arm9_blk_10015f89 },
+    { 0x10016011u, arm9_blk_10016011 },
+    { 0x10016051u, arm9_blk_10016051 },
+    { 0x1001651bu, arm9_blk_1001651b },
+    { 0x10016529u, arm9_blk_10016529 },
+    { 0x1001654bu, arm9_blk_1001654b },
+    { 0x1001655du, arm9_blk_1001655d },
+    { 0x10016651u, arm9_blk_10016651 },
+    { 0x1001a4e7u, arm9_blk_1001a4e7 },
+    { 0x1001a4edu, arm9_blk_1001a4ed },
+    { 0x1001a5f1u, arm9_blk_1001a5f1 },
+    { 0x1001a6dbu, arm9_blk_1001a6db },
+    { 0x1001a6ebu, arm9_blk_1001a6eb },
+    { 0x1001a6fdu, arm9_blk_1001a6fd },
+    { 0x1001a847u, arm9_blk_1001a847 },
+    { 0x1001a84du, arm9_blk_1001a84d },
+    { 0x1001a8cfu, arm9_blk_1001a8cf },
+    { 0x1001c7f9u, arm9_blk_1001c7f9 },
+    { 0x1001c82fu, arm9_blk_1001c82f },
+    { 0x1001c83du, arm9_blk_1001c83d },
+    { 0x1001c931u, arm9_blk_1001c931 },
+    { 0x1001c9a9u, arm9_blk_1001c9a9 },
+    { 0x1001e70bu, arm9_blk_1001e70b },
+    { 0x1001eae9u, arm9_blk_1001eae9 },
+    { 0x1001eb7fu, arm9_blk_1001eb7f },
+    { 0x1001ebcdu, arm9_blk_1001ebcd },
+    { 0x1001edafu, arm9_blk_1001edaf },
+    { 0x1001edd5u, arm9_blk_1001edd5 },
+    { 0x1001ee23u, arm9_blk_1001ee23 },
+    { 0x1001f0a7u, arm9_blk_1001f0a7 },
+    { 0x1001f227u, arm9_blk_1001f227 },
+    { 0x1001f26du, arm9_blk_1001f26d },
+    { 0x1001f285u, arm9_blk_1001f285 },
+    { 0x1001f4c3u, arm9_blk_1001f4c3 },
+    { 0x1001f4c7u, arm9_blk_1001f4c7 },
+    { 0x1001f5dfu, arm9_blk_1001f5df },
+    { 0x1001f5e3u, arm9_blk_1001f5e3 },
+    { 0x1001f5efu, arm9_blk_1001f5ef },
+    { 0x1001f6bbu, arm9_blk_1001f6bb },
+    { 0x1001f86fu, arm9_blk_1001f86f },
+    { 0x1001fd21u, arm9_blk_1001fd21 },
+    { 0x1001fd3bu, arm9_blk_1001fd3b },
+    { 0x10028c75u, arm9_blk_10028c75 },
+    { 0x10028d5fu, arm9_blk_10028d5f },
+    { 0x10028e1du, arm9_blk_10028e1d },
+    { 0x10028ee7u, arm9_blk_10028ee7 },
+    { 0x10028efdu, arm9_blk_10028efd },
+    { 0x10028f5du, arm9_blk_10028f5d },
+    { 0x10028fbfu, arm9_blk_10028fbf },
+    { 0x1002904fu, arm9_blk_1002904f },
+    { 0x1002911bu, arm9_blk_1002911b },
+    { 0x10029155u, arm9_blk_10029155 },
+    { 0x10029179u, arm9_blk_10029179 },
+    { 0x100291dfu, arm9_blk_100291df },
+    { 0x10029219u, arm9_blk_10029219 },
+    { 0x10029459u, arm9_blk_10029459 },
+    { 0x1002945bu, arm9_blk_1002945b },
+    { 0x1002a0e3u, arm9_blk_1002a0e3 },
+    { 0x1002a27fu, arm9_blk_1002a27f },
+    { 0x1002cf4bu, arm9_blk_1002cf4b },
+    { 0x1002d00bu, arm9_blk_1002d00b },
+    { 0x1002d2abu, arm9_blk_1002d2ab },
+    { 0x1002d2d1u, arm9_blk_1002d2d1 },
+    { 0x1002d333u, arm9_blk_1002d333 },
+    { 0x1002d36bu, arm9_blk_1002d36b },
+    { 0x1002d39bu, arm9_blk_1002d39b },
+    { 0x1002d4fbu, arm9_blk_1002d4fb },
+    { 0x1002d5ffu, arm9_blk_1002d5ff },
+    { 0x1002d68du, arm9_blk_1002d68d },
+    { 0x1002d6c5u, arm9_blk_1002d6c5 },
+    { 0x1002d7a9u, arm9_blk_1002d7a9 },
+    { 0x1002daddu, arm9_blk_1002dadd },
+    { 0x1002dc65u, arm9_blk_1002dc65 },
+    { 0x1002dd61u, arm9_blk_1002dd61 },
+    { 0x1002ddefu, arm9_blk_1002ddef },
+    { 0x1002de27u, arm9_blk_1002de27 },
+    { 0x1002df0bu, arm9_blk_1002df0b },
+    { 0x1002e317u, arm9_blk_1002e317 },
+    { 0x1002e491u, arm9_blk_1002e491 },
+    { 0x1002e641u, arm9_blk_1002e641 },
+    { 0x1002e649u, arm9_blk_1002e649 },
+    { 0x1002e655u, arm9_blk_1002e655 },
+    { 0x1002e72du, arm9_blk_1002e72d },
+    { 0x1002eae5u, arm9_blk_1002eae5 },
+    { 0x1002eba7u, arm9_blk_1002eba7 },
+    { 0x1002eda1u, arm9_blk_1002eda1 },
+    { 0x1002ef69u, arm9_blk_1002ef69 },
+    { 0x1002f00bu, arm9_blk_1002f00b },
+    { 0x1002f013u, arm9_blk_1002f013 },
+    { 0x1002f019u, arm9_blk_1002f019 },
+    { 0x1002f08bu, arm9_blk_1002f08b },
+    { 0x1002fb53u, arm9_blk_1002fb53 },
+    { 0x10030245u, arm9_blk_10030245 },
+    { 0x100308b1u, arm9_blk_100308b1 },
+    { 0x10031859u, arm9_blk_10031859 },
+    { 0x10032a1bu, arm9_blk_10032a1b },
+    { 0x10032b97u, arm9_blk_10032b97 },
+    { 0x10032b9fu, arm9_blk_10032b9f },
+    { 0x10032da3u, arm9_blk_10032da3 },
+    { 0x10033fcbu, arm9_blk_10033fcb },
+    { 0x10034125u, arm9_blk_10034125 },
+    { 0x10034163u, arm9_blk_10034163 },
+    { 0x10034233u, arm9_blk_10034233 },
+    { 0x100342a5u, arm9_blk_100342a5 },
+    { 0x1003b01bu, arm9_blk_1003b01b },
+    { 0x1003df87u, arm9_blk_1003df87 },
+    { 0x1003e069u, arm9_blk_1003e069 },
+    { 0x1003e0e1u, arm9_blk_1003e0e1 },
+    { 0x1003fb4bu, arm9_blk_1003fb4b },
+    { 0x1003fb55u, arm9_blk_1003fb55 },
+    { 0x1003ff23u, arm9_blk_1003ff23 },
+    { 0x100401e9u, arm9_blk_100401e9 },
+    { 0x1004020fu, arm9_blk_1004020f },
+    { 0x1004025du, arm9_blk_1004025d },
+    { 0x10040465u, arm9_blk_10040465 },
+    { 0x1004062du, arm9_blk_1004062d },
+    { 0x10040673u, arm9_blk_10040673 },
+    { 0x1004068bu, arm9_blk_1004068b },
+    { 0x100408cdu, arm9_blk_100408cd },
+    { 0x100408d1u, arm9_blk_100408d1 },
+    { 0x100409f1u, arm9_blk_100409f1 },
+    { 0x100409f5u, arm9_blk_100409f5 },
+    { 0x10040a01u, arm9_blk_10040a01 },
+    { 0x10040acfu, arm9_blk_10040acf },
+    { 0x10040e37u, arm9_blk_10040e37 },
+    { 0x100800bfu, arm9_blk_100800bf },
+    { 0x100801b3u, arm9_blk_100801b3 },
+    { 0x100802e5u, arm9_blk_100802e5 },
+    { 0x10080373u, arm9_blk_10080373 },
+    { 0x100804b1u, arm9_blk_100804b1 },
+    { 0x100815d7u, arm9_blk_100815d7 },
+    { 0x100815e3u, arm9_blk_100815e3 },
+    { 0x10081659u, arm9_blk_10081659 },
+    { 0x100816a9u, arm9_blk_100816a9 },
+    { 0x100817dbu, arm9_blk_100817db },
+    { 0x10081ce9u, arm9_blk_10081ce9 },
+    { 0x1009b75fu, arm9_blk_1009b75f },
+    { 0x1009b7c1u, arm9_blk_1009b7c1 },
+    { 0x1009da13u, arm9_blk_1009da13 },
+    { 0x1009dc77u, arm9_blk_1009dc77 },
+    { 0x100a5441u, arm9_blk_100a5441 },
+    { 0x100a6ea3u, arm9_blk_100a6ea3 },
+    { 0x100a6ec1u, arm9_blk_100a6ec1 },
+    { 0x100a7027u, arm9_blk_100a7027 },
+    { 0x100a7091u, arm9_blk_100a7091 },
+    { 0x100a70d7u, arm9_blk_100a70d7 },
+    { 0x100a7127u, arm9_blk_100a7127 },
+    { 0x100a7231u, arm9_blk_100a7231 },
+    { 0x100a7325u, arm9_blk_100a7325 },
+    { 0x100a7461u, arm9_blk_100a7461 },
+    { 0x100a74a5u, arm9_blk_100a74a5 },
+    { 0x100a76f7u, arm9_blk_100a76f7 },
+    { 0x100a86c7u, arm9_blk_100a86c7 },
+    { 0x100a86cbu, arm9_blk_100a86cb },
+    { 0x100b10e5u, arm9_blk_100b10e5 },
+    { 0x100b14c1u, arm9_blk_100b14c1 },
+    { 0x100b17cbu, arm9_blk_100b17cb },
+    { 0x100b17f5u, arm9_blk_100b17f5 },
+    { 0x100b6b57u, arm9_blk_100b6b57 },
+    { 0x100b6b6fu, arm9_blk_100b6b6f },
+    { 0x100b7af3u, arm9_blk_100b7af3 },
+    { 0x100ba205u, arm9_blk_100ba205 },
+    { 0x100ba24du, arm9_blk_100ba24d },
+    { 0x100ba26fu, arm9_blk_100ba26f },
+    { 0x100ba2efu, arm9_blk_100ba2ef },
+    { 0x100ba311u, arm9_blk_100ba311 },
+    { 0x100badd7u, arm9_blk_100badd7 },
+    { 0x100baddbu, arm9_blk_100baddb },
+    { 0x100bb7b9u, arm9_blk_100bb7b9 },
+    { 0x100bb7bbu, arm9_blk_100bb7bb },
+    { 0x100bb8a7u, arm9_blk_100bb8a7 },
+    { 0x100bb8abu, arm9_blk_100bb8ab },
+    { 0x101035ccu, arm9_blk_101035cc },
+    { 0x10103775u, arm9_blk_10103775 },
+    { 0x10003c9bu, arm9_blk_10003c9b },
+    { 0x10008e59u, arm9_blk_10008e59 },
+    { 0x10008e69u, arm9_blk_10008e69 },
+    { 0x1000e161u, arm9_blk_1000e161 },
+    { 0x1000e16bu, arm9_blk_1000e16b },
+    { 0x100115dbu, arm9_blk_100115db },
+    { 0x100117bbu, arm9_blk_100117bb },
+    { 0x10011a67u, arm9_blk_10011a67 },
+    { 0x10011a69u, arm9_blk_10011a69 },
+    { 0x10011bb9u, arm9_blk_10011bb9 },
+    { 0x10011c53u, arm9_blk_10011c53 },
+    { 0x10011ca9u, arm9_blk_10011ca9 },
+    { 0x10011ef3u, arm9_blk_10011ef3 },
+    { 0x100126ddu, arm9_blk_100126dd },
+    { 0x100126fdu, arm9_blk_100126fd },
+    { 0x10012795u, arm9_blk_10012795 },
+    { 0x1001291du, arm9_blk_1001291d },
+    { 0x100138b7u, arm9_blk_100138b7 },
+    { 0x100138c1u, arm9_blk_100138c1 },
+    { 0x10013d9du, arm9_blk_10013d9d },
+    { 0x10013db3u, arm9_blk_10013db3 },
+    { 0x10013e25u, arm9_blk_10013e25 },
+    { 0x10013e7fu, arm9_blk_10013e7f },
+    { 0x10013e8fu, arm9_blk_10013e8f },
+    { 0x10013effu, arm9_blk_10013eff },
+    { 0x10014301u, arm9_blk_10014301 },
+    { 0x10014369u, arm9_blk_10014369 },
+    { 0x100143edu, arm9_blk_100143ed },
+    { 0x10014545u, arm9_blk_10014545 },
+    { 0x10015f8fu, arm9_blk_10015f8f },
+    { 0x10015fc9u, arm9_blk_10015fc9 },
+    { 0x1001608du, arm9_blk_1001608d },
+    { 0x10016095u, arm9_blk_10016095 },
+    { 0x100160cbu, arm9_blk_100160cb },
+    { 0x10016523u, arm9_blk_10016523 },
+    { 0x10016555u, arm9_blk_10016555 },
+    { 0x100166a5u, arm9_blk_100166a5 },
+    { 0x1001a5fbu, arm9_blk_1001a5fb },
+    { 0x1001a6dfu, arm9_blk_1001a6df },
+    { 0x1001a6f1u, arm9_blk_1001a6f1 },
+    { 0x1001a8dbu, arm9_blk_1001a8db },
+    { 0x1001c845u, arm9_blk_1001c845 },
+    { 0x1001c84fu, arm9_blk_1001c84f },
+    { 0x1001e70fu, arm9_blk_1001e70f },
+    { 0x1001e787u, arm9_blk_1001e787 },
+    { 0x1001ebd7u, arm9_blk_1001ebd7 },
+    { 0x1001ebdfu, arm9_blk_1001ebdf },
+    { 0x1001ec4bu, arm9_blk_1001ec4b },
+    { 0x1001edb3u, arm9_blk_1001edb3 },
+    { 0x1001f291u, arm9_blk_1001f291 },
+    { 0x1001f313u, arm9_blk_1001f313 },
+    { 0x1001f5f5u, arm9_blk_1001f5f5 },
+    { 0x1001f713u, arm9_blk_1001f713 },
+    { 0x1001f88bu, arm9_blk_1001f88b },
+    { 0x1001f891u, arm9_blk_1001f891 },
+    { 0x10028c2bu, arm9_blk_10028c2b },
+    { 0x10028c83u, arm9_blk_10028c83 },
+    { 0x10028d99u, arm9_blk_10028d99 },
+    { 0x10028f07u, arm9_blk_10028f07 },
+    { 0x10028f1bu, arm9_blk_10028f1b },
+    { 0x10029125u, arm9_blk_10029125 },
+    { 0x1002919du, arm9_blk_1002919d },
+    { 0x100292dfu, arm9_blk_100292df },
+    { 0x10029463u, arm9_blk_10029463 },
+    { 0x10029465u, arm9_blk_10029465 },
+    { 0x1002a2d5u, arm9_blk_1002a2d5 },
+    { 0x1002cf59u, arm9_blk_1002cf59 },
+    { 0x1002cf5bu, arm9_blk_1002cf5b },
+    { 0x1002d00fu, arm9_blk_1002d00f },
+    { 0x1002d2afu, arm9_blk_1002d2af },
+    { 0x1002d3cdu, arm9_blk_1002d3cd },
+    { 0x1002d505u, arm9_blk_1002d505 },
+    { 0x1002d609u, arm9_blk_1002d609 },
+    { 0x1002d7adu, arm9_blk_1002d7ad },
+    { 0x1002d7f7u, arm9_blk_1002d7f7 },
+    { 0x1002db3bu, arm9_blk_1002db3b },
+    { 0x1002dc6fu, arm9_blk_1002dc6f },
+    { 0x1002dd6bu, arm9_blk_1002dd6b },
+    { 0x1002df15u, arm9_blk_1002df15 },
+    { 0x1002e49bu, arm9_blk_1002e49b },
+    { 0x1002e645u, arm9_blk_1002e645 },
+    { 0x1002e65fu, arm9_blk_1002e65f },
+    { 0x1002e72fu, arm9_blk_1002e72f },
+    { 0x1002e899u, arm9_blk_1002e899 },
+    { 0x1002eb03u, arm9_blk_1002eb03 },
+    { 0x1002eb0du, arm9_blk_1002eb0d },
+    { 0x1002ebb9u, arm9_blk_1002ebb9 },
+    { 0x1002ef73u, arm9_blk_1002ef73 },
+    { 0x1002ef7du, arm9_blk_1002ef7d },
+    { 0x100308b5u, arm9_blk_100308b5 },
+    { 0x10031867u, arm9_blk_10031867 },
+    { 0x10031869u, arm9_blk_10031869 },
+    { 0x10032bafu, arm9_blk_10032baf },
+    { 0x10032bb1u, arm9_blk_10032bb1 },
+    { 0x10032d6fu, arm9_blk_10032d6f },
+    { 0x10032da9u, arm9_blk_10032da9 },
+    { 0x1003b027u, arm9_blk_1003b027 },
+    { 0x1003b02bu, arm9_blk_1003b02b },
+    { 0x1003df91u, arm9_blk_1003df91 },
+    { 0x1003dfbfu, arm9_blk_1003dfbf },
+    { 0x1003fb4fu, arm9_blk_1003fb4f },
+    { 0x1003fb7bu, arm9_blk_1003fb7b },
+    { 0x1003fbc5u, arm9_blk_1003fbc5 },
+    { 0x100401edu, arm9_blk_100401ed },
+    { 0x10040697u, arm9_blk_10040697 },
+    { 0x1004075bu, arm9_blk_1004075b },
+    { 0x10040a07u, arm9_blk_10040a07 },
+    { 0x10040b21u, arm9_blk_10040b21 },
+    { 0x10080203u, arm9_blk_10080203 },
+    { 0x100802ebu, arm9_blk_100802eb },
+    { 0x100802edu, arm9_blk_100802ed },
+    { 0x100804b7u, arm9_blk_100804b7 },
+    { 0x100804bfu, arm9_blk_100804bf },
+    { 0x100815edu, arm9_blk_100815ed },
+    { 0x10081661u, arm9_blk_10081661 },
+    { 0x10081685u, arm9_blk_10081685 },
+    { 0x100817e3u, arm9_blk_100817e3 },
+    { 0x10081807u, arm9_blk_10081807 },
+    { 0x10081d13u, arm9_blk_10081d13 },
+    { 0x10081d1fu, arm9_blk_10081d1f },
+    { 0x1009dc85u, arm9_blk_1009dc85 },
+    { 0x1009dc89u, arm9_blk_1009dc89 },
+    { 0x100a5503u, arm9_blk_100a5503 },
+    { 0x100a6eadu, arm9_blk_100a6ead },
+    { 0x100a6ed1u, arm9_blk_100a6ed1 },
+    { 0x100a724fu, arm9_blk_100a724f },
+    { 0x100a7277u, arm9_blk_100a7277 },
+    { 0x100a73d5u, arm9_blk_100a73d5 },
+    { 0x100a7467u, arm9_blk_100a7467 },
+    { 0x100a74b5u, arm9_blk_100a74b5 },
+    { 0x100a74bbu, arm9_blk_100a74bb },
+    { 0x100a86d3u, arm9_blk_100a86d3 },
+    { 0x100a86d9u, arm9_blk_100a86d9 },
+    { 0x100b10edu, arm9_blk_100b10ed },
+    { 0x100b17dbu, arm9_blk_100b17db },
+    { 0x100b180du, arm9_blk_100b180d },
+    { 0x100b6b63u, arm9_blk_100b6b63 },
+    { 0x100b6b79u, arm9_blk_100b6b79 },
+    { 0x100b6b81u, arm9_blk_100b6b81 },
+    { 0x100b7b05u, arm9_blk_100b7b05 },
+    { 0x100b7b07u, arm9_blk_100b7b07 },
+    { 0x100ba213u, arm9_blk_100ba213 },
+    { 0x100ba223u, arm9_blk_100ba223 },
+    { 0x100ba253u, arm9_blk_100ba253 },
+    { 0x100ba25du, arm9_blk_100ba25d },
+    { 0x100ba275u, arm9_blk_100ba275 },
+    { 0x100ba27fu, arm9_blk_100ba27f },
+    { 0x100ba2f5u, arm9_blk_100ba2f5 },
+    { 0x100ba2ffu, arm9_blk_100ba2ff },
+    { 0x100ba317u, arm9_blk_100ba317 },
+    { 0x100ba321u, arm9_blk_100ba321 },
+    { 0x100bade7u, arm9_blk_100bade7 },
+    { 0x100badf5u, arm9_blk_100badf5 },
+    { 0x100bb7c7u, arm9_blk_100bb7c7 },
+    { 0x100bb7c9u, arm9_blk_100bb7c9 },
+    { 0x100bb8b5u, arm9_blk_100bb8b5 },
+    { 0x100bb8b7u, arm9_blk_100bb8b7 },
+    { 0x1010378bu, arm9_blk_1010378b },
+    { 0x10103799u, arm9_blk_10103799 },
 };
 
 static void arm9_hash_init(void) {
@@ -14640,7 +17124,7 @@ static void arm9_hash_init(void) {
 }
 
 Arm9BlockFn arm9_find_block(uint32_t pc_t) {
-    uint32_t l1 = ((pc_t >> 1) ^ (pc_t >> 9)) & 255u;
+    uint32_t l1 = ((pc_t >> 1) ^ (pc_t >> 12)) & 2047u;
     if (__builtin_expect(s_arm9_l1[l1].pc_t == pc_t, 1)) return s_arm9_l1[l1].fn;
     if (__builtin_expect(!s_arm9_hash_ready, 0)) arm9_hash_init();
     uint32_t idx = ((pc_t >> 1) * 2654435761u) & 16383u;

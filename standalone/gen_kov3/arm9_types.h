@@ -47,39 +47,57 @@ static inline uint16_t arm9_bswap16(uint16_t v) {
 }
 
 static inline uint32_t arm9_load32_le(const uint8_t *base, uint32_t off) {
-#if defined(WORDS_BIGENDIAN) && (defined(__PPU__) || defined(__powerpc__) || defined(__PPC__))
     uint32_t v;
-    __asm__("lwbrx %0,%1,%2" : "=r"(v) : "b"(base), "r"(off), "m"(*(const uint32_t *)(base + off)));
-    return v;
+    __builtin_memcpy(&v, base + (uintptr_t)off, sizeof(v));
+#ifdef WORDS_BIGENDIAN
+#if defined(__GNUC__) && !defined(__SNC__)
+    return __builtin_bswap32(v);
 #else
-    return arm9_bswap32(*(const uint32_t *)(base + off));
+    return arm9_bswap32(v);
+#endif
+#else
+    return v;
 #endif
 }
 
 static inline uint16_t arm9_load16_le(const uint8_t *base, uint32_t off) {
-#if defined(WORDS_BIGENDIAN) && (defined(__PPU__) || defined(__powerpc__) || defined(__PPC__))
-    uint32_t v;
-    __asm__("lhbrx %0,%1,%2" : "=r"(v) : "b"(base), "r"(off), "m"(*(const uint16_t *)(base + off)));
-    return (uint16_t)v;
+    uint16_t v;
+    __builtin_memcpy(&v, base + (uintptr_t)off, sizeof(v));
+#ifdef WORDS_BIGENDIAN
+#if defined(__GNUC__) && !defined(__SNC__)
+    return __builtin_bswap16(v);
 #else
-    return arm9_bswap16(*(const uint16_t *)(base + off));
+    return arm9_bswap16(v);
+#endif
+#else
+    return v;
 #endif
 }
 
 static inline void arm9_store32_le(uint8_t *base, uint32_t off, uint32_t val) {
-#if defined(WORDS_BIGENDIAN) && (defined(__PPU__) || defined(__powerpc__) || defined(__PPC__))
-    __asm__("stwbrx %1,%2,%3" : "=m"(*(uint32_t *)(base + off)) : "r"(val), "b"(base), "r"(off));
+#ifdef WORDS_BIGENDIAN
+#if defined(__GNUC__) && !defined(__SNC__)
+    uint32_t v = __builtin_bswap32(val);
 #else
-    *(uint32_t *)(base + off) = arm9_bswap32(val);
+    uint32_t v = arm9_bswap32(val);
 #endif
+#else
+    uint32_t v = val;
+#endif
+    __builtin_memcpy(base + (uintptr_t)off, &v, sizeof(v));
 }
 
 static inline void arm9_store16_le(uint8_t *base, uint32_t off, uint16_t val) {
-#if defined(WORDS_BIGENDIAN) && (defined(__PPU__) || defined(__powerpc__) || defined(__PPC__))
-    __asm__("sthbrx %1,%2,%3" : "=m"(*(uint16_t *)(base + off)) : "r"((uint32_t)val), "b"(base), "r"(off));
+#ifdef WORDS_BIGENDIAN
+#if defined(__GNUC__) && !defined(__SNC__)
+    uint16_t v = __builtin_bswap16(val);
 #else
-    *(uint16_t *)(base + off) = arm9_bswap16(val);
+    uint16_t v = arm9_bswap16(val);
 #endif
+#else
+    uint16_t v = val;
+#endif
+    __builtin_memcpy(base + (uintptr_t)off, &v, sizeof(v));
 }
 
 static inline uint32_t arm9_read32(Arm9VM *vm, uint32_t addr) {
@@ -90,7 +108,7 @@ static inline uint32_t arm9_read32(Arm9VM *vm, uint32_t addr) {
     if (__builtin_expect((a & 0x7FF80000u) == 0x20000000u, 1)) {
         res = arm9_load32_le(vm->arm_ram, a & 0x0007FFFFu);
         if (__builtin_expect(a == 0x200000B4u && res == 0u && vm->pc >= 0x10007298u && vm->pc <= 0x1000729eu, 0)) {
-            if (*(const uint32_t *)(vm->arm_ram + 0x00B8u) == 0u) {
+            if (arm9_load32_le(vm->arm_ram, 0x00B8u) == 0u) {
                 vm->cycles = 0;
                 vm->exit_code = 2;
             }
@@ -193,7 +211,7 @@ static inline void arm9_reg_shift(uint32_t val, uint32_t sh, uint32_t stype, uin
         *cout = (sh <= 32u) ? ((val >> (sh - 1u)) & 1u) : 0u;
         *out = (sh < 32u) ? (val >> sh) : 0u;
     } else if (stype == 2) {
-        *cout = (sh <= 32u) ? ((val >> (sh - 1u)) & 1u) : ((val >> 31) & 1u);
+        *cout = (sh < 32u) ? ((val >> (sh - 1u)) & 1u) : ((val >> 31) & 1u);
         *out = (sh < 32u) ? (uint32_t)((int32_t)val >> sh) : (uint32_t)((int32_t)val >> 31);
     } else {
         uint32_t s5 = sh & 31u;
