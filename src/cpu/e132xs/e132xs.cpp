@@ -3728,6 +3728,124 @@ static void hyperstone_stxx2(struct regs_decode *decode)
 			}
 		}
 	}
+	else if (__builtin_expect(PC == PPC - 56u && m_delay.delay_cmd == NO_DELAY && !GET_Z && !(GET_T && GET_P) && !E132XSInterruptActive(), 0))
+	{
+		/* Exact 50/50 RGB555 alpha-blend inner loop (e.g. landbrk scoreboard 0x400233f4..0x4002342f,
+		 * 18 instructions = 30 halfwords, 18 * m_clock_cycles_1 cycles per pixel). */
+		UINT32 tpc = PC;
+		if (READ_OP(tpc) == 0x9728u && READ_OP(tpc + 2u) == 0x2002u && READ_OP(tpc + 54u) == 0xe349u)
+		{
+			static const UINT16 k_blend50_ops[30] = {
+				0x9728, 0x2002, 0x93cd, 0x2000, 0x17ed, 0x8000, 0x7c1f, 0x77d3,
+				0xfc1f, 0x1758, 0x8000, 0x7c1f, 0x1708, 0x03e0, 0x2be5, 0x2b0d,
+				0xa2e1, 0xa201, 0x7783, 0x7fff, 0x77e3, 0x83e0, 0x7703, 0xfc1f,
+				0x3b80, 0x3b8e, 0x6baf, 0xe349, 0x9fc8, 0x2002
+			};
+			UINT32 match = 1u;
+			for (UINT32 i = 2u; i < 30u; i++) {
+				if (READ_OP(tpc + (i << 1)) != k_blend50_ops[i]) { match = 0u; break; }
+			}
+			if (match)
+			{
+				UINT32 fp = GET_FP;
+				UINT32 c_idx = (fp + 10u) & 63u;
+				UINT32 cnt = m_local_regs[c_idx];
+				INT32 iter_cyc = 18 * (INT32)m_clock_cycles_1;
+				if (cnt > 1u && m_icount >= iter_cyc)
+				{
+					INT32 max_it = m_icount / iter_cyc;
+					if (timer_time > 0) {
+						INT32 tremain = timer_time - (INT32)m_clock_cycles_1 - 1;
+						INT32 t_it = (tremain > 0) ? (tremain / iter_cyc) : 0;
+						if (t_it < max_it) max_it = t_it;
+					}
+					UINT32 n = cnt - 1u;
+					if ((INT32)n > max_it) n = (UINT32)max_it;
+					if (n > 0u)
+					{
+						UINT32 s_idx = (fp + 2u) & 63u;
+						UINT32 d_idx = (fp + 12u) & 63u;
+						UINT32 saddr = m_local_regs[s_idx];
+						UINT32 daddr = m_local_regs[d_idx];
+						UINT32 last_sv = 0u, last_dv = 0u;
+						UINT32 last_l0 = 0u, last_l5 = 0u, last_l8 = 0u, last_l13 = 0u, last_l14 = 0u;
+						UINT32 fast_done = 0u;
+
+						if (((saddr | daddr) & 1u) == 0u &&
+							s_e132xs_mvram_ptr != NULL &&
+							((daddr & ~s_e132xs_mvram_mask) == s_e132xs_mvram_base) &&
+							((saddr & ~s_e132xs_mvram_mask) != s_e132xs_mvram_base) &&
+							mem[0][saddr >> 12] != NULL)
+						{
+							UINT32 savail = (0x1000u - (saddr & 0xfffu)) >> 1;
+							UINT32 doff = daddr & s_e132xs_mvram_mask;
+							UINT32 davail = ((s_e132xs_mvram_mask + 1u) - doff) >> 1;
+							if (n <= savail && n <= davail)
+							{
+								uintptr_t sp = (uintptr_t)(mem[0][saddr >> 12] + (saddr & 0xfffu));
+								uintptr_t dp = (uintptr_t)(s_e132xs_mvram_ptr + doff);
+								for (UINT32 k = 0u; k < n - 1u; k++) {
+									UINT32 sv = (UINT32)e132xs_ld16le(sp + ((uintptr_t)k << 1));
+									if (!(sv & 0x8000u)) {
+										UINT32 dv = (UINT32)e132xs_ld16le(dp + ((uintptr_t)k << 1));
+										UINT32 rb = (((dv & 0x7c1fu) + (sv & 0x7c1fu)) >> 1) & 0x7c1fu;
+										UINT32 g  = (((dv & 0x03e0u) + (sv & 0x03e0u)) >> 1) & 0x03e0u;
+										e132xs_st16le(dp + ((uintptr_t)k << 1), (UINT16)(rb | g));
+									}
+								}
+								uintptr_t loff = (uintptr_t)(n - 1u) << 1;
+								last_sv = (UINT32)e132xs_ld16le(sp + loff);
+								last_dv = (UINT32)e132xs_ld16le(dp + loff);
+								last_l13 = last_dv & 0x03e0u;
+								last_l5  = last_sv & 0x7c1fu;
+								last_l14 = (((last_dv & 0x7c1fu) + last_l5) >> 1) & 0x7c1fu;
+								last_l0  = ((last_l13 + (last_sv & 0x03e0u)) >> 1) & 0x03e0u;
+								last_l8  = (last_sv & 0x8000u) | last_l0 | last_l14;
+								if (!(last_l8 & 0x8000u)) {
+									e132xs_st16le(dp + loff, (UINT16)last_l8);
+								}
+								saddr += (n << 1);
+								daddr += (n << 1);
+								fast_done = 1u;
+							}
+						}
+						if (!fast_done)
+						{
+							for (UINT32 k = 0u; k < n; k++) {
+								last_sv = (UINT32)READ_HW(saddr);
+								last_dv = (UINT32)READ_HW(daddr);
+								last_l13 = last_dv & 0x03e0u;
+								last_l5  = last_sv & 0x7c1fu;
+								last_l14 = (((last_dv & 0x7c1fu) + last_l5) >> 1) & 0x7c1fu;
+								last_l0  = ((last_l13 + (last_sv & 0x03e0u)) >> 1) & 0x03e0u;
+								last_l8  = (last_sv & 0x8000u) | last_l0 | last_l14;
+								WRITE_HW(daddr, (UINT16)last_l8);
+								saddr += 2u;
+								daddr += 2u;
+							}
+						}
+
+						UINT32 new_cnt = cnt - n;
+						UINT32 cnt_prev = new_cnt + 1u;
+						m_local_regs[(fp + 0u) & 63u]  = last_l0;
+						m_local_regs[s_idx]            = saddr;
+						m_local_regs[(fp + 5u) & 63u]  = last_l5;
+						m_local_regs[(fp + 8u) & 63u]  = last_l8;
+						m_local_regs[c_idx]            = new_cnt;
+						m_local_regs[d_idx]            = daddr;
+						m_local_regs[(fp + 13u) & 63u] = last_l13;
+						m_local_regs[(fp + 14u) & 63u] = last_l14;
+						UINT64 ctmp = (UINT64)0xffffffffu + (UINT64)cnt_prev;
+						CHECK_C(ctmp);
+						CHECK_VADD(0xffffffffu, cnt_prev, ctmp);
+						SET_Z(0);
+						SET_N(SIGN_BIT(new_cnt));
+						m_icount -= (INT32)n * iter_cyc;
+					}
+				}
+			}
+		}
+	}
 }
 
 static void hyperstone_shri(struct regs_decode *decode)
@@ -5830,6 +5948,913 @@ static void e132xs_try_coalesce_affine_hw_copy(UINT32 tpc, UINT32 ldhu_pc, INT32
 	m_icount -= rem_iters * iter_cyc;
 }
 
+struct e132xs_read_set {
+	UINT32 lo[24];
+	UINT32 hi[24];
+	INT32 n;
+};
+
+static inline INT32 e132xs_read_set_add(struct e132xs_read_set *rs, UINT32 a, UINT32 sz)
+{
+	if (rs->n >= 24) return 0;
+	rs->lo[rs->n] = a;
+	rs->hi[rs->n] = a + sz;
+	rs->n++;
+	return 1;
+}
+
+static inline INT32 e132xs_read_set_overlaps(const struct e132xs_read_set *rs, INT64 dmin, INT64 dmax)
+{
+	for (INT32 i = 0; i < rs->n; i++) {
+		if (dmin < (INT64)rs->hi[i] && dmax > (INT64)rs->lo[i])
+			return 1;
+	}
+	return 0;
+}
+
+static INT32 e132xs_eval_affine3_range(
+	UINT32 p_start, UINT32 p_end,
+	UINT32 val[16], UINT32 d_o[16], UINT32 d_y[16], UINT32 d_x[16],
+	UINT32 *wr, UINT32 *rbw, UINT32 *sub_wr, UINT32 *sub_rbw,
+	UINT32 g4, UINT32 g6, struct e132xs_read_set *rset,
+	INT32 allow_dbnn, UINT32 invariant_mask, INT32 *out_cyc)
+{
+	UINT32 p = p_start;
+	INT32 cyc = 0;
+	INT32 last_cmp_n = -1;
+
+	while (p < p_end)
+	{
+		UINT16 w = READ_OP(p);
+		UINT32 hi = (UINT32)(w >> 8);
+		UINT32 d = (UINT32)((w >> 4) & 15u);
+		UINT32 s = (UINT32)(w & 15u);
+
+		if (hi == 0x27u) { /* MOV Ld, Ls */
+			if (!(*wr & (1u << s))) *rbw |= (1u << s);
+			if (sub_rbw && !(*sub_wr & (1u << s))) *sub_rbw |= (1u << s);
+			val[d] = val[s]; d_o[d] = d_o[s]; d_y[d] = d_y[s]; d_x[d] = d_x[s];
+			*wr |= (1u << d);
+			if (sub_wr) *sub_wr |= (1u << d);
+			cyc += 1;
+			p += 2u;
+		} else if (hi == 0x2bu) { /* ADD Ld, Ls */
+			if (!(*wr & (1u << d))) *rbw |= (1u << d);
+			if (!(*wr & (1u << s))) *rbw |= (1u << s);
+			if (sub_rbw && !(*sub_wr & (1u << d))) *sub_rbw |= (1u << d);
+			if (sub_rbw && !(*sub_wr & (1u << s))) *sub_rbw |= (1u << s);
+			val[d] += val[s]; d_o[d] += d_o[s]; d_y[d] += d_y[s]; d_x[d] += d_x[s];
+			*wr |= (1u << d);
+			if (sub_wr) *sub_wr |= (1u << d);
+			cyc += 1;
+			p += 2u;
+		} else if (hi == 0x4bu) { /* SUB Ld, Ls */
+			if (!(*wr & (1u << d))) *rbw |= (1u << d);
+			if (!(*wr & (1u << s))) *rbw |= (1u << s);
+			if (sub_rbw && !(*sub_wr & (1u << d))) *sub_rbw |= (1u << d);
+			if (sub_rbw && !(*sub_wr & (1u << s))) *sub_rbw |= (1u << s);
+			val[d] -= val[s]; d_o[d] -= d_o[s]; d_y[d] -= d_y[s]; d_x[d] -= d_x[s];
+			*wr |= (1u << d);
+			if (sub_wr) *sub_wr |= (1u << d);
+			cyc += 1;
+			p += 2u;
+		} else if (hi == 0x66u) { /* MOVI Ld, imm4 */
+			val[d] = s; d_o[d] = 0u; d_y[d] = 0u; d_x[d] = 0u;
+			*wr |= (1u << d);
+			if (sub_wr) *sub_wr |= (1u << d);
+			cyc += 1;
+			p += 2u;
+		} else if (hi == 0x6au && s != 0u) { /* ADDI Ld, imm4 */
+			if (!(*wr & (1u << d))) *rbw |= (1u << d);
+			if (sub_rbw && !(*sub_wr & (1u << d))) *sub_rbw |= (1u << d);
+			val[d] += s;
+			*wr |= (1u << d);
+			if (sub_wr) *sub_wr |= (1u << d);
+			cyc += 1;
+			p += 2u;
+		} else if (hi == 0xaau) { /* SHLI Ld, n */
+			if (!(*wr & (1u << d))) *rbw |= (1u << d);
+			if (sub_rbw && !(*sub_wr & (1u << d))) *sub_rbw |= (1u << d);
+			val[d] <<= s; d_o[d] <<= s; d_y[d] <<= s; d_x[d] <<= s;
+			*wr |= (1u << d);
+			if (sub_wr) *sub_wr |= (1u << d);
+			cyc += 1;
+			p += 2u;
+		} else if (hi == 0xbfu) { /* MUL Ld, Ls */
+			if (!(*wr & (1u << d))) *rbw |= (1u << d);
+			if (!(*wr & (1u << s))) *rbw |= (1u << s);
+			if (sub_rbw && !(*sub_wr & (1u << d))) *sub_rbw |= (1u << d);
+			if (sub_rbw && !(*sub_wr & (1u << s))) *sub_rbw |= (1u << s);
+			UINT32 nd = d_o[d] | d_y[d] | d_x[d];
+			UINT32 ns = d_o[s] | d_y[s] | d_x[s];
+			if (nd != 0u && ns != 0u) return 0;
+			d_o[d] = d_o[d] * val[s] + val[d] * d_o[s];
+			d_y[d] = d_y[d] * val[s] + val[d] * d_y[s];
+			d_x[d] = d_x[d] * val[s] + val[d] * d_x[s];
+			val[d] = val[d] * val[s];
+			*wr |= (1u << d);
+			if (sub_wr) *sub_wr |= (1u << d);
+			cyc += 5;
+			p += 2u;
+		} else if (hi == 0x91u && (d == 4u || d == 6u)) { /* LDXX1.D G4/G6, Ls, dis */
+			if (p + 4u > p_end) return 0;
+			UINT16 dis = READ_OP(p + 2u);
+			UINT32 dd = DD(dis);
+			INT32 off;
+			UINT32 isz = 4u;
+			if (E_BIT(dis)) {
+				if (p + 6u > p_end) return 0;
+				UINT16 dis2 = READ_OP(p + 4u);
+				off = (INT32)(((UINT32)(dis & 0x0fffu) << 16) | (UINT32)dis2);
+				if (S_BIT_CONST(dis)) off |= (INT32)0xf0000000u;
+				isz = 6u;
+			} else {
+				off = (INT32)(dis & 0x0fffu);
+				if (S_BIT_CONST(dis)) off |= (INT32)0xfffff000u;
+			}
+			UINT32 base_reg = (d == 4u) ? g4 : g6;
+			UINT32 a = base_reg + (UINT32)(off & ~1);
+			UINT32 loaded;
+			if (dd == 2u) {
+				loaded = READ_HW(a);
+				if (off & 1) loaded |= (loaded & 0x8000u) ? 0xffff0000u : 0u;
+				if (!e132xs_read_set_add(rset, a, 2u)) return 0;
+			} else if (dd == 3u && (off & 3) == 0) {
+				loaded = READ_W(a);
+				if (!e132xs_read_set_add(rset, a, 4u)) return 0;
+			} else {
+				return 0;
+			}
+			val[s] = loaded; d_o[s] = 0u; d_y[s] = 0u; d_x[s] = 0u;
+			*wr |= (1u << s);
+			if (sub_wr) *sub_wr |= (1u << s);
+			cyc += 1;
+			p += isz;
+		} else if (allow_dbnn && hi == 0x23u) { /* CMP Ld, Ls before DBNN */
+			if (!(*wr & (1u << d))) *rbw |= (1u << d);
+			if (!(*wr & (1u << s))) *rbw |= (1u << s);
+			if (sub_rbw && !(*sub_wr & (1u << d))) *sub_rbw |= (1u << d);
+			if (sub_rbw && !(*sub_wr & (1u << s))) *sub_rbw |= (1u << s);
+			UINT32 inv_d = ((invariant_mask & 1u) ? d_o[d] : 0u) | ((invariant_mask & 2u) ? d_y[d] : 0u) | d_x[d];
+			UINT32 inv_s = ((invariant_mask & 1u) ? d_o[s] : 0u) | ((invariant_mask & 2u) ? d_y[s] : 0u) | d_x[s];
+			if (inv_d != 0u || inv_s != 0u) return 0;
+			last_cmp_n = ((INT32)val[d] < (INT32)val[s]) ? 1 : 0;
+			cyc += 1;
+			p += 2u;
+		} else if (allow_dbnn && hi == 0xe9u && !(w & 0x80u)) { /* DBNN not-taken check */
+			if (last_cmp_n != 1) return 0;
+			last_cmp_n = -1;
+			cyc += 1;
+			p += 2u;
+		} else {
+			return 0;
+		}
+	}
+	if (p != p_end) return 0;
+	*out_cyc = cyc;
+	return 1;
+}
+
+static void e132xs_try_coalesce_affine_tile_row(UINT32 out_start, UINT32 bn_out_pc, INT32 timer_rem)
+{
+	/* Self-proving coalescer for 3-level nested mosaic/tile copy loops:
+	 *   optional DIVS modulo guard at out_start: if ((outer_reg % *(G4+d_off)) != 0) goto out_ftr
+	 *   out_start .. mid_start: tile-Y init (L15=0, tile_h in L7)
+	 *   mid_start .. in_start:  tile-X init (L13=0, tile_w in L14)
+	 *   in_start  .. ldhu_pc:   pure affine pixel address calculation for L11(src), L12(dst)
+	 *   ldhu_pc   .. ldhu_pc+12: LDHU.D L11,L11,0; STHU.D L12,L11,0; CMP L6,L14; BN in_start
+	 *   ldhu_pc+12.. bn_mid_pc+2: L15++; CMP L15, tile_h; BN mid_start
+	 *   bn_mid_pc+2..bn_out_pc+4: outer_reg += step(1|2); CMP outer_reg, lim; BN(32) out_start */
+	UINT32 ldhu_pc = 0u;
+	for (UINT32 scan = bn_out_pc - 20u; scan >= bn_out_pc - 48u && scan > out_start; scan -= 2u) {
+		if (READ_OP(scan) == 0x93bbu && READ_OP(scan + 2u) == 0x2000u &&
+			READ_OP(scan + 4u) == 0x9bcbu && READ_OP(scan + 6u) == 0x2000u &&
+			READ_OP(scan + 8u) == 0x236eu) {
+			UINT16 bn_in = READ_OP(scan + 10u);
+			if ((bn_in & 0xff81u) == 0xf801u) {
+				ldhu_pc = scan;
+				break;
+			}
+		}
+	}
+	if (!ldhu_pc) return;
+
+	UINT16 bn_in = READ_OP(ldhu_pc + 10u);
+	INT32 rel_in = (INT32)((bn_in & 0x7eu) | 0xffffff80u);
+	UINT32 in_start = (ldhu_pc + 12u) + (UINT32)rel_in;
+	if (in_start <= out_start || in_start >= ldhu_pc) return;
+
+	/* Parse mid_ftr starting at ldhu_pc + 12 */
+	UINT32 mf = ldhu_pc + 12u;
+	if (READ_OP(mf) != 0x6af1u || READ_OP(mf + 2u) != 0x276fu) return;
+	UINT32 mf_reload_is_mem = 0u;
+	UINT32 mf_reload_reg = 0u;
+	UINT16 mf_reload_dis = 0u;
+	UINT32 bn_mid_pc = 0u;
+	UINT16 w_mf2 = READ_OP(mf + 4u);
+	if ((w_mf2 & 0xfff0u) == 0x2770u) {
+		/* MOV L7, Lr; CMP L6, L7; BN mid_start */
+		mf_reload_reg = w_mf2 & 15u;
+		if (READ_OP(mf + 6u) != 0x2367u) return;
+		bn_mid_pc = mf + 8u;
+	} else if (w_mf2 == 0x9147u) {
+		/* LDXX1.D G4, L7, dis; CMP L6, L7; BN mid_start */
+		mf_reload_is_mem = 1u;
+		mf_reload_dis = READ_OP(mf + 6u);
+		if (E_BIT(mf_reload_dis) || READ_OP(mf + 8u) != 0x2367u) return;
+		bn_mid_pc = mf + 10u;
+	} else {
+		return;
+	}
+	UINT16 bn_mid = READ_OP(bn_mid_pc);
+	if ((bn_mid & 0xff81u) != 0xf801u) return;
+	INT32 rel_mid = (INT32)((bn_mid & 0x7eu) | 0xffffff80u);
+	UINT32 mid_start = (bn_mid_pc + 2u) + (UINT32)rel_mid;
+	if (mid_start <= out_start || mid_start >= in_start) return;
+
+	UINT32 fp = GET_FP;
+	UINT32 g4 = m_global_regs[4];
+	UINT32 g6 = m_global_regs[6];
+	struct e132xs_read_set rset;
+	rset.n = 0;
+
+	/* Parse out_ftr from bn_mid_pc + 2 to bn_out_pc */
+	UINT32 of = bn_mid_pc + 2u;
+	UINT32 of_len = bn_out_pc - of;
+	UINT32 outer_reg = 0u, lim_reg = 0u;
+	INT32 outer_step = 0, cyc_out_ftr = 0;
+	INT32 ftr_mode = 0; /* 1: L6 vs lim_reg (LDW G4); 3: L7 vs L6 (computed expr) */
+	INT32 outer_lim = 0;
+	if (of_len == 10u) {
+		/* Pattern 1: ADDI Lo, 1; MOV L6, Lo; LDW.D G4, Ll, dis; CMP L6, Ll; BN(32) */
+		UINT16 w0 = READ_OP(of);
+		UINT16 w1 = READ_OP(of + 2u);
+		UINT16 w2 = READ_OP(of + 4u);
+		UINT16 w3 = READ_OP(of + 6u);
+		UINT16 w4 = READ_OP(of + 8u);
+		if ((w0 & 0xff0fu) != 0x6a01u) return;
+		outer_reg = (w0 >> 4) & 15u;
+		if (w1 != (UINT16)(0x2760u | outer_reg)) return;
+		if ((w2 & 0xfff0u) != 0x9140u || E_BIT(w3) || DD(w3) != 3u) return;
+		lim_reg = w2 & 15u;
+		if (w4 != (UINT16)(0x2360u | lim_reg)) return;
+		INT32 lim_off = (INT32)(w3 & 0x0fffu);
+		if (S_BIT_CONST(w3)) lim_off |= (INT32)0xfffff000u;
+		if ((lim_off & 3) != 0) return;
+		UINT32 lim_addr = g4 + (UINT32)lim_off;
+		if (!e132xs_read_set_add(&rset, lim_addr, 4u)) return;
+		outer_lim = (INT32)READ_W(lim_addr);
+		if (outer_lim != (INT32)m_local_regs[(fp + lim_reg) & 63u]) return;
+		outer_step = 1;
+		cyc_out_ftr = 6;
+		ftr_mode = 1;
+	} else if (of_len == 14u && (READ_OP(of) & 0xfff0u) == 0x2760u) {
+		/* Pattern 2: MOV L6, Lo; ADDI L6, 2; MOV Lo, L6; MOV L6, Lo; LDW.D G4, Ll, dis; CMP L6, Ll; BN(32) */
+		UINT16 w0 = READ_OP(of);
+		UINT16 w1 = READ_OP(of + 2u);
+		UINT16 w2 = READ_OP(of + 4u);
+		UINT16 w3 = READ_OP(of + 6u);
+		UINT16 w4 = READ_OP(of + 8u);
+		UINT16 w5 = READ_OP(of + 10u);
+		UINT16 w6 = READ_OP(of + 12u);
+		outer_reg = w0 & 15u;
+		if (w1 != 0x6a62u || w2 != (UINT16)(0x2706u | (outer_reg << 4)) || w3 != w0) return;
+		if ((w4 & 0xfff0u) != 0x9140u || E_BIT(w5) || DD(w5) != 3u) return;
+		lim_reg = w4 & 15u;
+		if (w6 != (UINT16)(0x2360u | lim_reg)) return;
+		INT32 lim_off = (INT32)(w5 & 0x0fffu);
+		if (S_BIT_CONST(w5)) lim_off |= (INT32)0xfffff000u;
+		if ((lim_off & 3) != 0) return;
+		UINT32 lim_addr = g4 + (UINT32)lim_off;
+		if (!e132xs_read_set_add(&rset, lim_addr, 4u)) return;
+		outer_lim = (INT32)READ_W(lim_addr);
+		if (outer_lim != (INT32)m_local_regs[(fp + lim_reg) & 63u]) return;
+		outer_step = 2;
+		cyc_out_ftr = 8;
+		ftr_mode = 1;
+	} else if (of_len >= 12u && of_len <= 24u && (READ_OP(of) & 0xff0fu) == 0x6a01u &&
+			   READ_OP(bn_out_pc - 2u) == 0x2376u) {
+		/* Pattern 3: ADDI Lo, 1; MOV L7, Lo; <expr into L6>; CMP L7, L6; BN(32) */
+		outer_reg = (READ_OP(of) >> 4) & 15u;
+		if (READ_OP(of + 2u) != (UINT16)(0x2770u | outer_reg)) return;
+		outer_step = 1;
+		outer_lim = (INT32)m_local_regs[(fp + 6u) & 63u];
+		ftr_mode = 3;
+	} else {
+		return;
+	}
+
+	if (outer_reg == 6u || outer_reg == 7u || outer_reg == 13u || outer_reg == 14u || outer_reg == 15u) return;
+
+	INT32 outer_cur = (INT32)m_local_regs[(fp + outer_reg) & 63u];
+	INT64 diff = (INT64)outer_lim - (INT64)outer_cur;
+	if (diff <= (INT64)outer_step) return;
+	INT64 rem_outer = ((diff + (INT64)outer_step - 1) / (INT64)outer_step) - 1;
+	if (rem_outer <= 0) return;
+
+	/* Optional DIVS modulo guard at out_start:
+	 *   MOV L6, Lo; LDW.D G4, L4, div_dis; MOV L8, L6; DBNN +4; SUB L7,L7; NEG L8,L8;
+	 *   DIVS L7,L4; DBNC +4; MOV L6,L7; NEG L6,L6; CMPI L6,0; BNE(16|32) of */
+	INT32 has_mod_guard = 0;
+	INT32 div_val = 0;
+	UINT32 eval_out_start = out_start;
+	if (outer_step == 1 && outer_cur >= 0 && out_start + 0x1cu <= mid_start &&
+		READ_OP(out_start + 0x00u) == (UINT16)(0x2760u | outer_reg) &&
+		READ_OP(out_start + 0x02u) == 0x9144u &&
+		READ_OP(out_start + 0x06u) == 0x2786u &&
+		READ_OP(out_start + 0x08u) == 0xe904u &&
+		READ_OP(out_start + 0x0au) == 0x4b77u &&
+		READ_OP(out_start + 0x0cu) == 0x5b88u &&
+		READ_OP(out_start + 0x0eu) == 0x0f74u &&
+		READ_OP(out_start + 0x10u) == 0xe504u &&
+		READ_OP(out_start + 0x12u) == 0x2767u &&
+		READ_OP(out_start + 0x14u) == 0x5b66u &&
+		READ_OP(out_start + 0x16u) == 0x6260u) {
+		UINT16 div_dis = READ_OP(out_start + 0x04u);
+		if (E_BIT(div_dis) || DD(div_dis) != 3u) return;
+		INT32 div_off = (INT32)(div_dis & 0x0fffu);
+		if (S_BIT_CONST(div_dis)) div_off |= (INT32)0xfffff000u;
+		if ((div_off & 3) != 0) return;
+		UINT16 w_bne = READ_OP(out_start + 0x18u);
+		if ((w_bne >> 8) != 0xf3u) return;
+		UINT32 bne_end;
+		INT32 rel_bne;
+		if (w_bne & 0x80u) {
+			UINT16 nxt = READ_OP(out_start + 0x1au);
+			rel_bne = (INT32)(((UINT32)(w_bne & 0x7fu) << 16) | (UINT32)(nxt & 0xfffeu) | ((nxt & 1u) ? 0xff800000u : 0u));
+			bne_end = out_start + 0x1cu;
+		} else {
+			rel_bne = (INT32)((w_bne & 0x7eu) | ((w_bne & 1u) ? 0xffffff80u : 0u));
+			bne_end = out_start + 0x1au;
+		}
+		if (bne_end + (UINT32)rel_bne != of || bne_end > mid_start) return;
+		UINT32 div_addr = g4 + (UINT32)div_off;
+		if (!e132xs_read_set_add(&rset, div_addr, 4u)) return;
+		div_val = (INT32)READ_W(div_addr);
+		if (div_val <= 0) return;
+		has_mod_guard = 1;
+		eval_out_start = bne_end;
+	}
+
+	UINT32 val[16], d_o[16], d_y[16], d_x[16];
+	for (UINT32 k = 0u; k < 16u; k++) {
+		val[k] = m_local_regs[(fp + k) & 63u];
+		d_o[k] = 0u; d_y[k] = 0u; d_x[k] = 0u;
+	}
+	d_o[outer_reg] = (UINT32)outer_step;
+
+	UINT32 wr = 0u, rbw = 0u;
+	if (has_mod_guard) {
+		/* On any drawn iteration (L0 % div_val == 0), guard leaves L4=div_val, L6=0, L7=0.
+		 * Leave L8 unwritten in wr so reading L8 before overwriting fails rbw check. */
+		val[4] = (UINT32)div_val;
+		val[6] = 0u;
+		val[7] = 0u;
+		wr = (1u << 4) | (1u << 6) | (1u << 7);
+		rbw = (1u << outer_reg);
+	}
+	INT32 cyc_out_hdr = 0, cyc_mid_hdr = 0, cyc_in_body = 0;
+
+	if (!e132xs_eval_affine3_range(eval_out_start, mid_start, val, d_o, d_y, d_x,
+			&wr, &rbw, NULL, NULL, g4, g6, &rset, 1, 1u, &cyc_out_hdr))
+		return;
+	if (val[15] != 0u || d_o[15] != 0u || d_o[7] != 0u) return;
+	INT32 tile_h = (INT32)val[7];
+	if (tile_h < 1 || tile_h > 240) return;
+	d_y[15] = 1u;
+
+	UINT32 mid_wr = 0u, mid_rbw = 0u;
+	if (!e132xs_eval_affine3_range(mid_start, in_start, val, d_o, d_y, d_x,
+			&wr, &rbw, &mid_wr, &mid_rbw, g4, g6, &rset, 1, 3u, &cyc_mid_hdr))
+		return;
+	if (val[13] != 0u || d_o[13] != 0u || d_y[13] != 0u || d_o[14] != 0u || d_y[14] != 0u) return;
+	INT32 tile_w = (INT32)val[14];
+	if (tile_w < 1 || tile_w > 320) return;
+	d_x[13] = 1u;
+
+	UINT32 in_wr = 0u, in_rbw = 0u;
+	if (!e132xs_eval_affine3_range(in_start, ldhu_pc, val, d_o, d_y, d_x,
+			&wr, &rbw, &in_wr, &in_rbw, g4, g6, &rset, 0, 0u, &cyc_in_body))
+		return;
+	mid_rbw |= (in_rbw & ~mid_wr);
+	mid_wr |= in_wr;
+
+	/* Verify induction variables and contiguous 16-bit x stride */
+	if (val[13] != 1u || d_o[13] != 0u || d_y[13] != 0u || d_x[13] != 1u) return;
+	if (val[6]  != 1u || d_o[6]  != 0u || d_y[6]  != 0u || d_x[6]  != 1u) return;
+	if (d_x[11] != 2u || d_x[12] != 2u) return;
+
+	/* Verify mid_ftr reload of L7 matches invariant tile_h */
+	if (mf_reload_is_mem) {
+		UINT32 dd = DD(mf_reload_dis);
+		INT32 off = (INT32)(mf_reload_dis & 0x0fffu);
+		if (S_BIT_CONST(mf_reload_dis)) off |= (INT32)0xfffff000u;
+		UINT32 a = g4 + (UINT32)(off & ~1);
+		UINT32 loaded;
+		if (dd == 2u) {
+			loaded = READ_HW(a);
+			if (off & 1) loaded |= (loaded & 0x8000u) ? 0xffff0000u : 0u;
+			if (!e132xs_read_set_add(&rset, a, 2u)) return;
+		} else if (dd == 3u && (off & 3) == 0) {
+			loaded = READ_W(a);
+			if (!e132xs_read_set_add(&rset, a, 4u)) return;
+		} else {
+			return;
+		}
+		if ((INT32)loaded != tile_h) return;
+	} else {
+		if ((INT32)val[mf_reload_reg] != tile_h || d_o[mf_reload_reg] != 0u ||
+			d_y[mf_reload_reg] != 0u || d_x[mf_reload_reg] != 0u) return;
+	}
+
+	/* For Pattern 3 footer (ADDI Lo,1; MOV L7,Lo; <expr into L6>; CMP L7,L6; BN32),
+	 * prove the limit expression in L6 is loop-invariant and equals outer_lim. */
+	UINT32 ftr_val[16], ftr_wr = 0u;
+	if (ftr_mode == 3) {
+		UINT32 ftr_do[16], ftr_dy[16], ftr_dx[16];
+		for (UINT32 k = 0u; k < 16u; k++) {
+			ftr_val[k] = val[k]; ftr_do[k] = d_o[k]; ftr_dy[k] = d_y[k]; ftr_dx[k] = d_x[k];
+		}
+		UINT32 ftr_rbw = 0u;
+		INT32 ftr_eval_cyc = 0;
+		if (!e132xs_eval_affine3_range(of + 4u, bn_out_pc - 2u, ftr_val, ftr_do, ftr_dy, ftr_dx,
+				&ftr_wr, &ftr_rbw, NULL, NULL, g4, g6, &rset, 0, 0u, &ftr_eval_cyc))
+			return;
+		if ((INT32)ftr_val[6] != outer_lim || ftr_do[6] != 0u || ftr_dy[6] != 0u || ftr_dx[6] != 0u)
+			return;
+		if (ftr_wr & (1u << outer_reg)) return;
+		cyc_out_ftr = 1 + 1 + ftr_eval_cyc + 1 + 2;
+	}
+
+	/* Prove zero hidden loop-carried register dependencies across x, y, and outer loops */
+	if ((in_wr & in_rbw) != (1u << 13)) return;
+	if ((mid_wr & mid_rbw) & ~((1u << 7) | (1u << 15))) return;
+	UINT32 out_all_wr = wr | ftr_wr | (1u << outer_reg) | (1u << 6) | (1u << 7) | (1u << 15);
+	if (ftr_mode == 1) out_all_wr |= (1u << lim_reg);
+	if (has_mod_guard) out_all_wr |= (1u << 8);
+	if ((out_all_wr & rbw) & ~(1u << outer_reg)) return;
+
+	/* Exact cycle count for one drawn (and optional skipped) outer iteration */
+	INT32 draw_iter_cyc_1 = (has_mod_guard ? 45 : 0)
+		+ cyc_out_hdr
+		+ tile_h * (cyc_mid_hdr + tile_w * (cyc_in_body + 3) + (2 * tile_w - 1) + 4)
+		+ (2 * tile_h - 1)
+		+ cyc_out_ftr;
+	INT32 draw_cyc = draw_iter_cyc_1 * (INT32)m_clock_cycles_1;
+	INT32 avail_cyc = m_icount;
+	if (timer_rem < avail_cyc) avail_cyc = timer_rem;
+
+	INT32 n = 0;
+	INT32 used_cyc = 0;
+	INT32 first_draw_o = -1, last_draw_o = -1;
+	if (!has_mod_guard) {
+		INT32 max_it = avail_cyc / draw_cyc;
+		if (max_it <= 0) return;
+		n = (rem_outer > (INT64)max_it) ? max_it : (INT32)rem_outer;
+		used_cyc = n * draw_cyc;
+		first_draw_o = 0;
+		last_draw_o = n - 1;
+	} else {
+		INT32 skip_cyc = (46 + cyc_out_ftr) * (INT32)m_clock_cycles_1;
+		INT32 max_o = (rem_outer > 4096) ? 4096 : (INT32)rem_outer;
+		for (INT32 o = 0; o < max_o; o++) {
+			INT32 is_draw = (((outer_cur + o) % div_val) == 0) ? 1 : 0;
+			INT32 c = is_draw ? draw_cyc : skip_cyc;
+			if (used_cyc + c > avail_cyc) break;
+			used_cyc += c;
+			if (is_draw) {
+				if (first_draw_o < 0) first_draw_o = o;
+				last_draw_o = o;
+			}
+			n = o + 1;
+		}
+		if (n <= 0) return;
+	}
+
+	UINT16 last_px = 0u;
+	if (first_draw_o >= 0) {
+		/* Verify src & dst bounding boxes over [first_draw_o..last_draw_o] have no wrap or aliasing */
+		INT64 ds_o = (INT64)(INT32)d_o[11], ds_y = (INT64)(INT32)d_y[11];
+		INT64 dd_o = (INT64)(INT32)d_o[12], dd_y = (INT64)(INT32)d_y[12];
+		INT64 src_f = (INT64)val[11] + ds_o * first_draw_o;
+		INT64 dst_f = (INT64)val[12] + dd_o * first_draw_o;
+		INT64 xspan = (INT64)tile_w * 2;
+		INT64 smin = src_f, smax = src_f + xspan;
+		INT64 dmin = dst_f, dmax = dst_f + xspan;
+		INT64 span_o = (INT64)(last_draw_o - first_draw_o);
+		if (span_o > 0) {
+			if (ds_o < 0) smin += ds_o * span_o; else smax += ds_o * span_o;
+			if (dd_o < 0) dmin += dd_o * span_o; else dmax += dd_o * span_o;
+		}
+		if (tile_h > 1) {
+			if (ds_y < 0) smin += ds_y * (tile_h - 1); else smax += ds_y * (tile_h - 1);
+			if (dd_y < 0) dmin += dd_y * (tile_h - 1); else dmax += dd_y * (tile_h - 1);
+		}
+		if (smin < 0 || smax > 0x100000000LL || dmin < 0 || dmax > 0x100000000LL) return;
+		if (e132xs_read_set_overlaps(&rset, dmin, dmax)) return;
+		if (dmin < smax && dmax > smin) return;
+
+		UINT32 src_o = val[11];
+		UINT32 dst_o = val[12];
+		UINT32 u_ds_o = d_o[11], u_ds_y = d_y[11];
+		UINT32 u_dd_o = d_o[12], u_dd_y = d_y[12];
+		for (INT32 o = 0; o < n; o++) {
+			if (!has_mod_guard || ((outer_cur + o) % div_val) == 0) {
+				UINT32 src_y = src_o;
+				UINT32 dst_y = dst_o;
+				for (INT32 y = 0; y < tile_h; y++) {
+					UINT32 s = src_y;
+					UINT32 d = dst_y;
+					for (INT32 x = 0; x < tile_w; x++) {
+						last_px = (UINT16)READ_HW(s);
+						WRITE_HW(d, last_px);
+						s += 2u;
+						d += 2u;
+					}
+					src_y += u_ds_y;
+					dst_y += u_dd_y;
+				}
+			}
+			src_o += u_ds_o;
+			dst_o += u_dd_o;
+		}
+	}
+
+	if (last_draw_o >= 0) {
+		for (UINT32 k = 0u; k < 16u; k++) {
+			if (wr & (1u << k)) {
+				m_local_regs[(fp + k) & 63u] = val[k]
+					+ (UINT32)last_draw_o * d_o[k]
+					+ (UINT32)(tile_h - 1) * d_y[k]
+					+ (UINT32)(tile_w - 1) * d_x[k];
+			}
+		}
+		m_local_regs[(fp + 11u) & 63u] = (UINT32)last_px;
+		m_local_regs[(fp + 7u) & 63u] = (UINT32)tile_h;
+		m_local_regs[(fp + 13u) & 63u] = (UINT32)tile_w;
+		m_local_regs[(fp + 14u) & 63u] = (UINT32)tile_w;
+		m_local_regs[(fp + 15u) & 63u] = (UINT32)tile_h;
+	}
+	if (has_mod_guard && ((outer_cur + n - 1) % div_val) != 0) {
+		INT32 last_i = outer_cur + n - 1;
+		m_local_regs[(fp + 4u) & 63u] = (UINT32)div_val;
+		m_local_regs[(fp + 7u) & 63u] = (UINT32)(last_i % div_val);
+		m_local_regs[(fp + 8u) & 63u] = (UINT32)(last_i / div_val);
+	}
+
+	UINT32 new_cur = (UINT32)(outer_cur + n * outer_step);
+	m_local_regs[(fp + outer_reg) & 63u] = new_cur;
+	if (ftr_mode == 1) {
+		m_local_regs[(fp + 6u) & 63u] = new_cur;
+		m_local_regs[(fp + lim_reg) & 63u] = (UINT32)outer_lim;
+	} else {
+		for (UINT32 k = 0u; k < 16u; k++) {
+			if (ftr_wr & (1u << k))
+				m_local_regs[(fp + k) & 63u] = ftr_val[k];
+		}
+		m_local_regs[(fp + 7u) & 63u] = new_cur;
+		m_local_regs[(fp + 6u) & 63u] = (UINT32)outer_lim;
+	}
+	UINT64 cmp_tmp = (UINT64)new_cur - (UINT64)(UINT32)outer_lim;
+	CHECK_VSUB((UINT32)outer_lim, new_cur, cmp_tmp);
+	SET_Z(0);
+	SET_N(1);
+	SET_C(new_cur < (UINT32)outer_lim ? 1 : 0);
+	SET_M(0);
+	m_icount -= used_cyc;
+}
+
+static void e132xs_try_coalesce_stack_delay_loop(UINT32 tpc, INT32 timer_rem)
+{
+	/* Coalesce pure stack-counter busy-wait loop (e.g. for (volatile int i=0; i<=N; i++)):
+	 *   LDW.D G4,L2,dis; CMPI L2,lim16; BLE +2; BR exit;
+	 *   LDW.D G4,L3,dis; SUM L2,L3,1; MOV L3,L2; STW.D G4,L3,dis; BR -0x1c */
+	if (READ_OP(tpc + 0u) != 0x9142u || READ_OP(tpc + 4u) != 0x6322u ||
+		READ_OP(tpc + 8u) != 0xfa02u || READ_OP(tpc + 12u) != 0x9143u ||
+		READ_OP(tpc + 16u) != 0x1b23u || READ_OP(tpc + 18u) != 0x0001u ||
+		READ_OP(tpc + 20u) != 0x2732u || READ_OP(tpc + 22u) != 0x9943u)
+		return;
+	UINT16 dis = READ_OP(tpc + 2u);
+	if (READ_OP(tpc + 14u) != dis || READ_OP(tpc + 24u) != dis) return;
+	if (E_BIT(dis) || DD(dis) != 3u) return;
+	INT32 off = (INT32)(dis & 0x0fffu);
+	if (S_BIT_CONST(dis)) off |= (INT32)0xfffff000u;
+	if ((off & 3) != 0) return;
+	UINT32 lim = (UINT32)READ_OP(tpc + 6u);
+	if (lim > 0x7fffu) return;
+
+	UINT32 addr = m_global_regs[4] + (UINT32)off;
+	if (mem[0][addr >> 12] == NULL) return;
+	INT32 cur = (INT32)READ_W(addr);
+	if (cur < 0 || cur > (INT32)lim) return;
+
+	INT32 rem = (INT32)lim - cur + 1;
+	INT32 iter_cyc = 10 * (INT32)m_clock_cycles_1;
+	INT32 avail_cyc = m_icount;
+	if (timer_rem < avail_cyc) avail_cyc = timer_rem;
+	INT32 max_it = avail_cyc / iter_cyc;
+	if (max_it <= 0) return;
+	INT32 n = (rem > max_it) ? max_it : rem;
+
+	UINT32 cur_new = (UINT32)(cur + n);
+	WRITE_W(addr, cur_new);
+	UINT32 fp = GET_FP;
+	m_local_regs[(fp + 2u) & 63u] = cur_new;
+	m_local_regs[(fp + 3u) & 63u] = cur_new;
+	SET_Z(0);
+	SET_N(0);
+	SET_C(0);
+	SET_V(0);
+	SET_M(0);
+	m_icount -= n * iter_cyc;
+}
+
+static void e132xs_try_coalesce_1bpp_glyph(UINT32 tpc, INT32 timer_rem)
+{
+	/* Coalesce 8x8 1bpp text/glyph blitter (inner BNE -0x1a + outer BNE -0x2a):
+	 *   tpc-8: LDBU.N L2,L9,1; SHLI L9,24; MOVI L7,8;
+	 *   tpc+0: SHLI L9,1; BNC +6; STHU.N L1,L3,2; BR +0xc;
+	 *          CMPI L4,1; BN +6; STHU.N L1,L4,2; BR +2; ADDI L1,2;
+	 *          ADDI L7,-1; BNE -0x1a; ADDI L1,stride; ADDI L8,-1; BNE -0x2a */
+	if (tpc < 8u ||
+		READ_OP(tpc - 8u) != 0x9729u || READ_OP(tpc - 6u) != 0x1001u ||
+		READ_OP(tpc - 4u) != 0xab98u || READ_OP(tpc - 2u) != 0x6678u ||
+		READ_OP(tpc + 0u) != 0xaa91u || READ_OP(tpc + 2u) != 0xf506u ||
+		READ_OP(tpc + 4u) != 0x9f13u || READ_OP(tpc + 6u) != 0x2002u ||
+		READ_OP(tpc + 8u) != 0xfc0cu || READ_OP(tpc + 10u) != 0x6241u ||
+		READ_OP(tpc + 12u) != 0xf806u || READ_OP(tpc + 14u) != 0x9f14u ||
+		READ_OP(tpc + 16u) != 0x2002u || READ_OP(tpc + 18u) != 0xfc02u ||
+		READ_OP(tpc + 20u) != 0x6a12u || READ_OP(tpc + 22u) != 0x6b7fu ||
+		READ_OP(tpc + 24u) != 0xf367u || READ_OP(tpc + 26u) != 0x6b12u ||
+		READ_OP(tpc + 30u) != 0x6b8fu || READ_OP(tpc + 32u) != 0xf357u)
+		return;
+
+	UINT32 stride = (UINT32)READ_OP(tpc + 28u);
+	UINT32 fp = GET_FP;
+	UINT32 dst = m_local_regs[(fp + 1u) & 63u];
+	UINT32 src = m_local_regs[(fp + 2u) & 63u];
+	UINT32 fg  = m_local_regs[(fp + 3u) & 63u];
+	UINT32 bg  = m_local_regs[(fp + 4u) & 63u];
+	UINT32 rem_x = m_local_regs[(fp + 7u) & 63u];
+	UINT32 rem_y = m_local_regs[(fp + 8u) & 63u];
+	UINT32 bits  = m_local_regs[(fp + 9u) & 63u];
+	if (rem_x < 1u || rem_x > 8u || rem_y < 1u || rem_y > 8u) return;
+	if (rem_y == 1u && rem_x <= 1u) return;
+
+	/* Verify dst and src spans do not wrap 32-bit space or alias each other */
+	UINT64 dst_end = (UINT64)dst + (UINT64)rem_x * 2u + (UINT64)(rem_y - 1u) * (16u + (UINT64)stride);
+	UINT64 src_end = (UINT64)src + (UINT64)(rem_y - 1u);
+	if (dst_end > 0x100000000ULL || src_end > 0x100000000ULL) return;
+	if (rem_y > 1u && (UINT64)dst < src_end && dst_end > (UINT64)src) return;
+
+	INT32 avail_cyc = m_icount;
+	if (timer_rem < avail_cyc) avail_cyc = timer_rem;
+	INT32 cyc1 = (INT32)m_clock_cycles_1;
+	INT32 bg_opaque = ((INT32)bg >= 1) ? 1 : 0;
+	INT32 used_cyc = 0;
+
+	while (rem_y > 1u || rem_x > 1u) {
+		UINT32 bit = bits >> 31;
+		INT32 px_cyc;
+		if (bit) px_cyc = (rem_x > 1u) ? 8 : 7;
+		else if (bg_opaque) px_cyc = (rem_x > 1u) ? 11 : 10;
+		else px_cyc = (rem_x > 1u) ? 10 : 9;
+		if (rem_x == 1u) px_cyc += 7;
+		INT32 step_cyc = px_cyc * cyc1;
+		if (used_cyc + step_cyc > avail_cyc) break;
+
+		bits <<= 1;
+		if (bit) {
+			WRITE_HW(dst, (UINT16)fg);
+		} else if (bg_opaque) {
+			WRITE_HW(dst, (UINT16)bg);
+		}
+		dst += 2u;
+		rem_x--;
+		if (rem_x == 0u) {
+			dst += stride;
+			rem_y--;
+			bits = ((UINT32)READ_B(src)) << 24;
+			src += 1u;
+			rem_x = 8u;
+		}
+		used_cyc += step_cyc;
+	}
+
+	if (used_cyc > 0) {
+		m_local_regs[(fp + 1u) & 63u] = dst;
+		m_local_regs[(fp + 2u) & 63u] = src;
+		m_local_regs[(fp + 7u) & 63u] = rem_x;
+		m_local_regs[(fp + 8u) & 63u] = rem_y;
+		m_local_regs[(fp + 9u) & 63u] = bits;
+		SET_M(0);
+		m_icount -= used_cyc;
+	}
+}
+
+static void e132xs_try_coalesce_byte_memcpy(UINT32 tpc, INT32 timer_rem)
+{
+	/* Coalesce exact 7-insn byte-by-byte memcpy loop:
+	 *   LDBS.D L1,L5,0; ADDI L6,1; STBS.D L0,L5,0; ADDI L0,1; ADDI L1,1; CMP L6,L2; BC -0x12 */
+	if (READ_OP(tpc + 0u) != 0x9315u || READ_OP(tpc + 2u) != 0x0000u ||
+		READ_OP(tpc + 4u) != 0x6a61u || READ_OP(tpc + 6u) != 0x9b05u ||
+		READ_OP(tpc + 8u) != 0x0000u || READ_OP(tpc + 10u) != 0x6a01u ||
+		READ_OP(tpc + 12u) != 0x6a11u || READ_OP(tpc + 14u) != 0x2362u ||
+		READ_OP(tpc + 16u) != 0xf46fu)
+		return;
+
+	UINT32 fp = GET_FP;
+	UINT32 dst = m_local_regs[(fp + 0u) & 63u];
+	UINT32 src = m_local_regs[(fp + 1u) & 63u];
+	UINT32 lim = m_local_regs[(fp + 2u) & 63u];
+	UINT32 cur = m_local_regs[(fp + 6u) & 63u];
+	if (cur >= lim) return;
+	UINT32 rem = lim - cur;
+	if (rem <= 1u) return;
+	UINT32 rem_iters = rem - 1u;
+
+	INT32 iter_cyc = 8 * (INT32)m_clock_cycles_1;
+	INT32 avail_cyc = m_icount;
+	if (timer_rem < avail_cyc) avail_cyc = timer_rem;
+	INT32 max_it = avail_cyc / iter_cyc;
+	if (max_it <= 0) return;
+	UINT32 n = (rem_iters > (UINT32)max_it) ? (UINT32)max_it : rem_iters;
+
+	if ((UINT64)dst + (UINT64)n > 0x100000000ULL || (UINT64)src + (UINT64)n > 0x100000000ULL)
+		return;
+
+	UINT8 last_b = 0u;
+	for (UINT32 i = 0u; i < n; i++) {
+		last_b = READ_B(src);
+		WRITE_B(dst, last_b);
+		src += 1u;
+		dst += 1u;
+	}
+
+	UINT32 new_cur = cur + n;
+	m_local_regs[(fp + 0u) & 63u] = dst;
+	m_local_regs[(fp + 1u) & 63u] = src;
+	m_local_regs[(fp + 5u) & 63u] = (UINT32)(INT32)(INT8)last_b;
+	m_local_regs[(fp + 6u) & 63u] = new_cur;
+	UINT64 cmp_tmp = (UINT64)new_cur - (UINT64)lim;
+	CHECK_VSUB(lim, new_cur, cmp_tmp);
+	SET_Z(0);
+	SET_N(((INT32)new_cur < (INT32)lim) ? 1 : 0);
+	SET_C(1);
+	SET_M(0);
+	m_icount -= (INT32)n * iter_cyc;
+}
+
+static void e132xs_try_coalesce_affine_tile_y(UINT32 mid_start, UINT32 bn_mid_pc, INT32 timer_rem)
+{
+	/* Self-proving coalescer for the middle tile-Y loop (L15 < L7) of 3-level mosaic/tile copies,
+	 * covering medium/large tiles where a full outer tile exceeds one slice budget. */
+	UINT32 ldhu_pc = 0u;
+	UINT32 mf_reload_is_mem = 0u;
+	UINT32 mf_reload_reg = 0u;
+	UINT16 mf_reload_dis = 0u;
+	if (READ_OP(bn_mid_pc - 8u) == 0x6af1u && READ_OP(bn_mid_pc - 6u) == 0x276fu &&
+		(READ_OP(bn_mid_pc - 4u) & 0xfff0u) == 0x2770u) {
+		mf_reload_reg = READ_OP(bn_mid_pc - 4u) & 15u;
+		ldhu_pc = bn_mid_pc - 20u;
+	} else if (READ_OP(bn_mid_pc - 10u) == 0x6af1u && READ_OP(bn_mid_pc - 8u) == 0x276fu &&
+		READ_OP(bn_mid_pc - 6u) == 0x9147u) {
+		mf_reload_is_mem = 1u;
+		mf_reload_dis = READ_OP(bn_mid_pc - 4u);
+		if (E_BIT(mf_reload_dis)) return;
+		ldhu_pc = bn_mid_pc - 22u;
+	} else {
+		return;
+	}
+
+	if (ldhu_pc <= mid_start) return;
+	if (READ_OP(ldhu_pc) != 0x93bbu || READ_OP(ldhu_pc + 2u) != 0x2000u ||
+		READ_OP(ldhu_pc + 4u) != 0x9bcbu || READ_OP(ldhu_pc + 6u) != 0x2000u ||
+		READ_OP(ldhu_pc + 8u) != 0x236eu)
+		return;
+	UINT16 bn_in = READ_OP(ldhu_pc + 10u);
+	if ((bn_in & 0xff81u) != 0xf801u) return;
+	INT32 rel_in = (INT32)((bn_in & 0x7eu) | 0xffffff80u);
+	UINT32 in_start = (ldhu_pc + 12u) + (UINT32)rel_in;
+	if (in_start <= mid_start || in_start >= ldhu_pc) return;
+
+	UINT32 fp = GET_FP;
+	INT32 cur_y = (INT32)m_local_regs[(fp + 15u) & 63u];
+	INT32 lim_y = (INT32)m_local_regs[(fp + 7u) & 63u];
+	if (cur_y >= lim_y - 1) return;
+	INT32 rem_y = lim_y - cur_y - 1;
+
+	UINT32 val[16], d_o[16], d_y[16], d_x[16];
+	for (UINT32 k = 0u; k < 16u; k++) {
+		val[k] = m_local_regs[(fp + k) & 63u];
+		d_o[k] = 0u; d_y[k] = 0u; d_x[k] = 0u;
+	}
+	d_y[15] = 1u;
+
+	UINT32 g4 = m_global_regs[4];
+	UINT32 g6 = m_global_regs[6];
+	UINT32 wr = 0u, rbw = 0u;
+	struct e132xs_read_set rset;
+	rset.n = 0;
+	INT32 cyc_mid_hdr = 0, cyc_in_body = 0;
+
+	if (!e132xs_eval_affine3_range(mid_start, in_start, val, d_o, d_y, d_x,
+			&wr, &rbw, NULL, NULL, g4, g6, &rset, 1, 3u, &cyc_mid_hdr))
+		return;
+	if (val[13] != 0u || d_y[13] != 0u || d_y[14] != 0u) return;
+	INT32 tile_w = (INT32)val[14];
+	if (tile_w < 1 || tile_w > 320) return;
+	d_x[13] = 1u;
+
+	UINT32 in_wr = 0u, in_rbw = 0u;
+	if (!e132xs_eval_affine3_range(in_start, ldhu_pc, val, d_o, d_y, d_x,
+			&wr, &rbw, &in_wr, &in_rbw, g4, g6, &rset, 0, 0u, &cyc_in_body))
+		return;
+
+	if (val[13] != 1u || d_y[13] != 0u || d_x[13] != 1u) return;
+	if (val[6]  != 1u || d_y[6]  != 0u || d_x[6]  != 1u) return;
+	if (d_x[11] != 2u || d_x[12] != 2u) return;
+
+	if (mf_reload_is_mem) {
+		UINT32 dd = DD(mf_reload_dis);
+		INT32 off = (INT32)(mf_reload_dis & 0x0fffu);
+		if (S_BIT_CONST(mf_reload_dis)) off |= (INT32)0xfffff000u;
+		UINT32 a = g4 + (UINT32)(off & ~1);
+		UINT32 loaded;
+		if (dd == 2u) {
+			loaded = READ_HW(a);
+			if (off & 1) loaded |= (loaded & 0x8000u) ? 0xffff0000u : 0u;
+			if (!e132xs_read_set_add(&rset, a, 2u)) return;
+		} else if (dd == 3u && (off & 3) == 0) {
+			loaded = READ_W(a);
+			if (!e132xs_read_set_add(&rset, a, 4u)) return;
+		} else {
+			return;
+		}
+		if ((INT32)loaded != lim_y) return;
+	} else {
+		if ((INT32)val[mf_reload_reg] != lim_y || d_y[mf_reload_reg] != 0u || d_x[mf_reload_reg] != 0u)
+			return;
+	}
+
+	if ((in_wr & in_rbw) != (1u << 13)) return;
+	UINT32 mid_all_wr = wr | (1u << 6) | (1u << 7) | (1u << 15);
+	if ((mid_all_wr & rbw) & ~((1u << 7) | (1u << 15))) return;
+
+	INT32 iter_cyc_1 = cyc_mid_hdr + tile_w * (cyc_in_body + 3) + (2 * tile_w - 1) + 6;
+	INT32 iter_cyc = iter_cyc_1 * (INT32)m_clock_cycles_1;
+	INT32 avail_cyc = m_icount;
+	if (timer_rem < avail_cyc) avail_cyc = timer_rem;
+	INT32 max_it = avail_cyc / iter_cyc;
+	if (max_it <= 0) return;
+	INT32 n = (rem_y > max_it) ? max_it : rem_y;
+
+	INT64 src0 = (INT64)val[11];
+	INT64 dst0 = (INT64)val[12];
+	INT64 ds_y = (INT64)(INT32)d_y[11];
+	INT64 dd_y = (INT64)(INT32)d_y[12];
+	INT64 xspan = (INT64)tile_w * 2;
+	INT64 smin = src0, smax = src0 + xspan;
+	INT64 dmin = dst0, dmax = dst0 + xspan;
+	if (n > 1) {
+		if (ds_y < 0) smin += ds_y * (n - 1); else smax += ds_y * (n - 1);
+		if (dd_y < 0) dmin += dd_y * (n - 1); else dmax += dd_y * (n - 1);
+	}
+	if (smin < 0 || smax > 0x100000000LL || dmin < 0 || dmax > 0x100000000LL) return;
+	if (e132xs_read_set_overlaps(&rset, dmin, dmax)) return;
+	if (dmin < smax && dmax > smin) return;
+
+	UINT32 src_y = val[11];
+	UINT32 dst_y = val[12];
+	UINT32 u_ds_y = d_y[11];
+	UINT32 u_dd_y = d_y[12];
+	for (INT32 y = 0; y < n; y++) {
+		UINT32 s = src_y;
+		UINT32 d = dst_y;
+		for (INT32 x = 0; x < tile_w; x++) {
+			WRITE_HW(d, (UINT16)READ_HW(s));
+			s += 2u;
+			d += 2u;
+		}
+		src_y += u_ds_y;
+		dst_y += u_dd_y;
+	}
+
+	UINT32 new_y = (UINT32)(cur_y + n);
+	m_local_regs[(fp + 15u) & 63u] = new_y;
+	m_local_regs[(fp + 6u) & 63u] = new_y;
+	m_local_regs[(fp + 7u) & 63u] = (UINT32)lim_y;
+	m_local_regs[(fp + 13u) & 63u] = (UINT32)tile_w;
+	m_local_regs[(fp + 14u) & 63u] = (UINT32)tile_w;
+	UINT64 cmp_tmp = (UINT64)new_y - (UINT64)(UINT32)lim_y;
+	CHECK_VSUB((UINT32)lim_y, new_y, cmp_tmp);
+	SET_Z(0);
+	SET_N(1);
+	SET_C(new_y < (UINT32)lim_y ? 1 : 0);
+	SET_M(0);
+	m_icount -= n * iter_cyc;
+}
+
 INT32 E132XSRun(INT32 cycles)
 {
 	if (sleep_until_int) {
@@ -6243,23 +7268,50 @@ INT32 E132XSRun(INT32 cycles)
 					} else { m_icount -= m_clock_cycles_1; }
 				} else { opf2(); }
 				break;
-			case 0xf3: opf3(); break;
-			case 0xf4: opf4(); break;
+			case 0xf3:
+				opf3();
+				if (__builtin_expect(OP == 0xf367u && PC == PPC - 0x1au && m_delay.delay_cmd == NO_DELAY && !oldh && !(GET_T && GET_P) && !m_intblock && !E132XSInterruptActive(), 0)) {
+					INT32 tremain = (timer_time > 0) ? (timer_time - (t_icount - m_icount) - 1) : 0x7fffffff;
+					e132xs_try_coalesce_1bpp_glyph(PC, tremain);
+				}
+				break;
+			case 0xf4:
+				opf4();
+				if (__builtin_expect(OP == 0xf46fu && PC == PPC - 0x12u && m_delay.delay_cmd == NO_DELAY && !oldh && !(GET_T && GET_P) && !m_intblock && !E132XSInterruptActive(), 0)) {
+					INT32 tremain = (timer_time > 0) ? (timer_time - (t_icount - m_icount) - 1) : 0x7fffffff;
+					e132xs_try_coalesce_byte_memcpy(PC, tremain);
+				}
+				break;
 			case 0xf5: opf5(); break;
 			case 0xf6: opf6(); break;
 			case 0xf7: opf7(); break;
 			case 0xf8:
-				if (__builtin_expect(m_delay.delay_cmd == NO_DELAY && !(OP & 0x80), 1)) {
+				if (__builtin_expect(m_delay.delay_cmd == NO_DELAY, 1)) {
+					INT32 rel;
+					if (OP & 0x80) {
+						UINT16 nxt = READ_OP(PC);
+						PC += 2; m_instruction_length = 2;
+						rel = ((OP & 0x7f) << 16) | (nxt & 0xfffe) | ((nxt & 1) ? 0xff800000 : 0);
+					} else {
+						rel = (OP & 0x7e) | ((OP & 1) ? 0xffffff80 : 0);
+					}
 					if (GET_N) {
-						INT32 rel = (OP & 0x7e) | ((OP & 1) ? 0xffffff80 : 0);
 						PPC = PC; PC += rel; SET_M(0); m_icount -= m_clock_cycles_2;
 						if (__builtin_expect(rel <= -16 && !oldh && !(GET_T && GET_P) && !m_intblock && !E132XSInterruptActive(), 0)) {
-							if (READ_OP(PPC - 4u) == 0x236eu && READ_OP(PPC - 8u) == 0x9bcbu) {
+							if (!(OP & 0x80)) {
+								if (READ_OP(PPC - 4u) == 0x236eu && READ_OP(PPC - 8u) == 0x9bcbu) {
+									INT32 tremain = (timer_time > 0) ? (timer_time - (t_icount - m_icount) - 1) : 0x7fffffff;
+									e132xs_try_coalesce_affine_hw_copy(PC, PPC - 12u, tremain);
+								} else if (READ_OP(PPC - 4u) == 0x2367u && rel <= -96) {
+									INT32 tremain = (timer_time > 0) ? (timer_time - (t_icount - m_icount) - 1) : 0x7fffffff;
+									e132xs_try_coalesce_affine_tile_y(PC, PPC - 2u, tremain);
+								} else if (rel == -0x2c && READ_OP(PPC - 4u) == 0x2380u) {
+									INT32 tremain = (timer_time > 0) ? (timer_time - (t_icount - m_icount) - 1) : 0x7fffffff;
+									e132xs_try_coalesce_rom_checksum(PC, tremain);
+								}
+							} else if (rel >= -260 && rel <= -100) {
 								INT32 tremain = (timer_time > 0) ? (timer_time - (t_icount - m_icount) - 1) : 0x7fffffff;
-								e132xs_try_coalesce_affine_hw_copy(PC, PPC - 12u, tremain);
-							} else if (rel == -0x2c && READ_OP(PPC - 4u) == 0x2380u) {
-								INT32 tremain = (timer_time > 0) ? (timer_time - (t_icount - m_icount) - 1) : 0x7fffffff;
-								e132xs_try_coalesce_rom_checksum(PC, tremain);
+								e132xs_try_coalesce_affine_tile_row(PC, PPC - 4u, tremain);
 							}
 						}
 					} else { m_icount -= m_clock_cycles_1; }
@@ -6296,6 +7348,9 @@ INT32 E132XSRun(INT32 cycles)
 					if (__builtin_expect(rel == -0x88 && !oldh && !(GET_T && GET_P) && !m_intblock && !E132XSInterruptActive(), 0)) {
 						INT32 tremain = (timer_time > 0) ? (timer_time - (t_icount - m_icount) - 1) : 0x7fffffff;
 						e132xs_try_coalesce_rgb555_fade(PC, tremain);
+					} else if (__builtin_expect(rel == -0x1c && !oldh && !(GET_T && GET_P) && !m_intblock && !E132XSInterruptActive(), 0)) {
+						INT32 tremain = (timer_time > 0) ? (timer_time - (t_icount - m_icount) - 1) : 0x7fffffff;
+						e132xs_try_coalesce_stack_delay_loop(PC, tremain);
 					}
 				} else { opfc(); }
 				break;
