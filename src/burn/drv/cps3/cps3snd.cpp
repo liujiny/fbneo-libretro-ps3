@@ -138,88 +138,151 @@ void cps3SndExit()
 	BurnFree( chip );
 }
 
+static INT32 s_cps3_mix_buf[4096 * 2];
+
 void cps3SndUpdate()
 {
 	if (!pBurnSoundOut) {
-		// TODO: ???
-		// chip->key = 0;
-		return;	
+		return;
 	}
-	
-	BurnSoundClear();
-	INT8 * base = (INT8 *)chip->rombase;
-	cps3_voice *vptr = &chip->voice[0];
 
-	for(INT32 i=0; i<CPS3_VOICES; i++, vptr++) {
-		if (chip->key & (1 << i)) {
-			
-			UINT32 start = ((vptr->regs[ 3] << 16) | vptr->regs[ 2]) - 0x400000;
-			UINT32 end   = ((vptr->regs[11] << 16) | vptr->regs[10]) - 0x400000;
-			UINT32 loop  = ((vptr->regs[ 9] << 16) | vptr->regs[ 7]) - 0x400000;
-			UINT32 step  = ( vptr->regs[ 6] * chip->delta ) >> CPS3_SND_LINEAR_SHIFT;
+	const INT32 len = nBurnSoundLen;
+	if (len <= 0)
+		return;
 
-			//INT32 vol_l = ((signed short)vptr->regs[15] * 12) >> 4;
-			//INT32 vol_r = ((signed short)vptr->regs[14] * 12) >> 4;
-			INT32 vol_l = (INT16)vptr->regs[15];
-			INT32 vol_r = (INT16)vptr->regs[14];
+	const UINT32 key = chip->key;
+	if (key == 0) {
+		BurnSoundClear();
+		return;
+	}
+
+	/* Precompute Q12 integer route gains once per frame (eliminates per-sample
+	 * INT->double->INT Load-Hit-Store pipeline flushes on Cell PPU). */
+	const INT32 dir0 = chip->output_dir[BURN_SND_CPS3SND_ROUTE_1];
+	const INT32 dir1 = chip->output_dir[BURN_SND_CPS3SND_ROUTE_2];
+	const INT32 g0_q12 = (INT32)(chip->gain[BURN_SND_CPS3SND_ROUTE_1] * 4096.0 + 0.5);
+	const INT32 g1_q12 = (INT32)(chip->gain[BURN_SND_CPS3SND_ROUTE_2] * 4096.0 + 0.5);
+	const bool std_unity = (dir0 == BURN_SND_ROUTE_LEFT && dir1 == BURN_SND_ROUTE_RIGHT &&
+	                        g0_q12 == 4096 && g1_q12 == 4096);
+
+	if (len <= 4096) {
+		memset(s_cps3_mix_buf, 0, (size_t)len * 2u * sizeof(INT32));
+		const INT8 *base = (const INT8 *)chip->rombase;
+		cps3_voice *vptr = &chip->voice[0];
+
+		for (INT32 i = 0; i < CPS3_VOICES; i++, vptr++) {
+			if (!(key & (1u << i)))
+				continue;
+
+			const UINT32 start = ((vptr->regs[ 3] << 16) | vptr->regs[ 2]) - 0x400000;
+			const UINT32 end   = ((vptr->regs[11] << 16) | vptr->regs[10]) - 0x400000;
+			const UINT32 loop  = ((vptr->regs[ 9] << 16) | vptr->regs[ 7]) - 0x400000;
+			const UINT32 step  = (vptr->regs[ 6] * chip->delta) >> CPS3_SND_LINEAR_SHIFT;
+			const UINT16 do_loop = vptr->regs[5];
+
+			const INT32 vol_l = (INT16)vptr->regs[15];
+			const INT32 vol_r = (INT16)vptr->regs[14];
 
 			UINT32 pos = vptr->pos;
 			UINT32 frac = vptr->frac;
-			
-			/* Go through the buffer and add voice contributions */
-			INT16 * buffer = (INT16 *)pBurnSoundOut;
+			INT32 *mixp = s_cps3_mix_buf;
 
-			for (INT32 j=0; j<nBurnSoundLen; j++) {
-				INT32 sample;
-
-				pos += (frac >> 12);
-				frac &= 0xfff;
-
-				if (start + pos >= end) {
-					if (vptr->regs[5]) {
-						pos = loop - start;
-					} else {
-					//	chip->key &= ~(1 << i);
-					//	don't force key off [hap 5/31/14]
-						break;
+			if (std_unity) {
+				if ((vol_l | vol_r) == 0) {
+					for (INT32 j = 0; j < len; j++) {
+						pos += (frac >> 12);
+						frac &= 0xfff;
+						if (start + pos >= end) {
+							if (do_loop) pos = loop - start;
+							else break;
+						}
+						frac += step;
+					}
+				} else {
+					for (INT32 j = 0; j < len; j++) {
+						pos += (frac >> 12);
+						frac &= 0xfff;
+						if (start + pos >= end) {
+							if (do_loop) pos = loop - start;
+							else break;
+						}
+						const INT32 sample = base[(start + pos) ^ 1];
+						frac += step;
+						/* buffer[0] = Right, buffer[1] = Left */
+						mixp[0] += (sample * vol_r) >> 8;
+						mixp[1] += (sample * vol_l) >> 8;
+						mixp += 2;
 					}
 				}
-
-				// 8bit sample store with 16bit bigend ???
-				sample = base[(start + pos) ^ 1];
-				frac += step;
-
-				INT32 nLeftSample = 0, nRightSample = 0;
-				
-				if ((chip->output_dir[BURN_SND_CPS3SND_ROUTE_1] & BURN_SND_ROUTE_LEFT) == BURN_SND_ROUTE_LEFT) {
-					nLeftSample += (INT32)(((sample * vol_l) >> 8) * chip->gain[BURN_SND_CPS3SND_ROUTE_1]);
+			} else {
+				const INT32 gl_v0 = ((dir0 & BURN_SND_ROUTE_LEFT)  == BURN_SND_ROUTE_LEFT)  ? g0_q12 : 0;
+				const INT32 gr_v0 = ((dir0 & BURN_SND_ROUTE_RIGHT) == BURN_SND_ROUTE_RIGHT) ? g0_q12 : 0;
+				const INT32 gl_v1 = ((dir1 & BURN_SND_ROUTE_LEFT)  == BURN_SND_ROUTE_LEFT)  ? g1_q12 : 0;
+				const INT32 gr_v1 = ((dir1 & BURN_SND_ROUTE_RIGHT) == BURN_SND_ROUTE_RIGHT) ? g1_q12 : 0;
+				for (INT32 j = 0; j < len; j++) {
+					pos += (frac >> 12);
+					frac &= 0xfff;
+					if (start + pos >= end) {
+						if (do_loop) pos = loop - start;
+						else break;
+					}
+					const INT32 sample = base[(start + pos) ^ 1];
+					frac += step;
+					const INT32 s0 = (sample * vol_l) >> 8;
+					const INT32 s1 = (sample * vol_r) >> 8;
+					mixp[0] += ((s0 * gr_v0) >> 12) + ((s1 * gr_v1) >> 12);
+					mixp[1] += ((s0 * gl_v0) >> 12) + ((s1 * gl_v1) >> 12);
+					mixp += 2;
 				}
-				if ((chip->output_dir[BURN_SND_CPS3SND_ROUTE_1] & BURN_SND_ROUTE_RIGHT) == BURN_SND_ROUTE_RIGHT) {
-					nRightSample += (INT32)(((sample * vol_l) >> 8) * chip->gain[BURN_SND_CPS3SND_ROUTE_1]);
-				}
-				
-				if ((chip->output_dir[BURN_SND_CPS3SND_ROUTE_2] & BURN_SND_ROUTE_LEFT) == BURN_SND_ROUTE_LEFT) {
-					nLeftSample += (INT32)(((sample * vol_r) >> 8) * chip->gain[BURN_SND_CPS3SND_ROUTE_2]);
-				}
-				if ((chip->output_dir[BURN_SND_CPS3SND_ROUTE_2] & BURN_SND_ROUTE_RIGHT) == BURN_SND_ROUTE_RIGHT) {
-					nRightSample += (INT32)(((sample * vol_r) >> 8) * chip->gain[BURN_SND_CPS3SND_ROUTE_2]);
-				}
-
-				nLeftSample = BURN_SND_CLIP(nLeftSample + buffer[1]); 
-				nRightSample = BURN_SND_CLIP(nRightSample + buffer[0]);
-				
-				buffer[0] = nRightSample;
-				buffer[1] = nLeftSample;
-
-				buffer += 2;
 			}
-
 
 			vptr->pos = pos;
 			vptr->frac = frac;
 		}
+
+		INT16 *out = (INT16 *)pBurnSoundOut;
+		const INT32 *mixp = s_cps3_mix_buf;
+		for (INT32 j = 0; j < len; j++, mixp += 2, out += 2) {
+			out[0] = (INT16)BURN_SND_CLIP(mixp[0]);
+			out[1] = (INT16)BURN_SND_CLIP(mixp[1]);
+		}
+		return;
 	}
-	
+
+	/* Fallback for unusually large sound buffer (>4096 frames) */
+	BurnSoundClear();
+	INT8 * base = (INT8 *)chip->rombase;
+	cps3_voice *vptr = &chip->voice[0];
+	for (INT32 i = 0; i < CPS3_VOICES; i++, vptr++) {
+		if (key & (1u << i)) {
+			UINT32 start = ((vptr->regs[ 3] << 16) | vptr->regs[ 2]) - 0x400000;
+			UINT32 end   = ((vptr->regs[11] << 16) | vptr->regs[10]) - 0x400000;
+			UINT32 loop  = ((vptr->regs[ 9] << 16) | vptr->regs[ 7]) - 0x400000;
+			UINT32 step  = (vptr->regs[ 6] * chip->delta) >> CPS3_SND_LINEAR_SHIFT;
+			INT32 vol_l = (INT16)vptr->regs[15];
+			INT32 vol_r = (INT16)vptr->regs[14];
+			UINT32 pos = vptr->pos;
+			UINT32 frac = vptr->frac;
+			INT16 * buffer = (INT16 *)pBurnSoundOut;
+			for (INT32 j = 0; j < len; j++) {
+				pos += (frac >> 12);
+				frac &= 0xfff;
+				if (start + pos >= end) {
+					if (vptr->regs[5]) pos = loop - start;
+					else break;
+				}
+				INT32 sample = base[(start + pos) ^ 1];
+				frac += step;
+				INT32 nLeftSample = (sample * vol_l) >> 8;
+				INT32 nRightSample = (sample * vol_r) >> 8;
+				buffer[0] = (INT16)BURN_SND_CLIP(nRightSample + buffer[0]);
+				buffer[1] = (INT16)BURN_SND_CLIP(nLeftSample + buffer[1]);
+				buffer += 2;
+			}
+			vptr->pos = pos;
+			vptr->frac = frac;
+		}
+	}
 }
 
 INT32 cps3SndScan(INT32 nAction)

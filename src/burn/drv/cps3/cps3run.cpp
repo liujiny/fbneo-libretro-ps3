@@ -23,6 +23,7 @@ Port to FBA by OopsWare
 #include "sh2_intf.h"
 #if defined(__PS3__) && defined(__PSL1GHT__)
 #include <rsx/rsx.h>
+#include <ppu-lv2.h>
 #endif
 
 #define	BE_GFX		1
@@ -39,7 +40,26 @@ static UINT8 *RomGame_D;
 static UINT8 *RomUser;
 #ifdef __PS3__
 static bool g_cps3_romuser_in_vram = false;
+#ifdef __PSL1GHT__
+static uint32_t cps3_psl1ght_avail_bytes(void)
+{
+	struct { uint32_t total; uint32_t avail; } mi = { 0, 0 };
+	lv2syscall1(352, (uint64_t)(uintptr_t)&mi);
+	return mi.avail;
+}
 #endif
+#endif
+
+static bool s_cps3_is_rgb565 = false;
+static bool s_cps3_rom_direct_read = false;
+static INT32 s_cps3_div16[129];
+
+static inline UINT16 cps3_highcol(UINT32 r, UINT32 g, UINT32 b)
+{
+	if (s_cps3_is_rgb565)
+		return (UINT16)(((r & 0xF8u) << 8) | ((g & 0xFCu) << 3) | (b >> 3));
+	return (UINT16)BurnHighCol(r, g, b, 0);
+}
 
 static UINT8 *RamMain;
 static UINT32 *RamSpr;
@@ -138,6 +158,19 @@ typedef struct
 } cps3_flash_chip;
 
 static cps3_flash_chip main_flash;
+
+static void cps3_sync_rom_read_map(void)
+{
+	bool want_direct = (main_flash.flash_mode == FM_NORMAL);
+	if (want_direct == s_cps3_rom_direct_read)
+		return;
+	if (want_direct) {
+		Sh2MapMemory(cps3_isSpecial ? RomGame : RomGame_D, 0x06000000, 0x06ffffff, MAP_READ);
+	} else {
+		Sh2MapHandler(2, 0x06000000, 0x06ffffff, MAP_READ);
+	}
+	s_cps3_rom_direct_read = want_direct;
+}
 
 void cps3_flash_init(cps3_flash_chip * chip/*, void *data*/)
 {
@@ -747,7 +780,7 @@ void __fastcall cps3WriteWord(UINT32 addr, UINT16 data)
 #else
 				RamPal[(paldma_dest + i)] = coldata;
 #endif
-				Cps3CurPal[(paldma_dest + i) ] = BurnHighCol(r, g, b, 0);
+				Cps3CurPal[(paldma_dest + i) ] = cps3_highcol(r, g, b);
 			}
 
 			dma_status |= 4;
@@ -886,21 +919,27 @@ UINT32 __fastcall cps3RomReadLong(UINT32 addr)
 {
 //	bprintf(PRINT_NORMAL, _T("Rom Attempt to read long value of location %8x\n"), addr);
 	addr &= 0xc7ffffff;
-	
-	UINT32 retvalue = cps3_flash_read(&main_flash, addr);
-	if ( main_flash.flash_mode == FM_NORMAL )
-		retvalue = *(UINT32 *)(RomGame_D + (addr & 0x00ffffff));
-	
-	UINT32 pc = Sh2GetPC(0);
-	if (pc == cps3_bios_test_hack || pc == cps3_game_test_hack){
+	UINT32 off = addr & 0x00ffffff;
+	UINT32 retvalue;
+
+	if (__builtin_expect(main_flash.flash_mode == FM_NORMAL, 1)) {
+		retvalue = *(UINT32 *)(RomGame_D + off);
+	} else {
+		retvalue = cps3_flash_read(&main_flash, addr);
+	}
+
+	if (cps3_bios_test_hack | cps3_game_test_hack) {
+		UINT32 pc = Sh2GetPC(0);
+		if (__builtin_expect(pc == cps3_bios_test_hack || pc == cps3_game_test_hack, 0)) {
 #ifdef __PS3__
-		if (main_flash.flash_mode == FM_NORMAL)
-			retvalue = *(UINT32 *)(RomGame_D + (addr & 0x00ffffff)) ^ cps3_mask((addr & 0x00ffffff) + 0x06000000, cps3_key1, cps3_key2);
+			if (main_flash.flash_mode == FM_NORMAL)
+				retvalue = *(UINT32 *)(RomGame_D + off) ^ cps3_mask(off + 0x06000000, cps3_key1, cps3_key2);
 #else
-		if ( main_flash.flash_mode == FM_NORMAL )
-			retvalue = *(UINT32 *)(RomGame + (addr & 0x00ffffff));
+			if (main_flash.flash_mode == FM_NORMAL)
+				retvalue = *(UINT32 *)(RomGame + off);
 #endif
-		bprintf(2, _T("CPS3 Hack : read long from %08x [%08x]\n"), addr, retvalue );
+			bprintf(2, _T("CPS3 Hack : read long from %08x [%08x]\n"), addr, retvalue );
+		}
 	}
 	return retvalue;
 }
@@ -920,6 +959,7 @@ void __fastcall cps3RomWriteLong(UINT32 addr, UINT32 data)
 //	bprintf(1, _T("Rom Attempt to write long value %8x to location %8x\n"), data, addr);
 	addr &= 0x00ffffff;
 	cps3_flash_write(&main_flash, addr, data);
+	cps3_sync_rom_read_map();
 	
 	if ( main_flash.flash_mode == FM_NORMAL ) {
 		bprintf(1, _T("Rom Attempt to write long value %8x to location %8x\n"), data, addr);
@@ -954,12 +994,11 @@ UINT32 __fastcall cps3RomReadLongSpe(UINT32 addr)
 {
 //	bprintf(PRINT_NORMAL, _T("Rom Attempt to read long value of location %8x\n"), addr);
 	addr &= 0xc7ffffff;
-	
-	UINT32 retvalue = cps3_flash_read(&main_flash, addr);
-	if ( main_flash.flash_mode == FM_NORMAL )
-		retvalue = *(UINT32 *)(RomGame + (addr & 0x00ffffff));
 
-	return retvalue;
+	if (__builtin_expect(main_flash.flash_mode == FM_NORMAL, 1))
+		return *(UINT32 *)(RomGame + (addr & 0x00ffffff));
+
+	return cps3_flash_read(&main_flash, addr);
 }
 
 //------------------
@@ -1010,7 +1049,7 @@ void __fastcall cps3VidWriteWord(UINT32 addr, UINT16 data)
 		g |= g >> 5;
 		b |= b >> 5;
 			
-		Cps3CurPal[palindex] = BurnHighCol(r, g, b, 0);
+		Cps3CurPal[palindex] = cps3_highcol(r, g, b);
 	
 	} else
 	bprintf(PRINT_NORMAL, _T("Video Attempt to write word value %4x to location %8x\n"), data, addr);
@@ -1046,15 +1085,11 @@ UINT8 __fastcall cps3RamReadByte(UINT32 addr)
 
 UINT16 __fastcall cps3RamReadWord(UINT32 addr)
 {
-	//bprintf(PRINT_NORMAL, _T("Ram Attempt to read long value of location %8x\n"), addr);
-	addr &= 0x7ffff;
-
-	if (addr == cps3_speedup_ram_address )
-		if (Sh2GetPC(0) == cps3_speedup_code_address) {
-			bprintf(PRINT_NORMAL, _T("Ram Attempt to read long value of location %8x\n"), addr);
+	if (__builtin_expect(addr == cps3_speedup_ram_address, 0))
+		if (Sh2GetPC(0) == cps3_speedup_code_address)
 			Sh2BurnUntilInt(0);
-		}
-	
+
+	addr &= 0x7ffff;
 #ifdef LSB_FIRST
 	return *(UINT16 *)(RamMain + (addr ^ 0x02));
 #else
@@ -1098,6 +1133,8 @@ static INT32 Cps3Reset()
 	// re-map cram_bank
 	cram_bank = 0;
 	bankswitch_cram();
+	cps3_flash_init(&main_flash);
+	cps3_sync_rom_read_map();
 
 	Cps3PatchRegion();
 	
@@ -1199,10 +1236,29 @@ INT32 cps3Init()
 	bprintf(PRINT_IMPORTANT, _T("[FBNeo] CPS3 compact layout: data=%u, shared-program=%u, saved=%u, main=%d bytes\n"), cps3_data_rom_size, 0x1000000, 0x1000000, nLen);
 	g_cps3_romuser_in_vram = false;
 #ifdef __PSL1GHT__
-	RomUser = (UINT8 *)rsxMemalign(128, cps3_data_rom_size);
-	if (RomUser != NULL) {
-		g_cps3_romuser_in_vram = true;
-		bprintf(PRINT_IMPORTANT, _T("[FBNeo] CPS3 RomUser placed in RSX VRAM (%u bytes)\n"), cps3_data_rom_size);
+	{
+		/* Prefer cached XDR main RAM for RomUser (sound samples + char/pal DMA)
+		 * whenever at least 16 MiB XDR headroom remains after all CPS3 buffers.
+		 * RSX/PSGL is already initialized before BurnDrvInit; with HOST_SIZE=4 MiB
+		 * (~113 MiB avail), even 64 MiB sfiii3 fits in cached XDR leaving ~20.5 MiB
+		 * free XDR, eliminating 11,760+ uncached FlexIO VRAM byte reads per frame. */
+		uint32_t avail_xdr = cps3_psl1ght_avail_bytes();
+		uint64_t need_xdr = (uint64_t)cps3_data_rom_size + 0x1000000ULL + (uint64_t)(uint32_t)nLen + (16ULL << 20);
+		if (avail_xdr >= need_xdr) {
+			RomUser = (UINT8 *)BurnMalloc(cps3_data_rom_size);
+			if (RomUser != NULL) {
+				bprintf(PRINT_IMPORTANT, _T("[FBNeo] CPS3 RomUser placed in cached XDR (%u bytes, avail=%u MiB)\n"),
+					cps3_data_rom_size, (unsigned)(avail_xdr >> 20));
+			}
+		}
+		if (RomUser == NULL) {
+			RomUser = (UINT8 *)rsxMemalign(128, cps3_data_rom_size);
+			if (RomUser != NULL) {
+				g_cps3_romuser_in_vram = true;
+				bprintf(PRINT_IMPORTANT, _T("[FBNeo] CPS3 RomUser placed in RSX VRAM (%u bytes, avail_xdr=%u MiB)\n"),
+					cps3_data_rom_size, (unsigned)(avail_xdr >> 20));
+			}
+		}
 	}
 #endif
 	if (RomUser == NULL) {
@@ -1337,33 +1393,31 @@ INT32 cps3Init()
 		Sh2SetWriteWordHandler(1, cps3C0WriteWord);
 		Sh2SetWriteLongHandler(1, cps3C0WriteLong);
 
-		if ((!BurnDrvGetHardwareCode()) & HARDWARE_CAPCOM_CPS3_NO_CD) 
-		{
-			if (cps3_isSpecial) {
-				Sh2MapMemory(RomGame,	0x06000000, 0x06ffffff, MAP_READ);	// Decrypted SH2 Code
-				Sh2MapMemory(RomGame_D,	0x06000000, 0x06ffffff, MAP_FETCH);	// Decrypted SH2 Code
-			} else {
-				Sh2MapMemory(RomGame_D,	0x06000000, 0x06ffffff, MAP_READ | MAP_FETCH);	// Decrypted SH2 Code
-			}
-		} else {
-			Sh2MapMemory(RomGame_D,		0x06000000, 0x06ffffff, MAP_FETCH);	// Decrypted SH2 Code
-			Sh2MapHandler(2,		0x06000000, 0x06ffffff, MAP_READ | MAP_WRITE);
+		/* Map all 16 MiB of 0x06000000..0x06ffffff directly for SH-2 DTLB reads &
+		 * fetches while main_flash is in FM_NORMAL; flash writes still trap through
+		 * Handler 2 and toggle MAP_READ dynamically if flash_mode != FM_NORMAL.
+		 * The 2-PC security checksum check runs inline inside sh2 RL(). */
+		Sh2MapMemory(RomGame_D, 0x06000000, 0x06ffffff, MAP_FETCH);
+		Sh2MapMemory(cps3_isSpecial ? RomGame : RomGame_D, 0x06000000, 0x06ffffff, MAP_READ);
+		Sh2MapHandler(2, 0x06000000, 0x06ffffff, MAP_WRITE);
+		s_cps3_rom_direct_read = true;
 
-			if (cps3_isSpecial) {
-				Sh2SetReadByteHandler (2, cps3RomReadByteSpe);
-				Sh2SetReadWordHandler (2, cps3RomReadWordSpe);
-				Sh2SetReadLongHandler (2, cps3RomReadLongSpe);
-				Sh2SetWriteByteHandler(2, cps3RomWriteByte);
-				Sh2SetWriteWordHandler(2, cps3RomWriteWord);
-				Sh2SetWriteLongHandler(2, cps3RomWriteLong);
-			} else {
-				Sh2SetReadByteHandler (2, cps3RomReadByte);
-				Sh2SetReadWordHandler (2, cps3RomReadWord);
-				Sh2SetReadLongHandler (2, cps3RomReadLong);
-				Sh2SetWriteByteHandler(2, cps3RomWriteByte);
-				Sh2SetWriteWordHandler(2, cps3RomWriteWord);
-				Sh2SetWriteLongHandler(2, cps3RomWriteLong);
-			}
+		if (cps3_isSpecial) {
+			Sh2SetReadByteHandler (2, cps3RomReadByteSpe);
+			Sh2SetReadWordHandler (2, cps3RomReadWordSpe);
+			Sh2SetReadLongHandler (2, cps3RomReadLongSpe);
+			Sh2SetWriteByteHandler(2, cps3RomWriteByte);
+			Sh2SetWriteWordHandler(2, cps3RomWriteWord);
+			Sh2SetWriteLongHandler(2, cps3RomWriteLong);
+			Sh2SetCps3RomHack(0, 0, NULL);
+		} else {
+			Sh2SetReadByteHandler (2, cps3RomReadByte);
+			Sh2SetReadWordHandler (2, cps3RomReadWord);
+			Sh2SetReadLongHandler (2, cps3RomReadLong);
+			Sh2SetWriteByteHandler(2, cps3RomWriteByte);
+			Sh2SetWriteWordHandler(2, cps3RomWriteWord);
+			Sh2SetWriteLongHandler(2, cps3RomWriteLong);
+			Sh2SetCps3RomHack(cps3_bios_test_hack, cps3_game_test_hack, cps3RomReadLong);
 		}
 
 		Sh2MapHandler(3,			0x040e0000, 0x040e02ff, MAP_RAM);
@@ -1385,12 +1439,10 @@ INT32 cps3Init()
 		Sh2SetWriteLongHandler(4, cps3VidWriteLong);
 
 #ifdef SPEED_HACK
-		// install speedup read handler
-		Sh2MapHandler(5,			0x02000000 | (cps3_speedup_ram_address & 0x030000),
-							0x0200ffff | (cps3_speedup_ram_address & 0x030000), MAP_READ);
-		Sh2SetReadByteHandler (5, cps3RamReadByte);
-		Sh2SetReadWordHandler (5, cps3RamReadWord);
-		Sh2SetReadLongHandler (5, cps3RamReadLong);
+		/* Keep all 512 KiB of RamMain in direct SH-2 DTLB (avoiding Handler 5
+		 * overhead on the hottest 64 KiB page 0x02000000..0x0200ffff); watch the
+		 * exact (ram_addr, code_pc) pair inline inside sh2 RB/RW/RL. */
+		Sh2SetCps3IdleWatch(cps3_speedup_ram_address, cps3_speedup_code_address);
 #endif
 
 	}
@@ -1401,6 +1453,11 @@ INT32 cps3Init()
 	cps3SndSetRoute(BURN_SND_CPS3SND_ROUTE_1, 1.00, BURN_SND_ROUTE_LEFT);
 	cps3SndSetRoute(BURN_SND_CPS3SND_ROUTE_2, 1.00, BURN_SND_ROUTE_RIGHT);
 	
+	s_cps3_is_rgb565 = (nBurnBpp == 2 && BurnHighCol(0xff, 0, 0, 0) == 0xf800);
+	s_cps3_div16[0] = 0;
+	for (INT32 d = 1; d <= 128; d++)
+		s_cps3_div16[d] = (16 << 16) / d;
+
 	pBurnDrvPalette = (UINT32*)Cps3CurPal;
 		
 	Cps3Reset();
@@ -1631,79 +1688,53 @@ static void cps3_drawgfxzoom_1(UINT32 code, UINT32 pal, INT32 flipx, INT32 flipy
 	
 #else
 
-	if ( flipy ) {
-		src += code * 256 + 16 * (15 - (drawline - y));
-		if ( flipx ) {
-			if ( src[ 3] ) dst[15] = src[ 3] | pal;
-			if ( src[ 2] ) dst[14] = src[ 2] | pal;
-			if ( src[ 1] ) dst[13] = src[ 1] | pal;
-			if ( src[ 0] ) dst[12] = src[ 0] | pal;
-			if ( src[ 7] ) dst[11] = src[ 7] | pal;
-			if ( src[ 6] ) dst[10] = src[ 6] | pal;
-			if ( src[ 5] ) dst[ 9] = src[ 5] | pal;
-			if ( src[ 4] ) dst[ 8] = src[ 4] | pal;
-			if ( src[11] ) dst[ 7] = src[11] | pal;
-			if ( src[10] ) dst[ 6] = src[10] | pal;
-			if ( src[ 9] ) dst[ 5] = src[ 9] | pal;
-			if ( src[ 8] ) dst[ 4] = src[ 8] | pal;
-			if ( src[15] ) dst[ 3] = src[15] | pal;
-			if ( src[14] ) dst[ 2] = src[14] | pal;
-			if ( src[13] ) dst[ 1] = src[13] | pal;
-			if ( src[12] ) dst[ 0] = src[12] | pal;
+	src += code * 256 + 16 * (flipy ? (15 - (drawline - y)) : (drawline - y));
+	{
+		const UINT32 *src32 = (const UINT32 *)src;
+		if (flipx) {
+			for (INT32 q = 0; q < 4; q++) {
+				UINT32 w = src32[q];
+				if (w) {
+					UINT32 *d = dst + (12 - q * 4);
+#ifndef LSB_FIRST
+					UINT32 c0 = w & 0xffu;
+					UINT32 c1 = (w >> 8) & 0xffu;
+					UINT32 c2 = (w >> 16) & 0xffu;
+					UINT32 c3 = w >> 24;
+#else
+					UINT32 c0 = w >> 24;
+					UINT32 c1 = (w >> 16) & 0xffu;
+					UINT32 c2 = (w >> 8) & 0xffu;
+					UINT32 c3 = w & 0xffu;
+#endif
+					if (c0) d[3] = c0 | pal;
+					if (c1) d[2] = c1 | pal;
+					if (c2) d[1] = c2 | pal;
+					if (c3) d[0] = c3 | pal;
+				}
+			}
 		} else {
-			if ( src[ 3] ) dst[ 0] = src[ 3] | pal;
-			if ( src[ 2] ) dst[ 1] = src[ 2] | pal;
-			if ( src[ 1] ) dst[ 2] = src[ 1] | pal;
-			if ( src[ 0] ) dst[ 3] = src[ 0] | pal;
-			if ( src[ 7] ) dst[ 4] = src[ 7] | pal;
-			if ( src[ 6] ) dst[ 5] = src[ 6] | pal;
-			if ( src[ 5] ) dst[ 6] = src[ 5] | pal;
-			if ( src[ 4] ) dst[ 7] = src[ 4] | pal;
-			if ( src[11] ) dst[ 8] = src[11] | pal;
-			if ( src[10] ) dst[ 9] = src[10] | pal;
-			if ( src[ 9] ) dst[10] = src[ 9] | pal;
-			if ( src[ 8] ) dst[11] = src[ 8] | pal;
-			if ( src[15] ) dst[12] = src[15] | pal;
-			if ( src[14] ) dst[13] = src[14] | pal;
-			if ( src[13] ) dst[14] = src[13] | pal;
-			if ( src[12] ) dst[15] = src[12] | pal;
-		}
-	} else {
-		src += code * 256 + 16 * (drawline - y);
-		if ( flipx ) {
-			if ( src[ 3] ) dst[15] = src[ 3] | pal;
-			if ( src[ 2] ) dst[14] = src[ 2] | pal;
-			if ( src[ 1] ) dst[13] = src[ 1] | pal;
-			if ( src[ 0] ) dst[12] = src[ 0] | pal;
-			if ( src[ 7] ) dst[11] = src[ 7] | pal;
-			if ( src[ 6] ) dst[10] = src[ 6] | pal;
-			if ( src[ 5] ) dst[ 9] = src[ 5] | pal;
-			if ( src[ 4] ) dst[ 8] = src[ 4] | pal;
-			if ( src[11] ) dst[ 7] = src[11] | pal;
-			if ( src[10] ) dst[ 6] = src[10] | pal;
-			if ( src[ 9] ) dst[ 5] = src[ 9] | pal;
-			if ( src[ 8] ) dst[ 4] = src[ 8] | pal;
-			if ( src[15] ) dst[ 3] = src[15] | pal;
-			if ( src[14] ) dst[ 2] = src[14] | pal;
-			if ( src[13] ) dst[ 1] = src[13] | pal;
-			if ( src[12] ) dst[ 0] = src[12] | pal;
-		} else {
-			if ( src[ 3] ) dst[ 0] = src[ 3] | pal;
-			if ( src[ 2] ) dst[ 1] = src[ 2] | pal;
-			if ( src[ 1] ) dst[ 2] = src[ 1] | pal;
-			if ( src[ 0] ) dst[ 3] = src[ 0] | pal;
-			if ( src[ 7] ) dst[ 4] = src[ 7] | pal;
-			if ( src[ 6] ) dst[ 5] = src[ 6] | pal;
-			if ( src[ 5] ) dst[ 6] = src[ 5] | pal;
-			if ( src[ 4] ) dst[ 7] = src[ 4] | pal;
-			if ( src[11] ) dst[ 8] = src[11] | pal;
-			if ( src[10] ) dst[ 9] = src[10] | pal;
-			if ( src[ 9] ) dst[10] = src[ 9] | pal;
-			if ( src[ 8] ) dst[11] = src[ 8] | pal;
-			if ( src[15] ) dst[12] = src[15] | pal;
-			if ( src[14] ) dst[13] = src[14] | pal;
-			if ( src[13] ) dst[14] = src[13] | pal;
-			if ( src[12] ) dst[15] = src[12] | pal;
+			for (INT32 q = 0; q < 4; q++) {
+				UINT32 w = src32[q];
+				if (w) {
+					UINT32 *d = dst + q * 4;
+#ifndef LSB_FIRST
+					UINT32 c0 = w & 0xffu;
+					UINT32 c1 = (w >> 8) & 0xffu;
+					UINT32 c2 = (w >> 16) & 0xffu;
+					UINT32 c3 = w >> 24;
+#else
+					UINT32 c0 = w >> 24;
+					UINT32 c1 = (w >> 16) & 0xffu;
+					UINT32 c2 = (w >> 8) & 0xffu;
+					UINT32 c3 = w & 0xffu;
+#endif
+					if (c0) d[0] = c0 | pal;
+					if (c1) d[1] = c1 | pal;
+					if (c2) d[2] = c2 | pal;
+					if (c3) d[3] = c3 | pal;
+				}
+			}
 		}
 	}
 
@@ -1724,10 +1755,87 @@ static void cps3_drawgfxzoom_2(UINT32 code, UINT32 pal, INT32 flipx, INT32 flipy
 	
 	INT32 sprite_screen_height = (scaley * 16 + 0x8000) >> 16;
 	INT32 sprite_screen_width  = (scalex * 16 + 0x8000) >> 16;
-	if (sprite_screen_width && sprite_screen_height) {
-		// compute sprite increment per screen pixel
-		INT32 dx = (16 << 16) / sprite_screen_width;
-		INT32 dy = (16 << 16) / sprite_screen_height;
+	if (!sprite_screen_width || !sprite_screen_height) return;
+
+	const UINT32 pal_shifted = pal << alpha;
+
+#if !BE_GFX_CRAM
+	/* Fast 1:1 unscaled opaque-index path (dominant case for SFIII fighters/effects):
+	 * zero runtime divides, zero fixed-point stepping, 32-bit skip-zero quads. */
+	if (sprite_screen_width == 16 && sprite_screen_height == 16 &&
+		transparency == CPS3_TRANSPARENCY_PEN_INDEX &&
+		sx >= 0 && (sx + 16) <= (cps3_gfx_max_x + 1))
+	{
+		INT32 y0 = sy;
+		INT32 y1 = sy + 16;
+		INT32 src_y = 0;
+		if (y0 < 0) { src_y = -y0; y0 = 0; }
+		if (y1 > cps3_gfx_max_y + 1) y1 = cps3_gfx_max_y + 1;
+		if (y0 >= y1) return;
+
+		INT32 src_step = flipy ? -16 : 16;
+		const UINT8 *srow = source_base + (flipy ? (15 - src_y) : src_y) * 16;
+		UINT32 *drow = RamScreen + y0 * 1024 + sx;
+
+		if (flipx) {
+			for (INT32 y = y0; y < y1; y++, srow += src_step, drow += 1024) {
+				const UINT32 *src32 = (const UINT32 *)srow;
+				for (INT32 q = 0; q < 4; q++) {
+					UINT32 w = src32[q];
+					if (w) {
+						UINT32 *d = drow + (12 - q * 4);
+#ifndef LSB_FIRST
+						UINT32 c0 = w & 0xffu;
+						UINT32 c1 = (w >> 8) & 0xffu;
+						UINT32 c2 = (w >> 16) & 0xffu;
+						UINT32 c3 = w >> 24;
+#else
+						UINT32 c0 = w >> 24;
+						UINT32 c1 = (w >> 16) & 0xffu;
+						UINT32 c2 = (w >> 8) & 0xffu;
+						UINT32 c3 = w & 0xffu;
+#endif
+						if (c0) d[3] = pal_shifted | c0;
+						if (c1) d[2] = pal_shifted | c1;
+						if (c2) d[1] = pal_shifted | c2;
+						if (c3) d[0] = pal_shifted | c3;
+					}
+				}
+			}
+		} else {
+			for (INT32 y = y0; y < y1; y++, srow += src_step, drow += 1024) {
+				const UINT32 *src32 = (const UINT32 *)srow;
+				for (INT32 q = 0; q < 4; q++) {
+					UINT32 w = src32[q];
+					if (w) {
+						UINT32 *d = drow + q * 4;
+#ifndef LSB_FIRST
+						UINT32 c0 = w & 0xffu;
+						UINT32 c1 = (w >> 8) & 0xffu;
+						UINT32 c2 = (w >> 16) & 0xffu;
+						UINT32 c3 = w >> 24;
+#else
+						UINT32 c0 = w >> 24;
+						UINT32 c1 = (w >> 16) & 0xffu;
+						UINT32 c2 = (w >> 8) & 0xffu;
+						UINT32 c3 = w & 0xffu;
+#endif
+						if (c0) d[0] = pal_shifted | c0;
+						if (c1) d[1] = pal_shifted | c1;
+						if (c2) d[2] = pal_shifted | c2;
+						if (c3) d[3] = pal_shifted | c3;
+					}
+				}
+			}
+		}
+		return;
+	}
+#endif
+
+	{
+		// compute sprite increment per screen pixel (table lookup avoids 36-cycle PPU divw)
+		INT32 dx = (sprite_screen_width  <= 128) ? s_cps3_div16[sprite_screen_width ] : ((16 << 16) / sprite_screen_width);
+		INT32 dy = (sprite_screen_height <= 128) ? s_cps3_div16[sprite_screen_height] : ((16 << 16) / sprite_screen_height);
 
 		INT32 ex = sx + sprite_screen_width;
 		INT32 ey = sy + sprite_screen_height;
@@ -1785,7 +1893,7 @@ static void cps3_drawgfxzoom_2(UINT32 code, UINT32 pal, INT32 flipx, INT32 flipy
 #else
 						UINT8 c = source[ (x_index>>16) ^ 3 ];
 #endif
-						if( c )	dest[x] = pal<<alpha | c;
+						if( c )	dest[x] = pal_shifted | c;
 						x_index += dx;
 					}
 					y_index += dy;
@@ -1796,19 +1904,27 @@ static void cps3_drawgfxzoom_2(UINT32 code, UINT32 pal, INT32 flipx, INT32 flipy
 					UINT8 * source = source_base + (y_index>>16) * 16;
 					UINT32 * dest = RamScreen + y * 512 * 2;
 					INT32 x_index = x_index_base;
-					for(INT32 x=sx; x<ex; x++ ) {
+					if (alpha == 6) {
+						for(INT32 x=sx; x<ex; x++ ) {
 #if BE_GFX_CRAM
-						UINT8 c = source[ (x_index>>16)];
+							UINT8 c = source[ (x_index>>16)];
 #else
-						UINT8 c = source[ (x_index>>16) ^ 3 ];
+							UINT8 c = source[ (x_index>>16) ^ 3 ];
 #endif
-						if (c) {
-							if (alpha == 6)
-								dest[x] |= (c & 0xf) << 13;
-							else
-								dest[x] |= ((c & 1) << 15) | ((pal & 0x1) << 16);
+							if (c) dest[x] |= (c & 0xf) << 13;
+							x_index += dx;
 						}
-						x_index += dx;
+					} else {
+						const UINT32 pal_bit = (pal & 0x1) << 16;
+						for(INT32 x=sx; x<ex; x++ ) {
+#if BE_GFX_CRAM
+							UINT8 c = source[ (x_index>>16)];
+#else
+							UINT8 c = source[ (x_index>>16) ^ 3 ];
+#endif
+							if (c) dest[x] |= ((c & 1) << 15) | pal_bit;
+							x_index += dx;
+						}
 					}
 					y_index += dy;
 				}
@@ -2001,14 +2117,17 @@ INT32 DrvCps3Draw()
 				} else {
 					if (~nSpriteEnable & 1) continue;
 
+					static const INT32 shift_tab[4] = { 3, 0, 1, 2 };
+					INT32 yshift = shift_tab[ysize2];
+					INT32 xshift = shift_tab[xsize2];
 					ysize2 = tilestable[ysize2];
 					xsize2 = tilestable[xsize2];
 
-					xinc = ((xsizedraw2)<<16) / ((xsize2));
-					yinc = ((ysizedraw2)<<16) / ((ysize2));
+					xinc = ((UINT32)xsizedraw2) << (16 - xshift);
+					yinc = ((UINT32)ysizedraw2) << (16 - yshift);
 
-					UINT32 xscale = xinc / 16;
-					UINT32 yscale = yinc / 16;
+					UINT32 xscale = xinc >> 4;
+					UINT32 yscale = yinc >> 4;
 
 					/* Let's approximate to the nearest greater integer value
 					 to avoid holes in between tiles */
@@ -2078,18 +2197,53 @@ INT32 DrvCps3Draw()
 	}
 	
 	{
-		UINT32 srcx, srcy = 0;
-		UINT32 * srcbitmap;
 		UINT16 * dstbitmap = (UINT16 * )pBurnDraw;
+		const UINT16 * pal = Cps3CurPal;
+		const INT32 w = cps3_gfx_width;
 
-		for (INT32 rendery=0; rendery<224; rendery++) {
-			srcbitmap = RamScreen + (srcy >> 16) * 1024;
-			srcx=0;
-			for (INT32 renderx=0; renderx<cps3_gfx_width; renderx++, dstbitmap ++) {
-				*dstbitmap = Cps3CurPal[ srcbitmap[srcx>>16] ];
-				srcx += fsz;
+		if (fsz == 0x10000u) {
+			for (INT32 rendery = 0; rendery < 224; rendery++) {
+				const UINT32 *srcbitmap = RamScreen + rendery * 1024;
+				INT32 x = 0;
+				for (; x + 4 <= w; x += 4, dstbitmap += 4) {
+					UINT32 i0 = srcbitmap[x + 0];
+					UINT32 i1 = srcbitmap[x + 1];
+					UINT32 i2 = srcbitmap[x + 2];
+					UINT32 i3 = srcbitmap[x + 3];
+					dstbitmap[0] = pal[i0];
+					dstbitmap[1] = pal[i1];
+					dstbitmap[2] = pal[i2];
+					dstbitmap[3] = pal[i3];
+				}
+				for (; x < w; x++, dstbitmap++) {
+					*dstbitmap = pal[srcbitmap[x]];
+				}
 			}
-			srcy += fsz;
+		} else {
+			UINT32 srcy = 0;
+			const UINT32 fsz2 = fsz * 2u;
+			const UINT32 fsz3 = fsz * 3u;
+			const UINT32 fsz4 = fsz * 4u;
+			for (INT32 rendery = 0; rendery < 224; rendery++) {
+				const UINT32 *srcbitmap = RamScreen + (srcy >> 16) * 1024;
+				UINT32 srcx = 0;
+				INT32 renderx = 0;
+				for (; renderx + 4 <= w; renderx += 4, dstbitmap += 4, srcx += fsz4) {
+					UINT32 i0 = srcbitmap[srcx >> 16];
+					UINT32 i1 = srcbitmap[(srcx + fsz) >> 16];
+					UINT32 i2 = srcbitmap[(srcx + fsz2) >> 16];
+					UINT32 i3 = srcbitmap[(srcx + fsz3) >> 16];
+					dstbitmap[0] = pal[i0];
+					dstbitmap[1] = pal[i1];
+					dstbitmap[2] = pal[i2];
+					dstbitmap[3] = pal[i3];
+				}
+				for (; renderx < w; renderx++, dstbitmap++) {
+					*dstbitmap = pal[srcbitmap[srcx >> 16]];
+					srcx += fsz;
+				}
+				srcy += fsz;
+			}
 		}
 	}
 	
@@ -2162,7 +2316,7 @@ INT32 cps3Frame()
 			r |= r >> 5;
 			g |= g >> 5;
 			b |= b >> 5;
-			Cps3CurPal[i] = BurnHighCol(r, g, b, 0);
+			Cps3CurPal[i] = cps3_highcol(r, g, b);
 		}
 		cps3_palette_change = 0;
 	}

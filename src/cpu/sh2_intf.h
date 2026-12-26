@@ -46,6 +46,8 @@ void Sh2StopRun();
 void Sh2SetVBR(unsigned int i);
 
 void Sh2BurnUntilInt(int);
+void Sh2SetCps3RomHack(unsigned int pc1, unsigned int pc2, pSh2ReadLongHandler cb);
+void Sh2SetCps3IdleWatch(unsigned int ram_addr, unsigned int code_pc);
 
 INT32 Sh2TotalCycles();
 void Sh2NewFrame();

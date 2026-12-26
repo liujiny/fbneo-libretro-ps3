@@ -200,6 +200,11 @@ typedef struct
 	unsigned char * readop_pr;
 	int suspend;
 	UINT32 any_timer_active;
+	UINT32 cps3_rom_hack_pc1;
+	UINT32 cps3_rom_hack_pc2;
+	pSh2ReadLongHandler cps3_rom_hack_cb;
+	UINT32 cps3_idle_ram_addr;
+	UINT32 cps3_idle_pc_addr;
 	pSh2ReadByteHandler ReadByte[SH2_MAXHANDLER];
 	pSh2WriteByteHandler WriteByte[SH2_MAXHANDLER];
 	pSh2ReadWordHandler ReadWord[SH2_MAXHANDLER];
@@ -617,6 +622,11 @@ int Sh2Init(int nCount)
 		sh2 = & (pSh2Ext->sh2);
 
 		sh2_dtlb_flush_ext(pSh2Ext);
+		pSh2Ext->cps3_rom_hack_pc1  = 0xFFFFFFFFu;
+		pSh2Ext->cps3_rom_hack_pc2  = 0xFFFFFFFFu;
+		pSh2Ext->cps3_rom_hack_cb   = NULL;
+		pSh2Ext->cps3_idle_ram_addr = 0xFFFFFFFFu;
+		pSh2Ext->cps3_idle_pc_addr  = 0xFFFFFFFFu;
 		sh2->sh2_eat_cycles = 1;
 
 		Sh2MapHandler(SH2_MAXHANDLER - 1, 0xE0000000, 0xFFFFFFFF, 0x07);
@@ -861,6 +871,8 @@ static void SH2_NOINLINE sh2_wl_slow(UINT32 A, UINT32 V)
 
 SH2_INLINE UINT8 RB(UINT32 A)
 {
+	if (__builtin_expect(A == pSh2Ext->cps3_idle_ram_addr && sh2->pc == pSh2Ext->cps3_idle_pc_addr, 0))
+		pSh2Ext->suspend = 1;
 	UINT32 page = A >> SH2_SHIFT;
 	const Sh2DataTlbEntry * e = &pSh2Ext->dtlb_r[sh2_dtlb_hash(page)];
 	if (SH2_LIKELY(e->tag == page)) {
@@ -874,6 +886,8 @@ SH2_INLINE UINT8 RB(UINT32 A)
 
 SH2_INLINE UINT16 RW(UINT32 A)
 {
+	if (__builtin_expect(A == pSh2Ext->cps3_idle_ram_addr && sh2->pc == pSh2Ext->cps3_idle_pc_addr, 0))
+		pSh2Ext->suspend = 1;
 	UINT32 page = A >> SH2_SHIFT;
 	const Sh2DataTlbEntry * e = &pSh2Ext->dtlb_r[sh2_dtlb_hash(page)];
 	if (SH2_LIKELY(e->tag == page)) {
@@ -902,6 +916,13 @@ SH2_INLINE UINT16 OPRW(UINT32 A)
 
 SH2_INLINE UINT32 RL(UINT32 A)
 {
+	if (__builtin_expect(A == pSh2Ext->cps3_idle_ram_addr && sh2->pc == pSh2Ext->cps3_idle_pc_addr, 0))
+		pSh2Ext->suspend = 1;
+	if (__builtin_expect((sh2->pc == pSh2Ext->cps3_rom_hack_pc2 || sh2->pc == pSh2Ext->cps3_rom_hack_pc1) &&
+	                     ((A & 0x1f000000u) == 0x06000000u), 0)) {
+		if (pSh2Ext->cps3_rom_hack_cb)
+			return pSh2Ext->cps3_rom_hack_cb(A);
+	}
 	UINT32 page = A >> SH2_SHIFT;
 	const Sh2DataTlbEntry * e = &pSh2Ext->dtlb_r[sh2_dtlb_hash(page)];
 	if (SH2_LIKELY(e->tag == page)) {
@@ -3601,6 +3622,21 @@ void Sh2BurnUntilInt(int)
 #endif
 
 	pSh2Ext->suspend = 1;
+}
+
+void Sh2SetCps3RomHack(unsigned int pc1, unsigned int pc2, pSh2ReadLongHandler cb)
+{
+	if (!pSh2Ext) return;
+	pSh2Ext->cps3_rom_hack_pc1 = (pc1 != 0) ? pc1 : 0xFFFFFFFFu;
+	pSh2Ext->cps3_rom_hack_pc2 = (pc2 != 0) ? pc2 : 0xFFFFFFFFu;
+	pSh2Ext->cps3_rom_hack_cb  = cb;
+}
+
+void Sh2SetCps3IdleWatch(unsigned int ram_addr, unsigned int code_pc)
+{
+	if (!pSh2Ext) return;
+	pSh2Ext->cps3_idle_ram_addr = (ram_addr != 0 && code_pc != 0) ? ram_addr : 0xFFFFFFFFu;
+	pSh2Ext->cps3_idle_pc_addr  = (ram_addr != 0 && code_pc != 0) ? code_pc  : 0xFFFFFFFFu;
 }
 
 void Sh2StopRun()
