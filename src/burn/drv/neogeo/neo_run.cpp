@@ -72,11 +72,18 @@
 #include "neogeo.h"
 #if defined(__PS3__) && defined(__PSL1GHT__)
 #include <rsx/rsx.h>
+#include <ppu-lv2.h>
 #include <fcntl.h>
 #include <unistd.h>
 bool g_neo_sprite_in_vram[MAX_SLOT] = { false };
 static bool g_neo_adpcma_in_vram[MAX_SLOT] = { false };
 static bool g_neo_adpcmb_in_vram[MAX_SLOT] = { false };
+static uint32_t neo_psl1ght_avail_bytes(void)
+{
+	struct { uint32_t total; uint32_t avail; } mi = { 0, 0 };
+	lv2syscall1(352, (uint64_t)(uintptr_t)&mi);
+	return mi.avail;
+}
 #endif
 #if defined(__PS3__)
 #include "ps3_memory_pool.h"
@@ -743,7 +750,27 @@ static INT32 LoadRoms()
 		NeoSpriteROM[nNeoActiveSlot] = NULL;
 #if defined(__PS3__) && defined(__PSL1GHT__)
 		g_neo_sprite_in_vram[nNeoActiveSlot] = false;
-		if (nSpriteAllocLen >= (16u << 20)) {
+		/* Prefer cached XDR main RAM whenever all remaining permanent ROMs plus
+		 * >= 16 MiB XDR safety headroom fit (with HOST_SIZE=4 MiB, 16-64 MiB
+		 * NeoGeo games like kof98-2003, mslug1-5, garou, svc, samsho5 all fit
+		 * in cached XDR; 80-96 MiB PCB sets fall back cleanly to RSX VRAM). */
+		{
+			uint32_t avail_xdr = neo_psl1ght_avail_bytes();
+			uint64_t need_xdr = (uint64_t)nSpriteAllocLen +
+			                    (uint64_t)nNeoTextROMSize[nNeoActiveSlot] +
+			                    (uint64_t)nCodeSize[nNeoActiveSlot] +
+			                    (uint64_t)(UINT32)nYM2610ADPCMASize[nNeoActiveSlot] +
+			                    (uint64_t)(UINT32)(pInfo->nADPCMBNum ? nYM2610ADPCMBSize[nNeoActiveSlot] : 0) +
+			                    (16ULL << 20);
+			if (avail_xdr >= need_xdr) {
+				NeoSpriteROM[nNeoActiveSlot] = (UINT8*)BurnMalloc(nSpriteAllocLen);
+				if (NeoSpriteROM[nNeoActiveSlot] != NULL) {
+					bprintf(PRINT_IMPORTANT, _T("[FBNeo] NeoSpriteROM placed in cached XDR (%u bytes, avail=%u MiB)\n"),
+						nSpriteAllocLen, (unsigned)(avail_xdr >> 20));
+				}
+			}
+		}
+		if (NeoSpriteROM[nNeoActiveSlot] == NULL) {
 			NeoSpriteROM[nNeoActiveSlot] = (UINT8*)rsxMemalign(128, nSpriteAllocLen);
 			if (NeoSpriteROM[nNeoActiveSlot] != NULL) {
 				g_neo_sprite_in_vram[nNeoActiveSlot] = true;
@@ -754,15 +781,6 @@ static INT32 LoadRoms()
 		if (NeoSpriteROM[nNeoActiveSlot] == NULL) {
 			NeoSpriteROM[nNeoActiveSlot] = (UINT8*)BurnMalloc(nSpriteAllocLen);
 		}
-#if defined(__PS3__) && defined(__PSL1GHT__)
-		if (NeoSpriteROM[nNeoActiveSlot] == NULL) {
-			NeoSpriteROM[nNeoActiveSlot] = (UINT8*)rsxMemalign(128, nSpriteAllocLen);
-			if (NeoSpriteROM[nNeoActiveSlot] != NULL) {
-				g_neo_sprite_in_vram[nNeoActiveSlot] = true;
-				bprintf(PRINT_IMPORTANT, _T("[FBNeo] NeoSpriteROM fallback to RSX VRAM (%u bytes)\n"), nSpriteAllocLen);
-			}
-		}
-#endif
 		if (NeoSpriteROM[nNeoActiveSlot] == NULL) {
 			return 1;
 		}
@@ -893,25 +911,30 @@ static INT32 LoadRoms()
 		YM2610ADPCMAROM[nNeoActiveSlot] = NULL;
 #if defined(__PS3__) && defined(__PSL1GHT__)
 		g_neo_adpcma_in_vram[nNeoActiveSlot] = false;
-		if (nYM2610ADPCMASize[nNeoActiveSlot] >= (4u << 20)) {
+		{
+			uint32_t avail_xdr = neo_psl1ght_avail_bytes();
+			uint64_t need_xdr = (uint64_t)(UINT32)nYM2610ADPCMASize[nNeoActiveSlot] +
+			                    (uint64_t)(UINT32)(pInfo->nADPCMBNum ? nYM2610ADPCMBSize[nNeoActiveSlot] : 0) +
+			                    (16ULL << 20);
+			if (avail_xdr >= need_xdr) {
+				YM2610ADPCMAROM[nNeoActiveSlot] = (UINT8*)BurnMalloc(nYM2610ADPCMASize[nNeoActiveSlot]);
+				if (YM2610ADPCMAROM[nNeoActiveSlot] != NULL) {
+					bprintf(PRINT_IMPORTANT, _T("[FBNeo] NeoADPCM_A placed in cached XDR (%u bytes, avail=%u MiB)\n"),
+						(unsigned)nYM2610ADPCMASize[nNeoActiveSlot], (unsigned)(avail_xdr >> 20));
+				}
+			}
+		}
+		if (YM2610ADPCMAROM[nNeoActiveSlot] == NULL) {
 			YM2610ADPCMAROM[nNeoActiveSlot] = (UINT8*)rsxMemalign(128, nYM2610ADPCMASize[nNeoActiveSlot]);
 			if (YM2610ADPCMAROM[nNeoActiveSlot] != NULL) {
 				g_neo_adpcma_in_vram[nNeoActiveSlot] = true;
-				bprintf(PRINT_IMPORTANT, _T("[FBNeo] NeoADPCM_A placed in RSX VRAM (%u bytes)\n"), nYM2610ADPCMASize[nNeoActiveSlot]);
+				bprintf(PRINT_IMPORTANT, _T("[FBNeo] NeoADPCM_A placed in RSX VRAM (%u bytes)\n"), (unsigned)nYM2610ADPCMASize[nNeoActiveSlot]);
 			}
 		}
 #endif
 		if (YM2610ADPCMAROM[nNeoActiveSlot] == NULL) {
 			YM2610ADPCMAROM[nNeoActiveSlot] = (UINT8*)BurnMalloc(nYM2610ADPCMASize[nNeoActiveSlot]);
 		}
-#if defined(__PS3__) && defined(__PSL1GHT__)
-		if (YM2610ADPCMAROM[nNeoActiveSlot] == NULL) {
-			YM2610ADPCMAROM[nNeoActiveSlot] = (UINT8*)rsxMemalign(128, nYM2610ADPCMASize[nNeoActiveSlot]);
-			if (YM2610ADPCMAROM[nNeoActiveSlot] != NULL) {
-				g_neo_adpcma_in_vram[nNeoActiveSlot] = true;
-			}
-		}
-#endif
 		if (YM2610ADPCMAROM[nNeoActiveSlot] == NULL) {
 			return 1;
 		}
@@ -948,25 +971,28 @@ static INT32 LoadRoms()
 		YM2610ADPCMBROM[nNeoActiveSlot] = NULL;
 #if defined(__PS3__) && defined(__PSL1GHT__)
 		g_neo_adpcmb_in_vram[nNeoActiveSlot] = false;
-		if (nYM2610ADPCMBSize[nNeoActiveSlot] >= (4u << 20)) {
+		{
+			uint32_t avail_xdr = neo_psl1ght_avail_bytes();
+			uint64_t need_xdr = (uint64_t)(UINT32)nYM2610ADPCMBSize[nNeoActiveSlot] + (16ULL << 20);
+			if (avail_xdr >= need_xdr) {
+				YM2610ADPCMBROM[nNeoActiveSlot] = (UINT8*)BurnMalloc(nYM2610ADPCMBSize[nNeoActiveSlot]);
+				if (YM2610ADPCMBROM[nNeoActiveSlot] != NULL) {
+					bprintf(PRINT_IMPORTANT, _T("[FBNeo] NeoADPCM_B placed in cached XDR (%u bytes, avail=%u MiB)\n"),
+						(unsigned)nYM2610ADPCMBSize[nNeoActiveSlot], (unsigned)(avail_xdr >> 20));
+				}
+			}
+		}
+		if (YM2610ADPCMBROM[nNeoActiveSlot] == NULL) {
 			YM2610ADPCMBROM[nNeoActiveSlot] = (UINT8*)rsxMemalign(128, nYM2610ADPCMBSize[nNeoActiveSlot]);
 			if (YM2610ADPCMBROM[nNeoActiveSlot] != NULL) {
 				g_neo_adpcmb_in_vram[nNeoActiveSlot] = true;
-				bprintf(PRINT_IMPORTANT, _T("[FBNeo] NeoADPCM_B placed in RSX VRAM (%u bytes)\n"), nYM2610ADPCMBSize[nNeoActiveSlot]);
+				bprintf(PRINT_IMPORTANT, _T("[FBNeo] NeoADPCM_B placed in RSX VRAM (%u bytes)\n"), (unsigned)nYM2610ADPCMBSize[nNeoActiveSlot]);
 			}
 		}
 #endif
 		if (YM2610ADPCMBROM[nNeoActiveSlot] == NULL) {
 			YM2610ADPCMBROM[nNeoActiveSlot] = (UINT8*)BurnMalloc(nYM2610ADPCMBSize[nNeoActiveSlot]);
 		}
-#if defined(__PS3__) && defined(__PSL1GHT__)
-		if (YM2610ADPCMBROM[nNeoActiveSlot] == NULL) {
-			YM2610ADPCMBROM[nNeoActiveSlot] = (UINT8*)rsxMemalign(128, nYM2610ADPCMBSize[nNeoActiveSlot]);
-			if (YM2610ADPCMBROM[nNeoActiveSlot] != NULL) {
-				g_neo_adpcmb_in_vram[nNeoActiveSlot] = true;
-			}
-		}
-#endif
 		if (YM2610ADPCMBROM[nNeoActiveSlot] == NULL) {
 			return 1;
 		}

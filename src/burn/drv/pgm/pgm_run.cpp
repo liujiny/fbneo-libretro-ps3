@@ -10,11 +10,18 @@
 #include <rsx/rsx.h>
 #include <rsx/gcm_sys.h>
 #include <rsx/nv40.h>
+#include <ppu-lv2.h>
 #include <malloc.h>
 #include <fcntl.h>
 #include <unistd.h>
 extern "C" gcmContextData *ps3_rsx_ensure_context(void);
 extern "C" s32 rsxContextCallback(gcmContextData *context, u32 count);
+static uint32_t pgm_psl1ght_avail_bytes(void)
+{
+	struct { uint32_t total; uint32_t avail; } mi = { 0, 0 };
+	lv2syscall1(352, (uint64_t)(uintptr_t)&mi);
+	return mi.avail;
+}
 #endif
 #endif
 #ifdef __PS3__
@@ -344,6 +351,21 @@ static INT32 pgm_ps3_mask_cache_build()
                 PGM_PS3_MASK_PAGE_SIZE)) {
         return 0;
     }
+
+#ifdef __PSL1GHT__
+    /* Called at the end of pgmInit after all PGM ROM/RAM allocations.
+     * Keep the full mask ROM resident in cached XDR whenever >= 16 MiB XDR
+     * headroom already remains, avoiding VRAM copy & page-cache overhead. */
+    {
+        uint32_t avail_xdr = pgm_psl1ght_avail_bytes();
+        if (avail_xdr >= (16ULL << 20)) {
+            bprintf(PRINT_IMPORTANT,
+                _T("[FBNeo] PS3 PGM mask ROM kept in cached XDR (%d bytes, avail=%u MiB)\n"),
+                nPGMSPRMaskROMLen, (unsigned)(avail_xdr >> 20));
+            return 0;
+        }
+    }
+#endif
 
     /*
      * First implementation requires a power-of-two mask image,
@@ -800,6 +822,28 @@ static INT32 pgm_ps3_color_cache_build()
         cache_bytes + (4u * 1024u * 1024u)) {
         return 0;
     }
+
+#ifdef __PSL1GHT__
+    /* Keep the full packed sprite-color ROM resident in cached XDR whenever all
+     * remaining pgmInit allocations plus >= 16 MiB XDR safety headroom fit.
+     * With HOST_SIZE=4 MiB (~113 MiB avail), even kov2/kov2p (32 MiB color +
+     * 16 MiB mask) stay 100% resident in cached XDR with ~25+ MiB free. */
+    {
+        uint32_t avail_xdr = pgm_psl1ght_avail_bytes();
+        uint64_t need_after = (uint64_t)(UINT32)(nPGMTileROMLen + 0x400000) +
+                              (uint64_t)(UINT32)nPGMSPRMaskROMLen +
+                              (uint64_t)(UINT32)nPGMSNDROMLen +
+                              (uint64_t)(UINT32)nPGM68KROMLen +
+                              (uint64_t)(UINT32)nPGMExternalARMLen +
+                              (4ULL << 20) + (16ULL << 20);
+        if (avail_xdr >= need_after) {
+            bprintf(PRINT_IMPORTANT,
+                _T("[FBNeo] PS3 PGM color ROM kept in cached XDR (%d bytes, avail=%u MiB)\n"),
+                nPGMSPRColROMLen, (unsigned)(avail_xdr >> 20));
+            return 0;
+        }
+    }
+#endif
 
     bool using_vram = false;
 #if PS3_PGM_VRAM_CACHE && defined(__PSL1GHT__)
