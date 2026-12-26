@@ -8,7 +8,6 @@
 #include "eeprom.h"
 #include "burn_pal.h"
 #include "burn_gun.h"
-
 static UINT8 *AllMem;
 static UINT8 *AllRam;
 static UINT8 *RamEnd;
@@ -590,13 +589,14 @@ STDDIPINFOEXT(Puzzlekg, Speedhack, Puzzlekg)
 static void set_vidrambank(INT32 data)
 {
 	vidrambank = (data & 0x80) >> 7;
-
-	E132XSMapMemory(DrvVidRAM + (vidrambank * 0x40000), 0x90000000, 0x9003ffff, MAP_ROM);
+	UINT8 *vptr = DrvVidRAM + (vidrambank * 0x40000);
+	E132XSMapMemory(vptr, 0x90000000, 0x9003ffff, MAP_ROM);
+	E132XSSetMaskedVidRAM(0x90000000, 0x3ffff, vptr);
 }
 
 static inline void soundcpu_sync()
 {
-	INT32 todo = ((double)E132XSTotalCycles() * (1000000) / cpu_clock) - mcs51TotalCycles();
+	INT32 todo = (INT32)(((INT64)E132XSTotalCycles() * 1000000LL) / cpu_clock) - mcs51TotalCycles();
 
 	if (todo > 0) mcs51Run(todo);
 }
@@ -609,7 +609,7 @@ void Drvqs1000_serial_in(UINT8 data)
 		INT32 sndcpu_cyc = mcs51TotalCycles(); // calling from sndcpu.. (1)
 		mcs51Close();
 		mcs51Open(0);
-		INT32 todo = ((double)sndcpu_cyc * (2000000) / 1000000) - mcs51TotalCycles();
+		INT32 todo = (sndcpu_cyc << 1) - mcs51TotalCycles();
 
 		if (todo > 0) mcs51Run(todo);
 		mcs51Close();
@@ -623,14 +623,11 @@ void Drvqs1000_serial_in(UINT8 data)
 static void eolith_write_long(UINT32 address, UINT32 data)
 {
 	if ((address & 0xfffc0000) == 0x90000000) {
-		UINT32 x = BURN_ENDIAN_SWAP_INT32(*((UINT32*)(DrvVidRAM + (address & 0x3fffc) + (vidrambank * 0x40000))));
-
-		data = (data << 16) | (data >> 16);
-
-		UINT32 xmask = ((data & 0x8000) ? 0xffff : 0) | ((data & 0x80000000) ? 0xffff0000 : 0);
-		UINT32 dmask = xmask ^ 0xffffffff;
-
-		*((UINT32*)(DrvVidRAM + (address & 0x3fffc) + (vidrambank * 0x40000))) = BURN_ENDIAN_SWAP_INT32((x & xmask) | (data & dmask));
+		if ((data & 0x80008000u) != 0x80008000u) {
+			UINT16 *p = (UINT16*)(DrvVidRAM + (address & 0x3fffc) + (vidrambank * 0x40000));
+			if (!(data & 0x80000000u)) p[0] = BURN_ENDIAN_SWAP_INT16((UINT16)(data >> 16));
+			if (!(data & 0x00008000u)) p[1] = BURN_ENDIAN_SWAP_INT16((UINT16)data);
+		}
 		return;
 	}
 
@@ -654,12 +651,9 @@ static void eolith_write_long(UINT32 address, UINT32 data)
 static void eolith_write_word(UINT32 address, UINT16 data)
 {
 	if ((address & 0xfffc0000) == 0x90000000) {
-		UINT16 x = BURN_ENDIAN_SWAP_INT16(*((UINT16*)(DrvVidRAM + (address & 0x3fffe) + (vidrambank * 0x40000))));
-
-		UINT16 xmask = ((data & 0x8000) ? 0xffff : 0);
-		UINT16 dmask = xmask ^ 0xffff;
-
-		*((UINT16*)(DrvVidRAM + (address & 0x3fffe) + (vidrambank * 0x40000))) = BURN_ENDIAN_SWAP_INT16((x & xmask) | (data & dmask));
+		if (!(data & 0x8000u)) {
+			*((UINT16*)(DrvVidRAM + (address & 0x3fffe) + (vidrambank * 0x40000))) = BURN_ENDIAN_SWAP_INT16(data);
+		}
 		return;
 	}
 
@@ -942,6 +936,11 @@ static INT32 CommonInit(INT32 clock, void (*pLoadCallback)())
 	if (DrvLoadRoms()) return 1;
 
 	cpu_clock = clock;
+#if defined(__PSL1GHT__)
+	/* In libretro, CommonInit() runs before DrvDips[1] receives its default value;
+	 * default to FBNeo's 20 MHz Eolith speedhack clock on PS3 (still overridable via DIP). */
+	cpu_clock = 20000000;
+#endif
 	if (DrvDips[1] & 0x01) {
 		bprintf(0, _T("*** EOLITH: using Speedhack (20mhz) mode\n"));
 		cpu_clock = 20000000;
@@ -1023,25 +1022,32 @@ static void DrvPaletteInit()
 
 static void draw_bitmap()
 {
-	UINT16 *ram = (UINT16*)(DrvVidRAM + (vidrambank ^ 1) * 0x40000);
-	UINT16 *dst = pTransDraw;
+	const UINT32 *ram32 = (const UINT32*)(DrvVidRAM + (vidrambank ^ 1) * 0x40000);
+	UINT32 *dst32 = (UINT32*)pTransDraw;
 
 	for (INT32 y = 0; y < 240; y++)
 	{
-		for (INT32 x = 0; x < 320; x += 8)
+		for (INT32 x = 0; x < 160; x += 4)
 		{
-			dst[x + 0] = BURN_ENDIAN_SWAP_INT16(ram[x + 0]) & 0x7fff;
-			dst[x + 1] = BURN_ENDIAN_SWAP_INT16(ram[x + 1]) & 0x7fff;
-			dst[x + 2] = BURN_ENDIAN_SWAP_INT16(ram[x + 2]) & 0x7fff;
-			dst[x + 3] = BURN_ENDIAN_SWAP_INT16(ram[x + 3]) & 0x7fff;
-			dst[x + 4] = BURN_ENDIAN_SWAP_INT16(ram[x + 4]) & 0x7fff;
-			dst[x + 5] = BURN_ENDIAN_SWAP_INT16(ram[x + 5]) & 0x7fff;
-			dst[x + 6] = BURN_ENDIAN_SWAP_INT16(ram[x + 6]) & 0x7fff;
-			dst[x + 7] = BURN_ENDIAN_SWAP_INT16(ram[x + 7]) & 0x7fff;
+			UINT32 v0 = ram32[x + 0];
+			UINT32 v1 = ram32[x + 1];
+			UINT32 v2 = ram32[x + 2];
+			UINT32 v3 = ram32[x + 3];
+#ifdef LSB_FIRST
+			dst32[x + 0] = v0 & 0x7fff7fffu;
+			dst32[x + 1] = v1 & 0x7fff7fffu;
+			dst32[x + 2] = v2 & 0x7fff7fffu;
+			dst32[x + 3] = v3 & 0x7fff7fffu;
+#else
+			dst32[x + 0] = (((v0 & 0x00ff00ffu) << 8) | ((v0 & 0xff00ff00u) >> 8)) & 0x7fff7fffu;
+			dst32[x + 1] = (((v1 & 0x00ff00ffu) << 8) | ((v1 & 0xff00ff00u) >> 8)) & 0x7fff7fffu;
+			dst32[x + 2] = (((v2 & 0x00ff00ffu) << 8) | ((v2 & 0xff00ff00u) >> 8)) & 0x7fff7fffu;
+			dst32[x + 3] = (((v3 & 0x00ff00ffu) << 8) | ((v3 & 0xff00ff00u) >> 8)) & 0x7fff7fffu;
+#endif
 		}
 
-		ram += 336;
-		dst += 320;
+		ram32 += 168;
+		dst32 += 160;
 	}
 }
 
@@ -1088,7 +1094,7 @@ static INT32 DrvFrame()
 		}
 	}
 
-	INT32 nInterleave = 262;
+	INT32 nInterleave = 128;
 	INT32 nCyclesTotal[3] = { cpu_clock / 60, 1000000 / 60, 2000000 / 60 };
 	INT32 nCyclesDone[3] = { 0, 0, 0 };
 
@@ -1112,7 +1118,7 @@ static INT32 DrvFrame()
 		CPU_RUN_SYNCINT(2, mcs51); // qs
 		mcs51Close();
 
-		if (i == 239) {
+		if (i == 117) {
 			vblank = 1;
 			idle_cpu = 0;
 		}

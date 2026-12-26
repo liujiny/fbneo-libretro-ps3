@@ -142,10 +142,16 @@ static int  get_memory_is_contended(UINT16 pc_address);
 static UINT8 store_rwinfo(UINT16 addr, UINT8 val, UINT16 flags, const char *dbg);
 static void raster_dummy_callback(int);
 static const Z80StableStatusPoll *stable_status_poll;
+static const Z80MemStatusPoll *mem_status_poll;
 
 void Z80SetStableStatusPoll(const Z80StableStatusPoll *config)
 {
 	stable_status_poll = config;
+}
+
+void Z80SetMemStatusPoll(const Z80MemStatusPoll *config)
+{
+	mem_status_poll = config;
 }
 
 static int		m_ula_variant;			// ULA_VARIANT_SINCLAIR  | ULA_VARIANT_AMSTRAD
@@ -3493,7 +3499,94 @@ OP(op,37) { F = (F & (SF|ZF|YF|XF|PF)) | CF | (A & (YF|XF));			} /* SCF         
 
 OP(op,38) { JR_COND( F & CF, 0x38 );							} /* JR   C,o         */
 OP(op,39) { ADD16(hl, sp);										} /* ADD  HL,SP       */
-OP(op,3a) { EA = ARG16(); A = RM( EA );WZ = EA + 1;			} /* LD   A,(w)       */
+#if defined(__PS3__) || defined(__PSL1GHT__)
+static inline UINT8 z80_poll_code_byte(const Z80MemStatusPoll *cfg, UINT32 a, int *ok)
+{
+	UINT32 pg = a >> 8;
+	const UINT8 *p = cfg->op_map[pg];
+	if (!p || p != cfg->arg_map[pg]) { *ok = 0; return 0; }
+	return p[a & 0xff];
+}
+
+static void z80_batch_mem_status_poll(UINT16 addr)
+{
+	const Z80MemStatusPoll *cfg = mem_status_poll;
+	if (!cfg || !cfg->op_map || !cfg->arg_map || !cfg->read_map ||
+		addr != cfg->status_addr || (A & 0x83) != 0 ||
+		Z80.ICount < 119 || Z80.end_run || HALT ||
+		Z80.irq_state != Z80_CLEAR_LINE || Z80.nmi_pending ||
+		Z80.after_ei || Z80.after_retn || Z80.daisy || Z80.spectrum_mode ||
+		m_ula_variant != ULA_VARIANT_NONE || m_cycles_per_frame != 0 ||
+		m_raster_cb != raster_dummy_callback) return;
+
+	/* Trigger right after 0x2552: LD A,(status_addr); PRVPC == PCD - 3 */
+	if (PCD < 6 || PRVPC != PCD - 3) return;
+	UINT32 pc0 = PCD - 6; /* 0x254f */
+	if (pc0 < cfg->first || pc0 + 0x45 > cfg->last) return;
+
+	int ok = 1;
+	UINT8 slo = (UINT8)(addr & 0xff), shi = (UINT8)(addr >> 8);
+	/* pc0+0: 32 70 3f | 3a slo shi | e6 01 | 28 d1 */
+	if (z80_poll_code_byte(cfg, pc0 + 0, &ok) != 0x32 ||
+		z80_poll_code_byte(cfg, pc0 + 1, &ok) != 0x70 ||
+		z80_poll_code_byte(cfg, pc0 + 2, &ok) != 0x3f ||
+		z80_poll_code_byte(cfg, pc0 + 3, &ok) != 0x3a ||
+		z80_poll_code_byte(cfg, pc0 + 4, &ok) != slo  ||
+		z80_poll_code_byte(cfg, pc0 + 5, &ok) != shi  ||
+		z80_poll_code_byte(cfg, pc0 + 6, &ok) != 0xe6 ||
+		z80_poll_code_byte(cfg, pc0 + 7, &ok) != 0x01 ||
+		z80_poll_code_byte(cfg, pc0 + 8, &ok) != 0x28 || !ok) return;
+	INT8 d1 = (INT8)z80_poll_code_byte(cfg, pc0 + 9, &ok);
+	if (!ok || d1 <= 0) return;
+	UINT32 pc1 = pc0 + 10 + d1;
+	if (pc1 + 10 > cfg->last) return;
+
+	/* pc1+0: 32 70 3f | 3a slo shi | e6 02 | 28 d2 */
+	if (z80_poll_code_byte(cfg, pc1 + 0, &ok) != 0x32 ||
+		z80_poll_code_byte(cfg, pc1 + 1, &ok) != 0x70 ||
+		z80_poll_code_byte(cfg, pc1 + 2, &ok) != 0x3f ||
+		z80_poll_code_byte(cfg, pc1 + 3, &ok) != 0x3a ||
+		z80_poll_code_byte(cfg, pc1 + 4, &ok) != slo  ||
+		z80_poll_code_byte(cfg, pc1 + 5, &ok) != shi  ||
+		z80_poll_code_byte(cfg, pc1 + 6, &ok) != 0xe6 ||
+		z80_poll_code_byte(cfg, pc1 + 7, &ok) != 0x02 ||
+		z80_poll_code_byte(cfg, pc1 + 8, &ok) != 0x28 || !ok) return;
+	INT8 d2 = (INT8)z80_poll_code_byte(cfg, pc1 + 9, &ok);
+	if (!ok || d2 <= 0) return;
+	UINT32 pc2 = pc1 + 10 + d2;
+	if (pc2 + 6 > cfg->last) return;
+
+	/* pc2+0: 3a rlo rhi | a7 | 28 d3 -> loops back to pc0 */
+	if (z80_poll_code_byte(cfg, pc2 + 0, &ok) != 0x3a ||
+		z80_poll_code_byte(cfg, pc2 + 3, &ok) != 0xa7 ||
+		z80_poll_code_byte(cfg, pc2 + 4, &ok) != 0x28 || !ok) return;
+	UINT16 ram_addr = (UINT16)z80_poll_code_byte(cfg, pc2 + 1, &ok) |
+		((UINT16)z80_poll_code_byte(cfg, pc2 + 2, &ok) << 8);
+	INT8 d3 = (INT8)z80_poll_code_byte(cfg, pc2 + 5, &ok);
+	if (!ok || (UINT32)((INT32)(pc2 + 6) + (INT32)d3) != pc0) return;
+	if (ram_addr < cfg->ram_base) return;
+
+	const UINT8 *rpage = cfg->read_map[ram_addr >> 8];
+	if (!rpage || rpage[ram_addr & 0xff] != 0) return;
+
+	/* Exact 119 T-states per full idle loop (standard Z80 timings) */
+	if (cc[Z80_TABLE_op][0x32] != 13 || cc[Z80_TABLE_op][0x3a] != 13 ||
+		cc[Z80_TABLE_op][0xe6] != 7  || cc[Z80_TABLE_op][0x28] != 7  ||
+		cc[Z80_TABLE_op][0xa7] != 4) return;
+
+	INT32 loops = Z80.ICount / 119;
+	F = ZF | PF;
+	R += loops * 11;
+	eat_cycles(CYCLES_EXEC, loops * 119);
+}
+#endif
+
+OP(op,3a) {
+	EA = ARG16(); A = RM( EA ); WZ = EA + 1;
+#if defined(__PS3__) || defined(__PSL1GHT__)
+	if (mem_status_poll) z80_batch_mem_status_poll(EA);
+#endif
+} /* LD   A,(w)       */
 OP(op,3b) { SP--;												} /* DEC  SP          */
 OP(op,3c) { A = INC(A);											} /* INC  A           */
 OP(op,3d) { A = DEC(A);											} /* DEC  A           */
@@ -3872,6 +3965,7 @@ void Z80Init()
 {
 	int i, p;
 	stable_status_poll = NULL;
+	mem_status_poll = NULL;
 
 	/* setup cycle tables */
 	cc[Z80_TABLE_op] = cc_op;
@@ -4125,6 +4219,7 @@ void Z80Reset()
 void Z80Exit()
 {
 	stable_status_poll = NULL;
+	mem_status_poll = NULL;
 	Z80.spectrum_tape_cb = NULL;
 	Z80.spectrum_mode = 0;
 

@@ -40,6 +40,7 @@ void E132XSSetIOWriteHandler(void (*handler)(UINT32,UINT32));
 void E132XSSetIOReadHandler(UINT32 (*handler)(UINT32));
 
 void E132XSMapMemory(UINT8 *ptr, UINT32 start, UINT32 end, INT32 flags);
+void E132XSSetMaskedVidRAM(UINT32 base, UINT32 mask, UINT8 *ptr);
 
 // for speed hacking!
 INT32 E132XSInterruptActive();

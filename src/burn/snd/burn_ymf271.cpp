@@ -15,6 +15,7 @@ static INT32 nFractionalPosition;
 static INT32 nBurnYMF271SoundRate;
 
 static double YMF271Volumes[4];
+static INT32 YMF271VolumesFP[4];
 static INT32 YMF271RouteDirs[4];
 
 // ----------------------------------------------------------------------------
@@ -58,18 +59,36 @@ static void YMF271Render(INT32 nSegmentLength)
 
 #define INTERPOLATE_ADD_SOUND_LEFT(route, buffer)																	\
 	if ((YMF271RouteDirs[route] & BURN_SND_ROUTE_LEFT) == BURN_SND_ROUTE_LEFT) {									\
-		nLeftSample[0] += (INT32)(pYMF271Buffer[buffer][(nFractionalPosition >> 16) - 3] * YMF271Volumes[route]);	\
-		nLeftSample[1] += (INT32)(pYMF271Buffer[buffer][(nFractionalPosition >> 16) - 2] * YMF271Volumes[route]);	\
-		nLeftSample[2] += (INT32)(pYMF271Buffer[buffer][(nFractionalPosition >> 16) - 1] * YMF271Volumes[route]);	\
-		nLeftSample[3] += (INT32)(pYMF271Buffer[buffer][(nFractionalPosition >> 16) - 0] * YMF271Volumes[route]);	\
+		const INT16 *pb = pYMF271Buffer[buffer] + (nFractionalPosition >> 16);										\
+		INT32 vfp = YMF271VolumesFP[route];																			\
+		if (vfp == 4096) {																							\
+			nLeftSample[0] += pb[-3];																				\
+			nLeftSample[1] += pb[-2];																				\
+			nLeftSample[2] += pb[-1];																				\
+			nLeftSample[3] += pb[0];																				\
+		} else {																									\
+			nLeftSample[0] += (pb[-3] * vfp) >> 12;																	\
+			nLeftSample[1] += (pb[-2] * vfp) >> 12;																	\
+			nLeftSample[2] += (pb[-1] * vfp) >> 12;																	\
+			nLeftSample[3] += (pb[0]  * vfp) >> 12;																	\
+		}																											\
 	}
 
 #define INTERPOLATE_ADD_SOUND_RIGHT(route, buffer)																	\
 	if ((YMF271RouteDirs[route] & BURN_SND_ROUTE_RIGHT) == BURN_SND_ROUTE_RIGHT) {									\
-		nRightSample[0] += (INT32)(pYMF271Buffer[buffer][(nFractionalPosition >> 16) - 3] * YMF271Volumes[route]);	\
-		nRightSample[1] += (INT32)(pYMF271Buffer[buffer][(nFractionalPosition >> 16) - 2] * YMF271Volumes[route]);	\
-		nRightSample[2] += (INT32)(pYMF271Buffer[buffer][(nFractionalPosition >> 16) - 1] * YMF271Volumes[route]);	\
-		nRightSample[3] += (INT32)(pYMF271Buffer[buffer][(nFractionalPosition >> 16) - 0] * YMF271Volumes[route]);	\
+		const INT16 *pb = pYMF271Buffer[buffer] + (nFractionalPosition >> 16);										\
+		INT32 vfp = YMF271VolumesFP[route];																			\
+		if (vfp == 4096) {																							\
+			nRightSample[0] += pb[-3];																				\
+			nRightSample[1] += pb[-2];																				\
+			nRightSample[2] += pb[-1];																				\
+			nRightSample[3] += pb[0];																				\
+		} else {																									\
+			nRightSample[0] += (pb[-3] * vfp) >> 12;																\
+			nRightSample[1] += (pb[-2] * vfp) >> 12;																\
+			nRightSample[2] += (pb[-1] * vfp) >> 12;																\
+			nRightSample[3] += (pb[0]  * vfp) >> 12;																\
+		}																											\
 	}
 
 void BurnYMF271Update(INT32 nSegmentEnd)
@@ -250,6 +269,7 @@ INT32 BurnYMF271Init(INT32 nClockFrequency, UINT8 *rom, INT32 romsize, void (*IR
 	YMF271Volumes[BURN_SND_YMF271_YMF271_ROUTE_4] = 1.00;
 	YMF271RouteDirs[BURN_SND_YMF271_YMF271_ROUTE_3] = BURN_SND_ROUTE_LEFT;
 	YMF271RouteDirs[BURN_SND_YMF271_YMF271_ROUTE_4] = BURN_SND_ROUTE_RIGHT;
+	YMF271VolumesFP[0] = YMF271VolumesFP[1] = YMF271VolumesFP[2] = YMF271VolumesFP[3] = 4096;
 
 	return 0;
 }
@@ -262,6 +282,7 @@ void BurnYMF271SetRoute(INT32 nIndex, double nVolume, INT32 nRouteDir)
 #endif
 
 	YMF271Volumes[nIndex] = nVolume;
+	YMF271VolumesFP[nIndex] = (INT32)(nVolume * 4096.0 + 0.5);
 	YMF271RouteDirs[nIndex] = nRouteDir;
 }
 

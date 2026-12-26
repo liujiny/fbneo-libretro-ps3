@@ -242,6 +242,17 @@ void E132XSSetWriteWordHandler(void (*handler)(UINT32,UINT16))
 	write_word_handler = handler;
 }
 
+static UINT8 *s_e132xs_mvram_ptr = NULL;
+static UINT32 s_e132xs_mvram_base = 0;
+static UINT32 s_e132xs_mvram_mask = 0;
+
+void E132XSSetMaskedVidRAM(UINT32 base, UINT32 mask, UINT8 *ptr)
+{
+	s_e132xs_mvram_base = base;
+	s_e132xs_mvram_mask = mask;
+	s_e132xs_mvram_ptr = ptr;
+}
+
 void E132XSSetWriteLongHandler(void (*handler)(UINT32,UINT32))
 {
 	write_dword_handler = handler;
@@ -448,6 +459,12 @@ static inline void program_write_word_16be(UINT32 address, UINT16 data)
 		e132xs_st16le(e->bias + (address & ~1u), data);
 		return;
 	}
+	if (__builtin_expect(s_e132xs_mvram_ptr != NULL && ((address & ~s_e132xs_mvram_mask) == s_e132xs_mvram_base), 0)) {
+		if (!(data & 0x8000u)) {
+			e132xs_st16le((uintptr_t)s_e132xs_mvram_ptr + (address & (s_e132xs_mvram_mask & ~1u)), data);
+		}
+		return;
+	}
 	UINT8 *ptr = mem[1][page];
 	if (__builtin_expect(ptr != NULL, 1)) {
 		uintptr_t bias = (uintptr_t)ptr - ((uintptr_t)page << 12);
@@ -469,6 +486,15 @@ static inline void program_write_dword_32be(UINT32 address, UINT32 data)
 		uintptr_t p = e->bias + (address & ~1u);
 		e132xs_st16le(p, (UINT16)(data >> 16));
 		e132xs_st16le(p + 2, (UINT16)data);
+		return;
+	}
+	if (__builtin_expect(s_e132xs_mvram_ptr != NULL && ((address & ~s_e132xs_mvram_mask) == s_e132xs_mvram_base), 1)) {
+		UINT32 t = data & 0x80008000u;
+		if (t != 0x80008000u) {
+			uintptr_t p = (uintptr_t)s_e132xs_mvram_ptr + (address & (s_e132xs_mvram_mask & ~3u));
+			if (!(data & 0x80000000u)) e132xs_st16le(p,     (UINT16)(data >> 16));
+			if (!(data & 0x00008000u)) e132xs_st16le(p + 2, (UINT16)data);
+		}
 		return;
 	}
 	UINT8 *ptr = mem[1][page];
@@ -756,7 +782,7 @@ static void hyperstone_set_trap_entry(int which)
 
 static UINT64 total_cycles() // for internal use only!! (timers, etc)
 {
-	return itotal_cycles;
+	return itotal_cycles + (UINT64)(n_cycles - m_icount);
 }
 
 static UINT32 compute_tr()
@@ -3459,6 +3485,249 @@ static void hyperstone_stxx2(struct regs_decode *decode)
 	}
 
 	m_icount -= m_clock_cycles_1;
+
+	/* Coalesce tight delayed-branch copy/blit loop:
+	 *   LDXX2 Ls, Lv, dis; ADDI Lc, -1; DBNE -8; STXX2 Ld, Lv, dis
+	 * Triggered right after STXX2 delay slot has jumped PC back to PPC - 8. */
+	if (__builtin_expect(PC == PPC - 8u && m_delay.delay_cmd == NO_DELAY && !GET_Z && m_icount >= 8 && !(GET_T && GET_P) && !E132XSInterruptActive(), 0))
+	{
+		UINT32 tpc = PC;
+		UINT16 op0 = READ_OP(tpc);
+		if ((op0 >> 8) == 0x97)
+		{
+			UINT16 op1 = READ_OP(tpc + 4);
+			if ((op1 >> 8) == 0x6b && (op1 & 0x0f) == 0x0f && READ_OP(tpc + 6) == 0xe379)
+			{
+				UINT16 op3 = READ_OP(tpc + 8);
+				if ((op3 >> 8) == 0x9f)
+				{
+					UINT16 dis0 = READ_OP(tpc + 2);
+					UINT16 dis1 = READ_OP(tpc + 10);
+					UINT32 s_reg = (op0 >> 4) & 0x0f;
+					UINT32 v_reg = op0 & 0x0f;
+					UINT32 c_reg = (op1 >> 4) & 0x0f;
+					UINT32 d_reg = (op3 >> 4) & 0x0f;
+					UINT32 sv_reg = op3 & 0x0f;
+
+					if (v_reg == sv_reg && s_reg != d_reg && s_reg != c_reg && s_reg != v_reg && d_reg != c_reg && d_reg != v_reg && c_reg != v_reg)
+					{
+						UINT32 fp = GET_FP;
+						UINT32 s_idx = (s_reg + fp) & 63;
+						UINT32 d_idx = (d_reg + fp) & 63;
+						UINT32 c_idx = (c_reg + fp) & 63;
+						UINT32 v_idx = (v_reg + fp) & 63;
+						UINT32 cnt = m_local_regs[c_idx];
+
+						if (dis0 == 0x2002 && dis1 == 0x2002 && cnt > 1)
+						{
+							/* 16-bit halfword copy/blit: LDHU.N +2; ADDI -1; DBNE -8; STHU.N +2 */
+							INT32 iter_cyc = m_clock_cycles_1 * 4;
+							INT32 max_it = m_icount / iter_cyc;
+							if (timer_time > 0) {
+								INT32 t_it = (timer_time - 1) / iter_cyc;
+								if (t_it < max_it) max_it = t_it;
+							}
+							UINT32 n = cnt - 1;
+							if ((INT32)n > max_it) n = (UINT32)max_it;
+							UINT32 saddr = m_local_regs[s_idx];
+							UINT32 daddr = m_local_regs[d_idx];
+							if (n > 0 && ((saddr | daddr) & 1u) == 0 && mem[0][saddr >> 12] != NULL)
+							{
+								UINT32 savail = (0x1000u - (saddr & 0xfffu)) >> 1;
+								if (n > savail) n = savail;
+								const UINT8 *sp_base = mem[0][saddr >> 12] + (saddr & 0xfffu);
+
+								if (s_e132xs_mvram_ptr && ((daddr & ~s_e132xs_mvram_mask) == s_e132xs_mvram_base))
+								{
+									UINT32 doff = daddr & s_e132xs_mvram_mask;
+									UINT32 davail = ((s_e132xs_mvram_mask + 1u) - doff) >> 1;
+									if (n > davail) n = davail;
+									if (n > 0)
+									{
+										const UINT16 *sp = (const UINT16*)sp_base;
+										UINT16 *dp = (UINT16*)(s_e132xs_mvram_ptr + doff);
+#ifdef LSB_FIRST
+										for (UINT32 k = 0; k < n; k++) {
+											UINT16 raw = sp[k];
+											if (!(raw & 0x8000u)) dp[k] = raw;
+										}
+#else
+										for (UINT32 k = 0; k < n; k++) {
+											UINT16 raw = sp[k];
+											if (!(raw & 0x0080u)) dp[k] = raw;
+										}
+#endif
+										m_local_regs[v_idx] = (UINT32)e132xs_ld16le((uintptr_t)(sp + n - 1));
+										m_local_regs[s_idx] = saddr + (n << 1);
+										m_local_regs[d_idx] = daddr + (n << 1);
+										m_local_regs[c_idx] = cnt - n;
+										m_icount -= (INT32)n * iter_cyc;
+									}
+								}
+								else if (mem[1][daddr >> 12] != NULL)
+								{
+									UINT32 doff = daddr & 0xfffu;
+									UINT32 davail = (0x1000u - doff) >> 1;
+									if (n > davail) n = davail;
+									if (n > 0)
+									{
+										UINT8 *dp_base = mem[1][daddr >> 12] + doff;
+										memcpy(dp_base, sp_base, (size_t)n << 1);
+										m_local_regs[v_idx] = (UINT32)e132xs_ld16le((uintptr_t)(sp_base + ((n - 1) << 1)));
+										m_local_regs[s_idx] = saddr + (n << 1);
+										m_local_regs[d_idx] = daddr + (n << 1);
+										m_local_regs[c_idx] = cnt - n;
+										m_icount -= (INT32)n * iter_cyc;
+									}
+								}
+							}
+						}
+						else if (dis0 == 0x3004 && dis1 == 0x3004 && cnt > 1)
+						{
+							/* 32-bit word copy/blit: LDW.N +4; ADDI -1; DBNE -8; STW.N +4 */
+							INT32 iter_cyc = m_clock_cycles_1 * 4;
+							INT32 max_it = m_icount / iter_cyc;
+							if (timer_time > 0) {
+								INT32 t_it = (timer_time - 1) / iter_cyc;
+								if (t_it < max_it) max_it = t_it;
+							}
+							UINT32 n = cnt - 1;
+							if ((INT32)n > max_it) n = (UINT32)max_it;
+							UINT32 saddr = m_local_regs[s_idx];
+							UINT32 daddr = m_local_regs[d_idx];
+							if (n > 0 && ((saddr | daddr) & 3u) == 0 && mem[0][saddr >> 12] != NULL)
+							{
+								UINT32 savail = (0x1000u - (saddr & 0xfffu)) >> 2;
+								if (n > savail) n = savail;
+								const UINT8 *sp_base = mem[0][saddr >> 12] + (saddr & 0xfffu);
+
+								if (s_e132xs_mvram_ptr && ((daddr & ~s_e132xs_mvram_mask) == s_e132xs_mvram_base))
+								{
+									UINT32 doff = daddr & s_e132xs_mvram_mask;
+									UINT32 davail = ((s_e132xs_mvram_mask + 1u) - doff) >> 2;
+									if (n > davail) n = davail;
+									if (n > 0)
+									{
+										const UINT16 *sp = (const UINT16*)sp_base;
+										UINT16 *dp = (UINT16*)(s_e132xs_mvram_ptr + doff);
+										UINT32 npix = n << 1;
+#ifdef LSB_FIRST
+										for (UINT32 k = 0; k < npix; k++) {
+											UINT16 raw = sp[k];
+											if (!(raw & 0x8000u)) dp[k] = raw;
+										}
+#else
+										for (UINT32 k = 0; k < npix; k++) {
+											UINT16 raw = sp[k];
+											if (!(raw & 0x0080u)) dp[k] = raw;
+										}
+#endif
+										uintptr_t last_p = (uintptr_t)(sp_base + ((n - 1) << 2));
+										m_local_regs[v_idx] = ((UINT32)e132xs_ld16le(last_p) << 16) | (UINT32)e132xs_ld16le(last_p + 2);
+										m_local_regs[s_idx] = saddr + (n << 2);
+										m_local_regs[d_idx] = daddr + (n << 2);
+										m_local_regs[c_idx] = cnt - n;
+										m_icount -= (INT32)n * iter_cyc;
+									}
+								}
+								else if (mem[1][daddr >> 12] != NULL)
+								{
+									UINT32 doff = daddr & 0xfffu;
+									UINT32 davail = (0x1000u - doff) >> 2;
+									if (n > davail) n = davail;
+									if (n > 0)
+									{
+										UINT8 *dp_base = mem[1][daddr >> 12] + doff;
+										memcpy(dp_base, sp_base, (size_t)n << 2);
+										uintptr_t last_p = (uintptr_t)(sp_base + ((n - 1) << 2));
+										m_local_regs[v_idx] = ((UINT32)e132xs_ld16le(last_p) << 16) | (UINT32)e132xs_ld16le(last_p + 2);
+										m_local_regs[s_idx] = saddr + (n << 2);
+										m_local_regs[d_idx] = daddr + (n << 2);
+										m_local_regs[c_idx] = cnt - n;
+										m_icount -= (INT32)n * iter_cyc;
+									}
+								}
+							}
+						}
+						else if (dis0 == 0x3009 && dis1 == 0x3009 && cnt > 1)
+						{
+							/* 64-bit doubleword copy/blit: LDD.N +8; ADDI -1; DBNE -8; STD.N +8 */
+							UINT32 v1_reg = (v_reg + 1) & 63;
+							if (v1_reg != s_reg && v1_reg != d_reg && v1_reg != c_reg)
+							{
+								INT32 iter_cyc = m_clock_cycles_1 * 6;
+								INT32 max_it = m_icount / iter_cyc;
+								if (timer_time > 0) {
+									INT32 t_it = (timer_time - 1) / iter_cyc;
+									if (t_it < max_it) max_it = t_it;
+								}
+								UINT32 n = cnt - 1;
+								if ((INT32)n > max_it) n = (UINT32)max_it;
+								UINT32 saddr = m_local_regs[s_idx];
+								UINT32 daddr = m_local_regs[d_idx];
+								if (n > 0 && ((saddr | daddr) & 3u) == 0 && mem[0][saddr >> 12] != NULL)
+								{
+									UINT32 savail = (0x1000u - (saddr & 0xfffu)) >> 3;
+									if (n > savail) n = savail;
+									const UINT8 *sp_base = mem[0][saddr >> 12] + (saddr & 0xfffu);
+									UINT32 v1_idx = (v1_reg + fp) & 63;
+
+									if (s_e132xs_mvram_ptr && ((daddr & ~s_e132xs_mvram_mask) == s_e132xs_mvram_base))
+									{
+										UINT32 doff = daddr & s_e132xs_mvram_mask;
+										UINT32 davail = ((s_e132xs_mvram_mask + 1u) - doff) >> 3;
+										if (n > davail) n = davail;
+										if (n > 0)
+										{
+											const UINT16 *sp = (const UINT16*)sp_base;
+											UINT16 *dp = (UINT16*)(s_e132xs_mvram_ptr + doff);
+											UINT32 npix = n << 2;
+#ifdef LSB_FIRST
+											for (UINT32 k = 0; k < npix; k++) {
+												UINT16 raw = sp[k];
+												if (!(raw & 0x8000u)) dp[k] = raw;
+											}
+#else
+											for (UINT32 k = 0; k < npix; k++) {
+												UINT16 raw = sp[k];
+												if (!(raw & 0x0080u)) dp[k] = raw;
+											}
+#endif
+											uintptr_t last_p = (uintptr_t)(sp_base + ((n - 1) << 3));
+											m_local_regs[v_idx]  = ((UINT32)e132xs_ld16le(last_p) << 16) | (UINT32)e132xs_ld16le(last_p + 2);
+											m_local_regs[v1_idx] = ((UINT32)e132xs_ld16le(last_p + 4) << 16) | (UINT32)e132xs_ld16le(last_p + 6);
+											m_local_regs[s_idx] = saddr + (n << 3);
+											m_local_regs[d_idx] = daddr + (n << 3);
+											m_local_regs[c_idx] = cnt - n;
+											m_icount -= (INT32)n * iter_cyc;
+										}
+									}
+									else if (mem[1][daddr >> 12] != NULL)
+									{
+										UINT32 doff = daddr & 0xfffu;
+										UINT32 davail = (0x1000u - doff) >> 3;
+										if (n > davail) n = davail;
+										if (n > 0)
+										{
+											UINT8 *dp_base = mem[1][daddr >> 12] + doff;
+											memcpy(dp_base, sp_base, (size_t)n << 3);
+											uintptr_t last_p = (uintptr_t)(sp_base + ((n - 1) << 3));
+											m_local_regs[v_idx]  = ((UINT32)e132xs_ld16le(last_p) << 16) | (UINT32)e132xs_ld16le(last_p + 2);
+											m_local_regs[v1_idx] = ((UINT32)e132xs_ld16le(last_p + 4) << 16) | (UINT32)e132xs_ld16le(last_p + 6);
+											m_local_regs[s_idx] = saddr + (n << 3);
+											m_local_regs[d_idx] = daddr + (n << 3);
+											m_local_regs[c_idx] = cnt - n;
+											m_icount -= (INT32)n * iter_cyc;
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
 }
 
 static void hyperstone_shri(struct regs_decode *decode)
@@ -4347,6 +4616,118 @@ static void hyperstone_stdp(struct regs_decode *decode)
 		WRITE_W(DREG + 4, SREGF);
 
 	m_icount -= m_clock_cycles_2;
+
+	/* Coalesce 64-bit memcpy loop:
+	 *   CMPI Lc, 8; BN +8; LDDP Ls, Lv; ADDI Lc, -8; DBR -10; STDP Ld, Lv
+	 * Triggered right after STDP delay slot jumped PC back to PPC - 10. */
+	if (__builtin_expect(PC == PPC - 10u && m_delay.delay_cmd == NO_DELAY && m_icount >= 14 && !(GET_T && GET_P) && !E132XSInterruptActive(), 0))
+	{
+		UINT32 tpc = PC;
+		UINT16 op0 = READ_OP(tpc);
+		if ((op0 >> 8) == 0x62 && (op0 & 0x0f) == 0x08 && READ_OP(tpc + 2) == 0xf808)
+		{
+			UINT16 op2 = READ_OP(tpc + 4);
+			UINT16 op3 = READ_OP(tpc + 6);
+			if ((op2 >> 8) == 0xd7 && (op3 >> 8) == 0x6b && (op3 & 0x0f) == 0x08 && READ_OP(tpc + 8) == 0xec77)
+			{
+				UINT16 op5 = READ_OP(tpc + 10);
+				if ((op5 >> 8) == 0xdf)
+				{
+					UINT32 c_reg  = (op0 >> 4) & 0x0f;
+					UINT32 c3_reg = (op3 >> 4) & 0x0f;
+					UINT32 s_reg  = (op2 >> 4) & 0x0f;
+					UINT32 v_reg  = op2 & 0x0f;
+					UINT32 d_reg  = (op5 >> 4) & 0x0f;
+					UINT32 sv_reg = op5 & 0x0f;
+					UINT32 v1_reg = (v_reg + 1) & 63;
+
+					if (c_reg == c3_reg && v_reg == sv_reg &&
+						s_reg != d_reg && s_reg != c_reg && s_reg != v_reg && s_reg != v1_reg &&
+						d_reg != c_reg && d_reg != v_reg && d_reg != v1_reg &&
+						c_reg != v_reg && c_reg != v1_reg)
+					{
+						UINT32 fp = GET_FP;
+						UINT32 s_idx  = (s_reg + fp) & 63;
+						UINT32 d_idx  = (d_reg + fp) & 63;
+						UINT32 c_idx  = (c_reg + fp) & 63;
+						UINT32 v_idx  = (v_reg + fp) & 63;
+						UINT32 v1_idx = (v1_reg + fp) & 63;
+						INT32 cnt = (INT32)m_local_regs[c_idx];
+						INT32 iter_cyc = m_clock_cycles_1 * 3 + m_clock_cycles_2 * 2;
+
+						if (cnt >= 16 && m_icount >= iter_cyc)
+						{
+							INT32 max_it = m_icount / iter_cyc;
+							if (timer_time > 0) {
+								INT32 t_it = (timer_time - 1) / iter_cyc;
+								if (t_it < max_it) max_it = t_it;
+							}
+							UINT32 n = (UINT32)((cnt - 8) >> 3);
+							if ((INT32)n > max_it) n = (UINT32)max_it;
+							UINT32 saddr = m_local_regs[s_idx];
+							UINT32 daddr = m_local_regs[d_idx];
+
+							if (n > 0 && ((saddr | daddr) & 3u) == 0 && mem[0][saddr >> 12] != NULL)
+							{
+								UINT32 savail = (0x1000u - (saddr & 0xfffu)) >> 3;
+								if (n > savail) n = savail;
+								const UINT8 *sp_base = mem[0][saddr >> 12] + (saddr & 0xfffu);
+
+								if (s_e132xs_mvram_ptr && ((daddr & ~s_e132xs_mvram_mask) == s_e132xs_mvram_base))
+								{
+									UINT32 doff = daddr & s_e132xs_mvram_mask;
+									UINT32 davail = ((s_e132xs_mvram_mask + 1u) - doff) >> 3;
+									if (n > davail) n = davail;
+									if (n > 0)
+									{
+										const UINT16 *sp = (const UINT16*)sp_base;
+										UINT16 *dp = (UINT16*)(s_e132xs_mvram_ptr + doff);
+										UINT32 npix = n << 2;
+#ifdef LSB_FIRST
+										for (UINT32 k = 0; k < npix; k++) {
+											UINT16 raw = sp[k];
+											if (!(raw & 0x8000u)) dp[k] = raw;
+										}
+#else
+										for (UINT32 k = 0; k < npix; k++) {
+											UINT16 raw = sp[k];
+											if (!(raw & 0x0080u)) dp[k] = raw;
+										}
+#endif
+										uintptr_t last_p = (uintptr_t)(sp_base + ((n - 1) << 3));
+										m_local_regs[v_idx]  = ((UINT32)e132xs_ld16le(last_p) << 16) | (UINT32)e132xs_ld16le(last_p + 2);
+										m_local_regs[v1_idx] = ((UINT32)e132xs_ld16le(last_p + 4) << 16) | (UINT32)e132xs_ld16le(last_p + 6);
+										m_local_regs[s_idx] = saddr + (n << 3);
+										m_local_regs[d_idx] = daddr + (n << 3);
+										m_local_regs[c_idx] = (UINT32)(cnt - (INT32)(n << 3));
+										m_icount -= (INT32)n * iter_cyc;
+									}
+								}
+								else if (mem[1][daddr >> 12] != NULL)
+								{
+									UINT32 doff = daddr & 0xfffu;
+									UINT32 davail = (0x1000u - doff) >> 3;
+									if (n > davail) n = davail;
+									if (n > 0)
+									{
+										UINT8 *dp_base = mem[1][daddr >> 12] + doff;
+										memcpy(dp_base, sp_base, (size_t)n << 3);
+										uintptr_t last_p = (uintptr_t)(sp_base + ((n - 1) << 3));
+										m_local_regs[v_idx]  = ((UINT32)e132xs_ld16le(last_p) << 16) | (UINT32)e132xs_ld16le(last_p + 2);
+										m_local_regs[v1_idx] = ((UINT32)e132xs_ld16le(last_p + 4) << 16) | (UINT32)e132xs_ld16le(last_p + 6);
+										m_local_regs[s_idx] = saddr + (n << 3);
+										m_local_regs[d_idx] = daddr + (n << 3);
+										m_local_regs[c_idx] = (UINT32)(cnt - (INT32)(n << 3));
+										m_icount -= (INT32)n * iter_cyc;
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
 }
 
 static void hyperstone_dbv(struct regs_decode *decode)
@@ -4550,7 +4931,115 @@ static void hyperstone_be(struct regs_decode *decode) //or BZ
 static void hyperstone_bne(struct regs_decode *decode) //or BNZ
 {
 	if( !GET_Z )
+	{
 		execute_br(decode);
+		/* Coalesce exact tight 64-bit fill loop: STDP Ld, Ls; ADDI Lc, -1; BNE -6 */
+		if (__builtin_expect(EXTRA_S == -6 && m_icount >= 10 && m_delay.delay_cmd == NO_DELAY && m_intblock == 0 && !(GET_T && GET_P), 0))
+		{
+			UINT32 tpc = PC;
+			UINT16 op0 = READ_OP(tpc);
+			if ((op0 >> 8) == 0xdf)
+			{
+				UINT16 op1 = READ_OP(tpc + 2);
+				if ((op1 >> 8) == 0x6b && (op1 & 0x0f) == 0x0f && READ_OP(tpc + 4) == 0xf37b)
+				{
+					UINT32 d = (op0 >> 4) & 0x0f;
+					UINT32 s = op0 & 0x0f;
+					UINT32 c = (op1 >> 4) & 0x0f;
+					UINT32 s1 = (s + 1) & 63;
+					if (s != d && s1 != d && c != d && c != s && c != s1)
+					{
+						UINT32 fp = GET_FP;
+						UINT32 d_idx = (d + fp) & 63;
+						UINT32 c_idx = (c + fp) & 63;
+						UINT32 cnt = m_local_regs[c_idx];
+						INT32 iter_cyc = m_clock_cycles_2 + m_clock_cycles_1 + m_clock_cycles_2;
+						if (cnt > 1 && m_icount >= iter_cyc)
+						{
+							INT32 max_it = m_icount / iter_cyc;
+							if (timer_time > 0) {
+								INT32 t_it = (timer_time - 1) / iter_cyc;
+								if (t_it < max_it) max_it = t_it;
+							}
+							UINT32 n = cnt - 1;
+							if ((INT32)n > max_it) n = (UINT32)max_it;
+							if (n > 0)
+							{
+								UINT32 addr = m_local_regs[d_idx];
+								UINT32 val0 = m_local_regs[(s + fp) & 63];
+								UINT32 val1 = m_local_regs[(s1 + fp) & 63];
+								if (s_e132xs_mvram_ptr && ((addr & ~s_e132xs_mvram_mask) == s_e132xs_mvram_base) && ((addr & 3u) == 0))
+								{
+									UINT32 off = addr & s_e132xs_mvram_mask;
+									UINT32 avail = ((s_e132xs_mvram_mask + 1u) - off) >> 3;
+									if (n > avail) n = avail;
+									if (n > 0)
+									{
+										UINT32 m0 = val0 & 0x80008000u;
+										UINT32 m1 = val1 & 0x80008000u;
+										if (m0 == 0x80008000u && m1 == 0x80008000u)
+										{
+											/* all 4 pixels transparent: pure advance */
+										}
+										else if (m0 == 0 && m1 == 0)
+										{
+											uintptr_t p = (uintptr_t)s_e132xs_mvram_ptr + off;
+											UINT16 h0 = (UINT16)(val0 >> 16), h1 = (UINT16)val0;
+											UINT16 h2 = (UINT16)(val1 >> 16), h3 = (UINT16)val1;
+											for (UINT32 k = 0; k < n; k++, p += 8) {
+												e132xs_st16le(p + 0, h0);
+												e132xs_st16le(p + 2, h1);
+												e132xs_st16le(p + 4, h2);
+												e132xs_st16le(p + 6, h3);
+											}
+										}
+										else
+										{
+											uintptr_t p = (uintptr_t)s_e132xs_mvram_ptr + off;
+											UINT16 h0 = (UINT16)(val0 >> 16), h1 = (UINT16)val0;
+											UINT16 h2 = (UINT16)(val1 >> 16), h3 = (UINT16)val1;
+											for (UINT32 k = 0; k < n; k++, p += 8) {
+												if (!(val0 & 0x80000000u)) e132xs_st16le(p + 0, h0);
+												if (!(val0 & 0x00008000u)) e132xs_st16le(p + 2, h1);
+												if (!(val1 & 0x80000000u)) e132xs_st16le(p + 4, h2);
+												if (!(val1 & 0x00008000u)) e132xs_st16le(p + 6, h3);
+											}
+										}
+										m_local_regs[d_idx] = addr + (n << 3);
+										m_local_regs[c_idx] = cnt - n;
+										INT32 spent = (INT32)n * iter_cyc;
+										m_icount -= spent;
+									}
+								}
+								else if ((addr & 1u) == 0 && mem[1][addr >> 12] != NULL)
+								{
+									UINT32 off = addr & 0xfffu;
+									UINT32 avail = (0x1000u - off) >> 3;
+									if (n > avail) n = avail;
+									if (n > 0)
+									{
+										uintptr_t p = (uintptr_t)mem[1][addr >> 12] + off;
+										UINT16 h0 = (UINT16)(val0 >> 16), h1 = (UINT16)val0;
+										UINT16 h2 = (UINT16)(val1 >> 16), h3 = (UINT16)val1;
+										for (UINT32 k = 0; k < n; k++, p += 8) {
+											e132xs_st16le(p + 0, h0);
+											e132xs_st16le(p + 2, h1);
+											e132xs_st16le(p + 4, h2);
+											e132xs_st16le(p + 6, h3);
+										}
+										m_local_regs[d_idx] = addr + (n << 3);
+										m_local_regs[c_idx] = cnt - n;
+										INT32 spent = (INT32)n * iter_cyc;
+										m_icount -= spent;
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
 	else
 		m_icount -= m_clock_cycles_1;
 }
@@ -4779,6 +5268,9 @@ static void core_init(int scale_mask)
 
 void E132XSInit(INT32 , INT32 type, INT32 )
 {
+	s_e132xs_mvram_ptr = NULL;
+	s_e132xs_mvram_base = 0;
+	s_e132xs_mvram_mask = 0;
 #ifdef __PS3__
 	if (!mem[0]) {
 		mem[0] = (UINT8**)BurnMalloc(0x100000 * sizeof(UINT8*));
@@ -4927,6 +5419,9 @@ void E132XSClose()
 
 void E132XSExit()
 {
+	s_e132xs_mvram_ptr = NULL;
+	s_e132xs_mvram_base = 0;
+	s_e132xs_mvram_mask = 0;
 #ifdef __PS3__
 	if (mem[0]) {
 		BurnFree(mem[0]);
@@ -5028,6 +5523,313 @@ INT32 E132XSIdle(INT32 cycles)
 
 static INT32 end_run = 0;
 
+static void e132xs_try_coalesce_rom_checksum(UINT32 tpc, INT32 timer_rem)
+{
+	/* Exact signature of the 16-bit stride-4 byte-pair ROM checksum loop
+	 * (e.g. landbrk 0x4002315c..0x40023187, 22 halfwords = 0x2c bytes). */
+	if (READ_OP(tpc) != 0x2758u || READ_OP(tpc + 2u) != 0x6a84u)
+		return;
+
+	static const UINT16 k_ck_ops[22] = {
+		0x2758, 0x6a84, 0x9754, 0x1001, 0x1739, 0x8000, 0xffff, 0x1744,
+		0x8000, 0xffff, 0x2b34, 0x9354, 0x1000, 0x1744, 0x8000, 0xffff,
+		0x2b34, 0x1793, 0x8000, 0xffff, 0x2380, 0xf855
+	};
+	for (UINT32 i = 2; i < 22u; i++) {
+		if (READ_OP(tpc + (i << 1)) != k_ck_ops[i])
+			return;
+	}
+
+	UINT32 fp = GET_FP;
+	INT32 lim = (INT32)m_local_regs[fp & 63u];
+	INT32 cur = (INT32)m_local_regs[(fp + 8u) & 63u];
+	INT64 diff = (INT64)lim - (INT64)cur;
+	if (diff <= 4)
+		return;
+	INT64 rem_iters = ((diff + 3) >> 2) - 1;
+	if (rem_iters <= 0)
+		return;
+
+	INT32 iter_cyc = 13 * (INT32)m_clock_cycles_1;
+	INT32 avail_cyc = m_icount;
+	if (timer_rem < avail_cyc) avail_cyc = timer_rem;
+	INT32 max_it = avail_cyc / iter_cyc;
+	if (max_it <= 0)
+		return;
+	INT32 n = (rem_iters > (INT64)max_it) ? max_it : (INT32)rem_iters;
+
+	UINT32 addr = (UINT32)cur;
+	UINT32 sum = m_local_regs[(fp + 9u) & 63u] & 0xffffu;
+	UINT32 last_b = 0;
+	for (INT32 k = 0; k < n; k++) {
+		UINT32 b0 = (UINT32)READ_B(addr);
+		UINT32 b1 = (UINT32)READ_B(addr + 1u);
+		sum = (sum + b0 + b1) & 0xffffu;
+		last_b = b1;
+		addr += 4u;
+	}
+
+	m_local_regs[(fp + 3u) & 63u] = sum;
+	m_local_regs[(fp + 4u) & 63u] = last_b;
+	m_local_regs[(fp + 5u) & 63u] = addr - 3u;
+	m_local_regs[(fp + 8u) & 63u] = addr;
+	m_local_regs[(fp + 9u) & 63u] = sum;
+	UINT64 cmp_tmp = (UINT64)addr - (UINT64)(UINT32)lim;
+	CHECK_VSUB((UINT32)lim, addr, cmp_tmp);
+	SET_Z(0);
+	SET_N(1);
+	SET_C(addr < (UINT32)lim ? 1 : 0);
+	SET_M(0);
+	m_icount -= n * iter_cyc;
+}
+
+static void e132xs_try_coalesce_rgb555_fade(UINT32 tpc, INT32 timer_rem)
+{
+	/* Exact signature of the 2-pixel RGB555 saturating-subtract fade inner loop
+	 * (e.g. landbrk 0x4002319c..0x40023223, 68 halfwords = 0x88 bytes). */
+	if (READ_OP(tpc) != 0x9718u || READ_OP(tpc + 2u) != 0x3004u)
+		return;
+
+	static const UINT16 k_fade_ops[68] = {
+		0x9718, 0x3004,
+		0x2748, 0x2758, 0x2768, 0xa34a, 0xaa56, 0xa35b, 0xaa6b, 0xa36b,
+		0x4b40, 0x4b50, 0x4b60, 0x6240, 0xf816, 0xab4a, 0x2b74, 0x6250,
+		0xf812, 0xab55, 0x2b75, 0x6260, 0xf80e, 0xab60, 0x2b76, 0xfc0a,
+		0x3f44, 0xfc6b, 0x3f55, 0xfc6f, 0x3f66, 0x2748, 0x2758, 0x2768,
+		0xab41, 0xa34b, 0xab56, 0xa35b, 0xab6b, 0xa36b, 0x4b40, 0x4b50,
+		0x4b60, 0x6240, 0xf814, 0xaa4a, 0x2b74, 0x6250, 0xf810, 0xaa55,
+		0x2b75, 0x6260, 0xf80c, 0x2b76, 0xfc0a, 0x3f44, 0xfc6d, 0x3f55,
+		0xfc71, 0x3f66, 0x6b1c, 0x9f17, 0x3004, 0x3f77, 0x6b9f, 0xf204,
+		0xfcff, 0xff79
+	};
+	for (UINT32 i = 2; i < 68; i++) {
+		if (READ_OP(tpc + (i << 1)) != k_fade_ops[i])
+			return;
+	}
+
+	UINT32 fp = GET_FP;
+	UINT32 l0_idx = fp & 63u;
+	UINT32 l1_idx = (fp + 1u) & 63u;
+	UINT32 l4_idx = (fp + 4u) & 63u;
+	UINT32 l5_idx = (fp + 5u) & 63u;
+	UINT32 l6_idx = (fp + 6u) & 63u;
+	UINT32 l7_idx = (fp + 7u) & 63u;
+	UINT32 l8_idx = (fp + 8u) & 63u;
+	UINT32 l9_idx = (fp + 9u) & 63u;
+
+	UINT32 cnt = m_local_regs[l9_idx];
+	if (cnt <= 1u || m_local_regs[l7_idx] != 0u)
+		return;
+
+	INT32 c1 = (INT32)m_clock_cycles_1;
+	INT32 max_iter_cyc = 66 * c1;
+	INT32 avail_cyc = m_icount;
+	if (timer_rem < avail_cyc)
+		avail_cyc = timer_rem;
+	if (avail_cyc < max_iter_cyc)
+		return;
+
+	UINT32 addr = m_local_regs[l1_idx];
+	UINT32 fade = m_local_regs[l0_idx];
+	UINT32 done = 0;
+	UINT32 last_raw = 0, last_l4 = 0, last_l5 = 0, last_l6 = 0;
+	INT32 spent = 0;
+
+	while (cnt > 1u && (avail_cyc - spent) >= max_iter_cyc)
+	{
+		UINT32 raw = READ_W(addr);
+		UINT32 out = 0;
+		INT32 cyc = 31;
+		UINT32 d;
+
+		d = (raw >> 26) - fade;
+		if ((INT32)d >= 0) { out += (d << 26); cyc += 4; } else { cyc += 6; }
+		d = ((raw << 6) >> 27) - fade;
+		if ((INT32)d >= 0) { out += (d << 21); cyc += 4; } else { cyc += 6; }
+		d = ((raw << 11) >> 27) - fade;
+		if ((INT32)d >= 0) { out += (d << 16); cyc += 6; } else { cyc += 4; }
+
+		d = ((raw << 17) >> 27) - fade;
+		if ((INT32)d >= 0) { out += (d << 10); last_l4 = (d << 10); cyc += 4; } else { last_l4 = 0; cyc += 6; }
+		d = ((raw << 22) >> 27) - fade;
+		if ((INT32)d >= 0) { out += (d << 5);  last_l5 = (d << 5);  cyc += 4; } else { last_l5 = 0; cyc += 6; }
+		d = ((raw << 27) >> 27) - fade;
+		if ((INT32)d >= 0) { out += d;         last_l6 = d;         cyc += 5; } else { last_l6 = 0; cyc += 4; }
+
+		WRITE_W(addr, out);
+		addr += 4u;
+		cnt--;
+		done++;
+		last_raw = raw;
+		spent += cyc * c1;
+	}
+
+	if (done > 0u)
+	{
+		UINT32 cnt_prev = cnt + 1u;
+		m_local_regs[l1_idx] = addr;
+		m_local_regs[l4_idx] = last_l4;
+		m_local_regs[l5_idx] = last_l5;
+		m_local_regs[l6_idx] = last_l6;
+		m_local_regs[l7_idx] = 0u;
+		m_local_regs[l8_idx] = last_raw;
+		m_local_regs[l9_idx] = cnt;
+		SET_Z(0);
+		SET_N(SIGN_BIT(cnt));
+		SET_C(1);
+		SET_V(cnt_prev == 0x80000000u ? 1 : 0);
+		SET_M(0);
+		m_icount -= spent;
+	}
+}
+
+static void e132xs_try_coalesce_affine_hw_copy(UINT32 tpc, UINT32 ldhu_pc, INT32 timer_rem)
+{
+	/* Self-proving coalescer for straight-line affine 16-bit pixel copy loops:
+	 *   [tpc .. ldhu_pc): pure MOV/ADD/ADDI/SHLI/MUL/LD(G4) computing L11(src), L12(dst), L13++, L6=L13
+	 *   ldhu_pc+0: 93 bb 20 00  LDHU.D L11, L11, 0
+	 *   ldhu_pc+4: 9b cb 20 00  STHU.D L12, L11, 0
+	 *   ldhu_pc+8: 23 6e        CMP    L6, L14
+	 *   ldhu_pc+10: f8 xx       BN     tpc */
+	if (READ_OP(ldhu_pc) != 0x93bbu || READ_OP(ldhu_pc + 2u) != 0x2000u || READ_OP(ldhu_pc + 6u) != 0x2000u)
+		return;
+
+	UINT32 fp = GET_FP;
+	INT32 cur = (INT32)m_local_regs[(fp + 13u) & 63u];
+	INT32 lim = (INT32)m_local_regs[(fp + 14u) & 63u];
+	if (cur >= lim - 1)
+		return;
+	INT32 rem_iters = lim - cur - 1;
+
+	UINT32 val[16], der[16];
+	for (UINT32 k = 0; k < 16u; k++) {
+		val[k] = m_local_regs[(fp + k) & 63u];
+		der[k] = 0u;
+	}
+	der[13] = 1u;
+
+	UINT32 wr = 0u, rbw = 0u;
+	UINT32 g4 = m_global_regs[4];
+	UINT32 stk_min = 0xffffffffu, stk_max = 0u;
+	INT32 cyc = 5; /* LDHU(1) + STHU(1) + CMP(1) + BN(2) */
+	UINT32 p = tpc;
+
+	while (p < ldhu_pc)
+	{
+		UINT16 w = READ_OP(p);
+		UINT32 hi = (UINT32)(w >> 8);
+		UINT32 d = (UINT32)((w >> 4) & 15u);
+		UINT32 s = (UINT32)(w & 15u);
+
+		if (hi == 0x27u) { /* MOV Ld, Ls */
+			if (!(wr & (1u << s))) rbw |= (1u << s);
+			val[d] = val[s];
+			der[d] = der[s];
+			wr |= (1u << d);
+			cyc += 1;
+			p += 2u;
+		} else if (hi == 0x2bu) { /* ADD Ld, Ls */
+			if (!(wr & (1u << d))) rbw |= (1u << d);
+			if (!(wr & (1u << s))) rbw |= (1u << s);
+			val[d] += val[s];
+			der[d] += der[s];
+			wr |= (1u << d);
+			cyc += 1;
+			p += 2u;
+		} else if (hi == 0x6au && s != 0u) { /* ADDI Ld, imm4 */
+			if (!(wr & (1u << d))) rbw |= (1u << d);
+			val[d] += s;
+			wr |= (1u << d);
+			cyc += 1;
+			p += 2u;
+		} else if (hi == 0xaau) { /* SHLI Ld, n */
+			if (!(wr & (1u << d))) rbw |= (1u << d);
+			val[d] <<= s;
+			der[d] <<= s;
+			wr |= (1u << d);
+			cyc += 1;
+			p += 2u;
+		} else if (hi == 0xbfu) { /* MUL Ld, Ls */
+			if (!(wr & (1u << d))) rbw |= (1u << d);
+			if (!(wr & (1u << s))) rbw |= (1u << s);
+			if (der[d] != 0u && der[s] != 0u) return; /* non-linear */
+			der[d] = der[d] * val[s] + val[d] * der[s];
+			val[d] = val[d] * val[s];
+			wr |= (1u << d);
+			cyc += 5;
+			p += 2u;
+		} else if (hi == 0x91u) { /* LDXX1.D G4, Ls, dis */
+			if (d != 4u || p + 4u > ldhu_pc) return;
+			UINT16 dis = READ_OP(p + 2u);
+			if (E_BIT(dis)) return;
+			UINT32 dd = DD(dis);
+			INT32 off = (INT32)(dis & 0x0fffu);
+			if (S_BIT_CONST(dis)) off |= (INT32)0xfffff000u;
+			UINT32 a = g4 + (UINT32)(off & ~1);
+			UINT32 loaded;
+			if (dd == 2u) {
+				loaded = READ_HW(a);
+				if (off & 1) loaded |= (loaded & 0x8000u) ? 0xffff0000u : 0u;
+				if (a < stk_min) stk_min = a;
+				if (a + 2u > stk_max) stk_max = a + 2u;
+			} else if (dd == 3u && (off & 3) == 0) {
+				loaded = READ_W(a);
+				if (a < stk_min) stk_min = a;
+				if (a + 4u > stk_max) stk_max = a + 4u;
+			} else {
+				return;
+			}
+			val[s] = loaded;
+			der[s] = 0u;
+			wr |= (1u << s);
+			cyc += 1;
+			p += 4u;
+		} else {
+			return;
+		}
+	}
+
+	if (p != ldhu_pc) return;
+	if ((wr & rbw) != (1u << 13)) return;
+	if (val[13] != (UINT32)(cur + 1) || der[13] != 1u) return;
+	if (val[6] != (UINT32)(cur + 1) || der[6] != 1u) return;
+	if (der[11] != 2u || der[12] != 2u) return;
+
+	INT32 iter_cyc = cyc * (INT32)m_clock_cycles_1;
+	INT32 avail_cyc = m_icount;
+	if (timer_rem < avail_cyc) avail_cyc = timer_rem;
+	INT32 max_it = avail_cyc / iter_cyc;
+	if (max_it <= 0) return;
+	if (rem_iters > max_it) rem_iters = max_it;
+
+	UINT32 src = val[11];
+	UINT32 dst = val[12];
+	UINT32 nbytes = (UINT32)rem_iters << 1;
+	UINT32 src_end = src + nbytes;
+	UINT32 dst_end = dst + nbytes;
+	if (src_end <= src || dst_end <= dst) return;
+	if (stk_min < stk_max && dst < stk_max && dst_end > stk_min) return;
+	if (dst < src_end && dst_end > src) return;
+
+	for (INT32 k = 0; k < rem_iters; k++) {
+		UINT16 px = (UINT16)READ_HW(src);
+		WRITE_HW(dst, px);
+		src += 2u;
+		dst += 2u;
+	}
+
+	UINT32 new_cur = (UINT32)(cur + rem_iters);
+	m_local_regs[(fp + 13u) & 63u] = new_cur;
+	m_local_regs[(fp + 6u) & 63u] = new_cur;
+	UINT64 cmp_tmp = (UINT64)new_cur - (UINT64)(UINT32)lim;
+	CHECK_VSUB((UINT32)lim, new_cur, cmp_tmp);
+	SET_Z(0);
+	SET_N(1);
+	SET_C(new_cur < (UINT32)lim ? 1 : 0);
+	SET_M(0);
+	m_icount -= rem_iters * iter_cyc;
+}
+
 INT32 E132XSRun(INT32 cycles)
 {
 	if (sleep_until_int) {
@@ -5096,15 +5898,51 @@ INT32 E132XSRun(INT32 cycles)
 			case 0x20: op20(); break;
 			case 0x21: op21(); break;
 			case 0x22: op22(); break;
-			case 0x23: op23(); break;
+			case 0x23:
+				if (__builtin_expect(m_delay.delay_cmd == NO_DELAY, 1)) {
+					UINT32 fp = GET_FP;
+					UINT32 dv = m_local_regs[(((OP >> 4) & 15) + fp) & 63];
+					UINT32 sv = m_local_regs[((OP & 15) + fp) & 63];
+					UINT64 tmp = (UINT64)dv - (UINT64)sv;
+					CHECK_VSUB(sv, dv, tmp);
+					SET_Z(dv == sv ? 1 : 0);
+					SET_N((INT32)dv < (INT32)sv ? 1 : 0);
+					SET_C(dv < sv ? 1 : 0);
+					m_icount -= m_clock_cycles_1;
+				} else { op23(); }
+				break;
 			case 0x24: op24(); break;
 			case 0x25: op25(); break;
 			case 0x26: op26(); break;
-			case 0x27: op27(); break;
+			case 0x27:
+				if (__builtin_expect(m_delay.delay_cmd == NO_DELAY && !GET_H, 1)) {
+					UINT32 fp = GET_FP;
+					UINT32 sv = m_local_regs[((OP & 15) + fp) & 63];
+					m_local_regs[(((OP >> 4) & 15) + fp) & 63] = sv;
+					SET_Z(sv == 0 ? 1 : 0);
+					SET_N(SIGN_BIT(sv));
+					m_icount -= m_clock_cycles_1;
+				} else { op27(); }
+				break;
 			case 0x28: op28(); break;
 			case 0x29: op29(); break;
 			case 0x2a: op2a(); break;
-			case 0x2b: op2b(); break;
+			case 0x2b:
+				if (__builtin_expect(m_delay.delay_cmd == NO_DELAY, 1)) {
+					UINT32 fp = GET_FP;
+					UINT32 di = (((OP >> 4) & 15) + fp) & 63;
+					UINT32 dv = m_local_regs[di];
+					UINT32 sv = m_local_regs[((OP & 15) + fp) & 63];
+					UINT64 tmp = (UINT64)sv + (UINT64)dv;
+					CHECK_C(tmp);
+					CHECK_VADD(sv, dv, tmp);
+					UINT32 res = sv + dv;
+					m_local_regs[di] = res;
+					SET_Z(res == 0 ? 1 : 0);
+					SET_N(SIGN_BIT(res));
+					m_icount -= m_clock_cycles_1;
+				} else { op2b(); }
+				break;
 			case 0x2c: op2c(); break;
 			case 0x2d: op2d(); break;
 			case 0x2e: op2e(); break;
@@ -5124,7 +5962,16 @@ INT32 E132XSRun(INT32 cycles)
 			case 0x3c: op3c(); break;
 			case 0x3d: op3d(); break;
 			case 0x3e: op3e(); break;
-			case 0x3f: op3f(); break;
+			case 0x3f:
+				if (__builtin_expect(m_delay.delay_cmd == NO_DELAY, 1)) {
+					UINT32 fp = GET_FP;
+					UINT32 di = (((OP >> 4) & 15) + fp) & 63;
+					UINT32 res = m_local_regs[di] ^ m_local_regs[((OP & 15) + fp) & 63];
+					m_local_regs[di] = res;
+					SET_Z(res == 0 ? 1 : 0);
+					m_icount -= m_clock_cycles_1;
+				} else { op3f(); }
+				break;
 			case 0x40: op40(); break;
 			case 0x41: op41(); break;
 			case 0x42: op42(); break;
@@ -5136,7 +5983,22 @@ INT32 E132XSRun(INT32 cycles)
 			case 0x48: op48(); break;
 			case 0x49: op49(); break;
 			case 0x4a: op4a(); break;
-			case 0x4b: op4b(); break;
+			case 0x4b:
+				if (__builtin_expect(m_delay.delay_cmd == NO_DELAY, 1)) {
+					UINT32 fp = GET_FP;
+					UINT32 di = (((OP >> 4) & 15) + fp) & 63;
+					UINT32 dv = m_local_regs[di];
+					UINT32 sv = m_local_regs[((OP & 15) + fp) & 63];
+					UINT64 tmp = (UINT64)dv - (UINT64)sv;
+					CHECK_C(tmp);
+					CHECK_VSUB(sv, dv, tmp);
+					UINT32 res = dv - sv;
+					m_local_regs[di] = res;
+					SET_Z(res == 0 ? 1 : 0);
+					SET_N(SIGN_BIT(res));
+					m_icount -= m_clock_cycles_1;
+				} else { op4b(); }
+				break;
 			case 0x4c: op4c(); break;
 			case 0x4d: op4d(); break;
 			case 0x4e: op4e(); break;
@@ -5159,7 +6021,19 @@ INT32 E132XSRun(INT32 cycles)
 			case 0x5f: op5f(); break;
 			case 0x60: op60(); break;
 			case 0x61: op61(); break;
-			case 0x62: op62(); break;
+			case 0x62:
+				if (__builtin_expect(m_delay.delay_cmd == NO_DELAY, 1)) {
+					UINT32 fp = GET_FP;
+					UINT32 dv = m_local_regs[(((OP >> 4) & 15) + fp) & 63];
+					UINT32 imm = OP & 15;
+					UINT64 tmp = (UINT64)dv - (UINT64)imm;
+					CHECK_VSUB(imm, dv, tmp);
+					SET_Z(dv == imm ? 1 : 0);
+					SET_N((INT32)dv < (INT32)imm ? 1 : 0);
+					SET_C(dv < imm ? 1 : 0);
+					m_icount -= m_clock_cycles_1;
+				} else { op62(); }
+				break;
 			case 0x63: op63(); break;
 			case 0x64: op64(); break;
 			case 0x65: op65(); break;
@@ -5167,8 +6041,38 @@ INT32 E132XSRun(INT32 cycles)
 			case 0x67: op67(); break;
 			case 0x68: op68(); break;
 			case 0x69: op69(); break;
-			case 0x6a: op6a(); break;
-			case 0x6b: op6b(); break;
+			case 0x6a:
+				if (__builtin_expect(m_delay.delay_cmd == NO_DELAY && (OP & 15) != 0, 1)) {
+					UINT32 fp = GET_FP;
+					UINT32 di = (((OP >> 4) & 15) + fp) & 63;
+					UINT32 dv = m_local_regs[di];
+					UINT32 imm = OP & 15;
+					UINT64 tmp = (UINT64)imm + (UINT64)dv;
+					CHECK_C(tmp);
+					CHECK_VADD(imm, dv, tmp);
+					UINT32 res = imm + dv;
+					m_local_regs[di] = res;
+					SET_Z(res == 0 ? 1 : 0);
+					SET_N(SIGN_BIT(res));
+					m_icount -= m_clock_cycles_1;
+				} else { op6a(); }
+				break;
+			case 0x6b:
+				if (__builtin_expect(m_delay.delay_cmd == NO_DELAY && (OP & 15) > 3, 1)) {
+					UINT32 fp = GET_FP;
+					UINT32 di = (((OP >> 4) & 15) + fp) & 63;
+					UINT32 dv = m_local_regs[di];
+					UINT32 imm = (UINT32)immediate_values[0x10 + (OP & 15)];
+					UINT64 tmp = (UINT64)imm + (UINT64)dv;
+					CHECK_C(tmp);
+					CHECK_VADD(imm, dv, tmp);
+					UINT32 res = imm + dv;
+					m_local_regs[di] = res;
+					SET_Z(res == 0 ? 1 : 0);
+					SET_N(SIGN_BIT(res));
+					m_icount -= m_clock_cycles_1;
+				} else { op6b(); }
+				break;
 			case 0x6c: op6c(); break;
 			case 0x6d: op6d(); break;
 			case 0x6e: op6e(); break;
@@ -5223,16 +6127,44 @@ INT32 E132XSRun(INT32 cycles)
 			case 0x9f: op9f(); break;
 			case 0xa0: opa0(); break;
 			case 0xa1: opa1(); break;
-			case 0xa2: opa2(); break;
-			case 0xa3: opa3(); break;
+			case 0xa2:
+			case 0xa3:
+				if (__builtin_expect(m_delay.delay_cmd == NO_DELAY, 1)) {
+					UINT32 fp = GET_FP;
+					UINT32 di = (((OP >> 4) & 15) + fp) & 63;
+					UINT32 nv = ((OP & 0x100) >> 4) | (OP & 15);
+					UINT32 val = m_local_regs[di];
+					SET_C(nv ? ((val >> (nv - 1)) & 1) : 0);
+					val >>= nv;
+					m_local_regs[di] = val;
+					SET_Z(val == 0 ? 1 : 0);
+					SET_N(SIGN_BIT(val));
+					m_icount -= m_clock_cycles_1;
+				} else if ((OP >> 8) == 0xa2) { opa2(); } else { opa3(); }
+				break;
 			case 0xa4: opa4(); break;
 			case 0xa5: opa5(); break;
 			case 0xa6: opa6(); break;
 			case 0xa7: opa7(); break;
 			case 0xa8: opa8(); break;
 			case 0xa9: opa9(); break;
-			case 0xaa: opaa(); break;
-			case 0xab: opab(); break;
+			case 0xaa:
+			case 0xab:
+				if (__builtin_expect(m_delay.delay_cmd == NO_DELAY, 1)) {
+					UINT32 fp = GET_FP;
+					UINT32 di = (((OP >> 4) & 15) + fp) & 63;
+					UINT32 nv = ((OP & 0x100) >> 4) | (OP & 15);
+					UINT32 val = m_local_regs[di];
+					SET_C(nv ? (((val << (nv - 1)) & 0x80000000u) ? 1 : 0) : 0);
+					UINT64 mask = ((((UINT64)1) << (32 - nv)) - 1) ^ 0xffffffffULL;
+					UINT32 val2 = val << nv;
+					SET_V((((val & mask) && !(val2 & 0x80000000u)) || (((val & mask) ^ mask) && (val2 & 0x80000000u))) ? 1 : 0);
+					m_local_regs[di] = val2;
+					SET_Z(val2 == 0 ? 1 : 0);
+					SET_N(SIGN_BIT(val2));
+					m_icount -= m_clock_cycles_1;
+				} else if ((OP >> 8) == 0xaa) { opaa(); } else { opab(); }
+				break;
 			case 0xac: opac(); break;
 			case 0xad: opad(); break;
 			case 0xae: opae(); break;
@@ -5303,17 +6235,70 @@ INT32 E132XSRun(INT32 cycles)
 			case 0xef: opef(); break;
 			case 0xf0: opf0(); break;
 			case 0xf1: opf1(); break;
-			case 0xf2: opf2(); break;
+			case 0xf2:
+				if (__builtin_expect(m_delay.delay_cmd == NO_DELAY && !(OP & 0x80), 1)) {
+					if (GET_Z) {
+						INT32 rel = (OP & 0x7e) | ((OP & 1) ? 0xffffff80 : 0);
+						PPC = PC; PC += rel; SET_M(0); m_icount -= m_clock_cycles_2;
+					} else { m_icount -= m_clock_cycles_1; }
+				} else { opf2(); }
+				break;
 			case 0xf3: opf3(); break;
 			case 0xf4: opf4(); break;
 			case 0xf5: opf5(); break;
 			case 0xf6: opf6(); break;
 			case 0xf7: opf7(); break;
-			case 0xf8: opf8(); break;
-			case 0xf9: opf9(); break;
-			case 0xfa: opfa(); break;
+			case 0xf8:
+				if (__builtin_expect(m_delay.delay_cmd == NO_DELAY && !(OP & 0x80), 1)) {
+					if (GET_N) {
+						INT32 rel = (OP & 0x7e) | ((OP & 1) ? 0xffffff80 : 0);
+						PPC = PC; PC += rel; SET_M(0); m_icount -= m_clock_cycles_2;
+						if (__builtin_expect(rel <= -16 && !oldh && !(GET_T && GET_P) && !m_intblock && !E132XSInterruptActive(), 0)) {
+							if (READ_OP(PPC - 4u) == 0x236eu && READ_OP(PPC - 8u) == 0x9bcbu) {
+								INT32 tremain = (timer_time > 0) ? (timer_time - (t_icount - m_icount) - 1) : 0x7fffffff;
+								e132xs_try_coalesce_affine_hw_copy(PC, PPC - 12u, tremain);
+							} else if (rel == -0x2c && READ_OP(PPC - 4u) == 0x2380u) {
+								INT32 tremain = (timer_time > 0) ? (timer_time - (t_icount - m_icount) - 1) : 0x7fffffff;
+								e132xs_try_coalesce_rom_checksum(PC, tremain);
+							}
+						}
+					} else { m_icount -= m_clock_cycles_1; }
+				} else { opf8(); }
+				break;
+			case 0xf9:
+				if (__builtin_expect(m_delay.delay_cmd == NO_DELAY && !(OP & 0x80), 1)) {
+					if (!GET_N) {
+						INT32 rel = (OP & 0x7e) | ((OP & 1) ? 0xffffff80 : 0);
+						PPC = PC; PC += rel; SET_M(0); m_icount -= m_clock_cycles_2;
+					} else { m_icount -= m_clock_cycles_1; }
+				} else { opf9(); }
+				break;
+			case 0xfa:
+				if (__builtin_expect(m_delay.delay_cmd == NO_DELAY && !(OP & 0x80), 1)) {
+					if (GET_N || GET_Z) {
+						INT32 rel = (OP & 0x7e) | ((OP & 1) ? 0xffffff80 : 0);
+						PPC = PC; PC += rel; SET_M(0); m_icount -= m_clock_cycles_2;
+					} else { m_icount -= m_clock_cycles_1; }
+				} else { opfa(); }
+				break;
 			case 0xfb: opfb(); break;
-			case 0xfc: opfc(); break;
+			case 0xfc:
+				if (__builtin_expect(m_delay.delay_cmd == NO_DELAY, 1)) {
+					INT32 rel;
+					if (OP & 0x80) {
+						UINT16 nxt = READ_OP(PC);
+						PC += 2; m_instruction_length = 2;
+						rel = ((OP & 0x7f) << 16) | (nxt & 0xfffe) | ((nxt & 1) ? 0xff800000 : 0);
+					} else {
+						rel = (OP & 0x7e) | ((OP & 1) ? 0xffffff80 : 0);
+					}
+					PPC = PC; PC += rel; SET_M(0); m_icount -= m_clock_cycles_2;
+					if (__builtin_expect(rel == -0x88 && !oldh && !(GET_T && GET_P) && !m_intblock && !E132XSInterruptActive(), 0)) {
+						INT32 tremain = (timer_time > 0) ? (timer_time - (t_icount - m_icount) - 1) : 0x7fffffff;
+						e132xs_try_coalesce_rgb555_fade(PC, tremain);
+					}
+				} else { opfc(); }
+				break;
 			case 0xfd: opfd(); break;
 			case 0xfe: opfe(); break;
 			case 0xff: opff(); break;
@@ -5324,28 +6309,28 @@ INT32 E132XSRun(INT32 cycles)
 
 		SET_ILC(m_instruction_length & 3);
 
-		if( GET_T && GET_P && m_delay.delay_cmd == NO_DELAY ) /* Not in a Delayed Branch instructions */
+		if (__builtin_expect(GET_T && GET_P && m_delay.delay_cmd == NO_DELAY, 0)) /* Not in a Delayed Branch instructions */
 		{
 			UINT32 addr = get_trap_addr(TRAPNO_TRACE_EXCEPTION);
 			execute_exception(addr);
 		}
 
-		if (--m_intblock == 0)
-			check_interrupts();
+		if (__builtin_expect(m_intblock > 0, 0)) {
+			if (--m_intblock == 0)
+				check_interrupts();
+		}
 
-			// here??
-		if (timer_time > 0) {
+		if (__builtin_expect(timer_time > 0, 0)) {
 			timer_time -= t_icount - m_icount;
 			if (timer_time <= 0) {
 				timer_callback(timer_param);
 			}
 		}
 
-		itotal_cycles += t_icount - m_icount;
-
 	} while( m_icount > 0 && !end_run );
 
 	cycles = n_cycles - m_icount;
+	itotal_cycles += cycles;
 	utotal_cycles += cycles;
 
 	n_cycles = m_icount = 0;

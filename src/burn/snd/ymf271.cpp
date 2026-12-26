@@ -321,7 +321,7 @@ static void calculate_step(YMF271Slot *slot)
 		// LFO phase modulation
 		st *= slot->lfo_phasemod;
 
-		st /= (double)(524288/65536); // pre-multiply with 65536
+		st *= (1.0 / 8.0); // pre-multiply with 65536 / 524288
 
 		slot->step = (UINT32)st;
 	}
@@ -334,7 +334,7 @@ static void calculate_step(YMF271Slot *slot)
 		// LFO phase modulation
 		st *= slot->lfo_phasemod;
 
-		st /= (double)(536870912/65536); // pre-multiply with 65536
+		st *= (1.0 / 8192.0); // pre-multiply with 65536 / 536870912
 
 		slot->step = (UINT32)st;
 	}
@@ -373,7 +373,7 @@ static inline void calculate_status_end(int slotnum, bool state)
 
 }
 
-static void update_envelope(YMF271Slot *slot)
+static inline void update_envelope(YMF271Slot *slot)
 {
 	switch (slot->env_state)
 	{
@@ -517,22 +517,27 @@ static void init_lfo(YMF271Slot *slot)
 {
 	slot->lfo_phase = 0;
 	slot->lfo_amplitude = 0;
-	slot->lfo_phasemod = 0;
+	slot->lfo_phasemod = 1.0;
 
 	slot->lfo_step = (int)((((double)LFO_LENGTH * m_lut_lfo[slot->lfoFreq]) / 44100.0) * 256.0);
 }
 
-static void update_lfo(YMF271Slot *slot)
+static inline void update_lfo(YMF271Slot *slot)
 {
 	slot->lfo_phase += slot->lfo_step;
 
-	slot->lfo_amplitude = m_lut_alfo[slot->lfowave][(slot->lfo_phase >> LFO_SHIFT) & (LFO_LENGTH-1)];
-	slot->lfo_phasemod = m_lut_plfo[slot->lfowave][slot->pms][(slot->lfo_phase >> LFO_SHIFT) & (LFO_LENGTH-1)];
+	UINT32 lfo_idx = (slot->lfo_phase >> LFO_SHIFT) & (LFO_LENGTH - 1);
+	if (slot->ams)
+		slot->lfo_amplitude = m_lut_alfo[slot->lfowave][lfo_idx];
 
-	calculate_step(slot);
+	double pm = slot->pms ? m_lut_plfo[slot->lfowave][slot->pms][lfo_idx] : 1.0;
+	if (pm != slot->lfo_phasemod) {
+		slot->lfo_phasemod = pm;
+		calculate_step(slot);
+	}
 }
 
-static INT64 calculate_slot_volume(YMF271Slot *slot)
+static inline INT64 calculate_slot_volume(YMF271Slot *slot)
 {
 	INT64 volume;
 	INT64 env_volume;
@@ -648,7 +653,7 @@ static void update_pcm(int slotnum, INT32 *mixp, int length)
 }
 
 // calculates the output of one FM operator
-static INT64 calculate_op(int slotnum, INT64 inp)
+static inline INT64 calculate_op(int slotnum, INT64 inp)
 {
 	YMF271Slot *slot = &m_slots[slotnum];
 	INT64 env, slot_output, slot_input = 0;
@@ -676,7 +681,7 @@ static INT64 calculate_op(int slotnum, INT64 inp)
 	return slot_output;
 }
 
-static void set_feedback(int slotnum, INT64 inp)
+static inline void set_feedback(int slotnum, INT64 inp)
 {
 	YMF271Slot *slot = &m_slots[slotnum];
 	slot->feedback_modulation1 = (((inp << (SIN_BITS-2)) * feedback_level[slot->feedback]) / 16);
@@ -692,7 +697,8 @@ void ymf271_update(INT16 **buffers, int samples)
 	int op;
 	INT32 *mixp;
 
-	memset(m_mix_buffer, 0x00, (m_master_clock / 384) * sizeof(INT32));
+	if (samples <= 0) return;
+	memset(m_mix_buffer, 0x00, (size_t)samples * 4 * sizeof(INT32));
 
 	for (j = 0; j < 12; j++)
 	{
@@ -1170,10 +1176,10 @@ static void write_register(int slotnum, int reg, UINT8 data)
 
 				slot->active = 1;
 
-				calculate_step(slot);
-				calculate_status_end(slotnum,false);
 				init_envelope(slot);
 				init_lfo(slot);
+				calculate_step(slot);
+				calculate_status_end(slotnum,false);
 				slot->feedback_modulation0 = 0;
 				slot->feedback_modulation1 = 0;
 			}

@@ -1100,7 +1100,8 @@ static INLINE void update_timer_t0(int cycles)
 				if ( count & 0xffffff00 )				/* Check for overflow */
 				{
 					SET_TF0(1);
-					count += TH0;						/* Reload timer */
+					UINT32 period = 256u - (UINT32)TH0;
+					count = (UINT32)TH0 + ((count - 256u) % period);
 				}
 				/* Update new values of the counter */
 				TL0 =  count & 0xff;
@@ -1188,7 +1189,8 @@ static INLINE void update_timer_t1(int cycles)
 					overflow = count & 0xffffff00; /* Check for overflow */
 					if ( overflow )
 					{
-						count += TH1;						/* Reload timer */
+						UINT32 period = 256u - (UINT32)TH1;
+						count = (UINT32)TH1 + ((count - 256u) % period);
 					}
 					/* Update new values of the counter */
 					TL1 =  count & 0xff;
@@ -1232,7 +1234,8 @@ static INLINE void update_timer_t1(int cycles)
 				overflow = count & 0xffffff00; /* Check for overflow */
 				if ( overflow )
 				{
-					count += TH1;						/* Reload timer */
+					UINT32 period = 256u - (UINT32)TH1;
+					count = (UINT32)TH1 + ((count - 256u) % period);
 				}
 				/* Update new values of the counter */
 				TL1 =  count & 0xff;
@@ -1301,17 +1304,91 @@ static INLINE void update_timer_t2(int cycles)
 	}
 }
 
+static INLINE int mcs51_try_fast_uart_t1_mode2(int cycles)
+{
+	if (!GET_TR1) return 0;
+	if ((mcs51_state->features & FEATURE_I8052) && GET_TR2) return 0;
+	int m0 = (GET_M0_1 << 1) | GET_M0_0;
+	int m1 = (GET_M1_1 << 1) | GET_M1_0;
+	if (m1 != 2) return 0;
+	if (m0 != 3 && (GET_CT1 || (GET_GATE1 && !GET_IE1))) return 0;
+	int sm = (GET_SM0 << 1) | GET_SM1;
+	if ((sm != 1 && sm != 3) || GET_TCLK || GET_RCLK) return 0;
+	int smod = GET_SMOD;
+	if (!smod && mcs51_state->uart.smod_div != 0) return 0;
+
+	UINT32 rem0 = 256u - (UINT32)TL1;
+	UINT32 period = 256u - (UINT32)TH1;
+
+	/* First try full `cycles`; if the very last cycle completes a UART byte,
+	 * fast-forward `cycles - 1` and run the final 1 cycle through exact tick. */
+	for (int split = 0; split < 2; split++) {
+		int n = cycles - split;
+		if (n <= 1) return 0;
+		UINT32 ovf = ((UINT32)n < rem0) ? 0u : (1u + ((UINT32)n - rem0) / period);
+		UINT32 inc = smod ? ((ovf + (UINT32)mcs51_state->uart.smod_div) >> 1) : ovf;
+		UINT32 new_tx = (UINT32)mcs51_state->uart.tx_clk + inc;
+		UINT32 new_rx = (UINT32)mcs51_state->uart.rx_clk + inc;
+		UINT32 tx_dec = new_tx >> 4;
+		UINT32 rx_dec = new_rx >> 4;
+
+		if ((!mcs51_state->uart.bits_to_send || tx_dec < (UINT32)mcs51_state->uart.bits_to_send) &&
+		    (!mcs51_state->uart.delay_cycles || rx_dec < (UINT32)mcs51_state->uart.delay_cycles))
+		{
+			update_timer_t0(n);
+			if (ovf > 0u) {
+				TL1 = (UINT8)((UINT32)TH1 + (((UINT32)n - rem0) % period));
+				if (m0 != 3) SET_TF1(1);
+			} else {
+				TL1 = (UINT8)((UINT32)TL1 + (UINT32)n);
+			}
+			if (smod) {
+				mcs51_state->uart.smod_div = (mcs51_state->uart.smod_div + ovf) & 1;
+			}
+			mcs51_state->uart.tx_clk = (UINT8)(new_tx & 0x0fu);
+			mcs51_state->uart.rx_clk = (UINT8)(new_rx & 0x0fu);
+			if (mcs51_state->uart.bits_to_send)
+				mcs51_state->uart.bits_to_send -= (UINT8)tx_dec;
+			if (mcs51_state->uart.delay_cycles)
+				mcs51_state->uart.delay_cycles -= (int)rx_dec;
+
+			if (split) {
+				update_timer_t0(1);
+				update_timer_t1(1);
+			}
+			return 1;
+		}
+	}
+	return 0;
+}
+
 static INLINE void update_timers(int cycles)
 {
-	while (cycles--)
-	{
-		update_timer_t0(1);
-		update_timer_t1(1);
-
-		if (mcs51_state->features & FEATURE_I8052)
-		{
-			update_timer_t2(1);
+	const UINT8 tr01 = GET_TR0 | GET_TR1;
+	const UINT8 tr2 = (mcs51_state->features & FEATURE_I8052) ? GET_TR2 : 0;
+	if (!tr01 && !tr2) return;
+	/* When UART is actively shifting bits, fast-forward Timer 1 Mode 2 baud
+	 * in O(1) whenever no byte completes mid-span; otherwise step cycle-by-cycle. */
+	if (cycles > 1 && (mcs51_state->uart.bits_to_send | mcs51_state->uart.delay_cycles)) {
+		if (mcs51_try_fast_uart_t1_mode2(cycles))
+			return;
+		while (cycles--) {
+			if (tr01) {
+				update_timer_t0(1);
+				update_timer_t1(1);
+			}
+			if (tr2) {
+				update_timer_t2(1);
+			}
 		}
+		return;
+	}
+	if (tr01) {
+		update_timer_t0(cycles);
+		update_timer_t1(cycles);
+	}
+	if (tr2) {
+		update_timer_t2(cycles);
 	}
 }
 
@@ -1368,6 +1445,7 @@ static INLINE void serial_receive()
 /* Check and update status of serial port */
 static INLINE void	update_serial(int cycles)
 {
+	if (!(mcs51_state->uart.bits_to_send | mcs51_state->uart.delay_cycles)) return;
 	while (--cycles>=0)
 		transmit_receive(0);
 }
@@ -1390,7 +1468,7 @@ static INLINE void	update_irq_prio(UINT8 ipl, UINT8 iph)
 #include "mcs51ops.c"
 
 
-static void execute_op(UINT8 op)
+static INLINE void execute_op(UINT8 op)
 {
 	if (mcs51_state->recalc_parity)
 	{
@@ -1756,6 +1834,7 @@ static const UINT8 mcs51_cycles[] = {
  **********************************************************************************/
 static void check_irqs()
 {
+	if (!GET_EA) return;
 	UINT8 ints = (GET_IE0 | (GET_TF0<<1) | (GET_IE1<<2) | (GET_TF1<<3)
 			| ((GET_RI|GET_TI)<<4));
 	UINT8 int_vec = 0;
@@ -2022,6 +2101,82 @@ void mcs51_set_irq_line(int irqline, int state)
 	mcs51_state->last_line_state = new_state;
 }
 
+static INLINE INT32 mcs51_cycles_to_next_event(INT32 limit)
+{
+	INT32 best = limit;
+	const int uart_busy = (mcs51_state->uart.bits_to_send | mcs51_state->uart.delay_cycles) != 0;
+	if (GET_TR0 && !GET_CT0 && !(GET_GATE0 && !GET_IE0)) {
+		if (GET_ET0 || !GET_TF0) {
+			int m0 = (GET_M0_1 << 1) | GET_M0_0;
+			INT32 rem = limit;
+			if (m0 == 0) rem = 0x2000 - ((TH0 << 5) | (TL0 & 0x1f));
+			else if (m0 == 1) rem = 0x10000 - ((TH0 << 8) | TL0);
+			else rem = 0x100 - TL0;
+			if (rem < best) best = rem;
+		}
+	}
+	if (GET_TR1) {
+		int m0 = (GET_M0_1 << 1) | GET_M0_0;
+		int m1 = (GET_M1_1 << 1) | GET_M1_0;
+		if (m0 == 3 && (GET_ET1 || !GET_TF1)) {
+			INT32 rem = 0x100 - TH0;
+			if (rem < best) best = rem;
+		}
+		if (m1 != 3 && (m0 == 3 || (!GET_CT1 && !(GET_GATE1 && !GET_IE1)))) {
+			if (m0 != 3 && (GET_ET1 || !GET_TF1)) {
+				INT32 rem = limit;
+				if (m1 == 0) rem = 0x2000 - ((TH1 << 5) | (TL1 & 0x1f));
+				else if (m1 == 1) rem = 0x10000 - ((TH1 << 8) | TL1);
+				else rem = 0x100 - TL1;
+				if (rem < best) best = rem;
+			} else if (uart_busy) {
+				int sm = (GET_SM0 << 1) | GET_SM1;
+				if (m1 == 2 && (sm == 1 || sm == 3) && !GET_TCLK && !GET_RCLK &&
+				    (GET_SMOD || mcs51_state->uart.smod_div == 0)) {
+					INT32 need_clk = 0x7fffffff;
+					if (mcs51_state->uart.bits_to_send > 0) {
+						INT32 n = mcs51_state->uart.bits_to_send * 16 - mcs51_state->uart.tx_clk;
+						if (n < need_clk) need_clk = n;
+					}
+					if (mcs51_state->uart.delay_cycles > 0) {
+						INT32 n = mcs51_state->uart.delay_cycles * 16 - mcs51_state->uart.rx_clk;
+						if (n < need_clk) need_clk = n;
+					}
+					if (need_clk < 1) need_clk = 1;
+					INT32 ovf_need = GET_SMOD ? (need_clk * 2 - mcs51_state->uart.smod_div) : need_clk;
+					if (ovf_need < 1) ovf_need = 1;
+					INT32 rem = (0x100 - TL1) + (ovf_need - 1) * (0x100 - TH1);
+					if (rem < best) best = rem;
+				} else {
+					INT32 rem = limit;
+					if (m1 == 0) rem = 0x2000 - ((TH1 << 5) | (TL1 & 0x1f));
+					else if (m1 == 1) rem = 0x10000 - ((TH1 << 8) | TL1);
+					else rem = 0x100 - TL1;
+					if (rem < best) best = rem;
+				}
+			}
+		}
+	}
+	if ((mcs51_state->features & FEATURE_I8052) && GET_TR2 && !GET_CT2) {
+		int m2 = ((GET_TCLK | GET_RCLK) << 1) | GET_CP;
+		if ((m2 & 2) ? uart_busy : (GET_ET2 || !GET_TF2)) {
+			INT32 rem = 0x10000 - ((TH2 << 8) | TL2);
+			if (m2 & 2) rem = (rem + 5) / 6;
+			if (rem < best) best = rem;
+		}
+	}
+	if (uart_busy && ((GET_SM0 << 1) | GET_SM1) == 0) {
+		if (1 < best) best = 1;
+	}
+	if (best < 1) best = 1;
+	return best;
+}
+
+static INLINE int mcs51_is_waitable_bit(UINT8 b)
+{
+	return (b < 0x80) || b == 0x8d || b == 0x8f || b == 0x98 || b == 0x99 || b == 0xcf;
+}
+
 /* Execute cycles - returns number of cycles actually run */
 INT32 mcs51Run(int cycles) // divide cycles by 12! -dink
 {
@@ -2062,6 +2217,56 @@ INT32 mcs51Run(int cycles) // divide cycles by 12! -dink
 		PPC = PC;
 		//debugger_instruction_hook(device, PC);
 		op = cpu_readop_arg_dat(PC++);
+
+		/* Coalesce exact wait-for-interrupt / wait-for-flag idle loops */
+		if (__builtin_expect((op == 0x30 || op == 0x20 || op == 0x80 || op == 0xe5) && mcs51_state->icount > 4 && !(mcs51_state->features & FEATURE_DS5002FP), 0))
+		{
+			INT32 iter_cyc = 0;
+			if (op == 0x30) {
+				/* JNB bit, -3 (30 bb fd): 2 cycles/iter */
+				UINT8 bit = cpu_readop_arg_dat(PC);
+				if (cpu_readop_arg_dat(PC + 1) == 0xfd && mcs51_is_waitable_bit(bit) && !BIT_R(bit)) {
+					iter_cyc = 2;
+				}
+			} else if (op == 0x20) {
+				/* JB bit, +2; SJMP -5 (20 bb 02 80 fb): 4 cycles/iter */
+				UINT8 bit = cpu_readop_arg_dat(PC);
+				if (cpu_readop_arg_dat(PC + 1) == 0x02 && cpu_readop_arg_dat(PC + 2) == 0x80 && cpu_readop_arg_dat(PC + 3) == 0xfb && mcs51_is_waitable_bit(bit) && !BIT_R(bit)) {
+					iter_cyc = 4;
+				}
+			} else if (op == 0x80) {
+				/* SJMP $ (80 fe): 2 cycles/iter */
+				if (cpu_readop_arg_dat(PC) == 0xfe) {
+					iter_cyc = 2;
+				}
+			} else if (op == 0xe5) {
+				/* MOV A, d1; CJNE A, d2, +2; SJMP -9 (e5 d1 b5 d2 02 80 f7): 5 cycles/iter */
+				UINT8 d1 = cpu_readop_arg_dat(PC);
+				if (d1 < 0x80 && cpu_readop_arg_dat(PC + 1) == 0xb5) {
+					UINT8 d2 = cpu_readop_arg_dat(PC + 2);
+					if (d2 < 0x80 && cpu_readop_arg_dat(PC + 3) == 0x02 && cpu_readop_arg_dat(PC + 4) == 0x80 && cpu_readop_arg_dat(PC + 5) == 0xf7) {
+						UINT8 v1 = mcs51_state->internal_ram[d1];
+						if (v1 == mcs51_state->internal_ram[d2]) {
+							SET_ACC(v1);
+							SET_CY(0);
+							iter_cyc = 5;
+						}
+					}
+				}
+			}
+
+			if (iter_cyc > 0) {
+				INT32 to_ev = mcs51_cycles_to_next_event(mcs51_state->icount);
+				if (to_ev >= iter_cyc) {
+					INT32 step = (to_ev / iter_cyc) * iter_cyc;
+					PC = PPC;
+					mcs51_state->inst_cycles = step;
+					mcs51_state->icount -= step;
+					burn_cycles(step);
+					continue;
+				}
+			}
+		}
 
 		/* process opcode and count cycles */
 		mcs51_state->inst_cycles = mcs51_cycles[op];

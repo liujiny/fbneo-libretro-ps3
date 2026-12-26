@@ -135,6 +135,10 @@ enum
 	QS1000_ADPCM   = 4
 };
 
+#define QS1000_ACC_FRAC_BITS 26
+#define QS1000_RELEASE_UNIT  (768 * 16)
+#define QS1000_DECIMATION    10u
+
 // for resampling
 static INT32 qs1000_rate;
 static UINT32 nSampleSize;
@@ -146,79 +150,71 @@ static INT32 (*pCPUTotalCycles)() = NULL;
 static UINT32  nDACCPUMHZ = 0;
 
 static double qs1000_mastervol;
+static INT32 qs1000_mastervol_fp = 768;
 
-// oki adpcm pseudo-objecty
-static const INT8 s_index_shift[8] = { -1, -1, -1, -1, 2, 4, 6, 8 };
-static int s_diff_lookup[49*16];
-
-struct okiadpcm_ch
+// Modern MAME QS1000 89-step wrapping IMA ADPCM decoder with loop save/restore
+struct qs1000_adpcm_ch
 {
 	INT32 m_signal;
 	INT32 m_step;
+	INT32 m_loop_signal;
+	INT32 m_loop_step;
+	INT32 m_saved;
 
-	void okiadpcmreset()
+	void reset()
 	{
-		m_signal = -2;
-		m_step = 0;
+		m_signal = m_loop_signal = 0;
+		m_step = m_loop_step = 0;
+		m_saved = 0;
 	}
 
-	INT16 okiadpcmclock(UINT8 nibble)
+	INT16 clock(UINT8 nibble)
 	{
-		// update the signal
-		m_signal += s_diff_lookup[m_step * 16 + (nibble & 15)];
-
-		// clamp to the maximum
-		if (m_signal > 2047)
-			m_signal = 2047;
-		else if (m_signal < -2048)
-			m_signal = -2048;
-
-		// adjust the step size and clamp
-		m_step += s_index_shift[nibble & 7];
-		if (m_step > 48)
-			m_step = 48;
-		else if (m_step < 0)
-			m_step = 0;
-
-		// return the signal
-		return m_signal;
-	}
-};
-
-static void okiadpcm_compute_tables()
-{
-	// nibble to bit map
-	static const INT8 nbl2bit[16][4] =
-	{
-		{ 1, 0, 0, 0}, { 1, 0, 0, 1}, { 1, 0, 1, 0}, { 1, 0, 1, 1},
-		{ 1, 1, 0, 0}, { 1, 1, 0, 1}, { 1, 1, 1, 0}, { 1, 1, 1, 1},
-		{-1, 0, 0, 0}, {-1, 0, 0, 1}, {-1, 0, 1, 0}, {-1, 0, 1, 1},
-		{-1, 1, 0, 0}, {-1, 1, 0, 1}, {-1, 1, 1, 0}, {-1, 1, 1, 1}
-	};
-
-	// loop over all possible steps
-	for (int step = 0; step <= 48; step++)
-	{
-		// compute the step value
-		int stepval = floor(16.0 * pow(11.0 / 10.0, (double)step));
-
-		// loop over all nibbles and compute the difference
-		for (int nib = 0; nib < 16; nib++)
+		static const INT32 step_table[89] =
 		{
-			s_diff_lookup[step*16 + nib] = nbl2bit[nib][0] *
-				(stepval   * nbl2bit[nib][1] +
-					stepval/2 * nbl2bit[nib][2] +
-					stepval/4 * nbl2bit[nib][3] +
-					stepval/8);
+			7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31,
+			34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143,
+			157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544,
+			598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878,
+			2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894,
+			6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818,
+			18500, 20350, 22385, 24623, 27086, 29794, 32767
+		};
+		static const INT8 index_shift[8] = { -1, -1, -1, -1, 2, 4, 6, 8 };
+
+		INT32 step = step_table[m_step];
+		INT32 delta = (step >> 3) + ((nibble & 1) ? (step >> 2) : 0)
+			+ ((nibble & 2) ? (step >> 1) : 0) + ((nibble & 4) ? step : 0);
+
+		// Wraps at 16-bit signed boundary (matches modern MAME util::sext(..., 16))
+		m_signal = (INT16)(m_signal + ((nibble & 8) ? -delta : delta));
+		m_step += index_shift[nibble & 7];
+		if (m_step < 0) m_step = 0;
+		else if (m_step > 88) m_step = 88;
+		return (INT16)m_signal;
+	}
+
+	void save()
+	{
+		if (!m_saved) {
+			m_loop_signal = m_signal;
+			m_loop_step = m_step;
+			m_saved = 1;
 		}
 	}
-}
+
+	void restore()
+	{
+		m_signal = m_loop_signal;
+		m_step = m_loop_step;
+	}
+};
 
 struct qs1000_channel
 {
 	UINT32          m_acc;
+	INT32           m_previous_sample_q6;
 	INT32           m_adpcm_signal;
-	UINT32          m_start;
 	UINT32          m_addr;
 	UINT32          m_adpcm_addr;
 	UINT32          m_loop_start;
@@ -226,8 +222,16 @@ struct qs1000_channel
 	UINT16          m_freq;
 	UINT16          m_flags;
 
+	UINT16          m_env_addr;
+	UINT16          m_env_period;
+	UINT32          m_release_period;
+	UINT32          m_env_remaining;
+	UINT32          m_env_level; // 8.16 fixed point
+	INT32           m_env_step;
+	UINT8           m_env_target;
+
 	UINT8           m_regs[16];
-	okiadpcm_ch     m_adpcm;
+	qs1000_adpcm_ch m_adpcm;
 };
 
 static qs1000_channel m_channels[QS1000_CHANNELS];
@@ -248,95 +252,163 @@ static UINT8 ram[0x100];
 static UINT8 serial_data_in;
 static UINT8 wave_regs[18];
 
-static UINT8 read_byte(UINT32 address)
+static inline UINT8 read_byte(UINT32 address)
 {
-	if (address > sample_len) return 0;
+	if (address >= sample_len) return 0;
 
 	return sample_rom[address];
 }
 
-static void sound_stream_update(INT16 *outputL, INT16 *outputR, int samples)
+static inline void set_envelope_target(qs1000_channel &chan, UINT8 target, UINT32 period)
 {
-	// Iterate over voices and accumulate sample data
-	for (int ch = 0; ch < QS1000_CHANNELS; ch++)
+	if (period == 0) period = 1;
+	chan.m_env_target = target;
+	chan.m_env_remaining = period;
+	chan.m_env_step = (((INT32)target << 16) - (INT32)chan.m_env_level) / (INT32)period;
+}
+
+static inline void advance_envelope(qs1000_channel &chan, UINT32 samples)
+{
+	while (samples && (chan.m_flags & QS1000_PLAYING))
 	{
-		qs1000_channel &chan = m_channels[ch];
+		UINT32 adv = (samples < chan.m_env_remaining) ? samples : chan.m_env_remaining;
+		chan.m_env_level = (UINT32)((INT32)chan.m_env_level + chan.m_env_step * (INT32)adv);
+		chan.m_env_remaining -= adv;
+		samples -= adv;
 
-		UINT8 lvol = chan.m_regs[6];
-		UINT8 rvol = chan.m_regs[7];
-		UINT8 vol  = chan.m_regs[8];
-
-		if (chan.m_flags & QS1000_PLAYING)
+		if (!chan.m_env_remaining)
 		{
-			const INT32 gain_base = (INT32)vol;
-			const INT32 gainL_a = 8 * (INT32)lvol * gain_base;
-			const INT32 gainR_a = 8 * (INT32)rvol * gain_base;
-			const INT32 gainL_p = 3 * (INT32)lvol * gain_base;
-			const INT32 gainR_p = 3 * (INT32)rvol * gain_base;
-			const INT32 silent = (gain_base == 0) || (lvol == 0 && rvol == 0);
-			if (chan.m_flags & QS1000_ADPCM)
+			chan.m_env_level = (UINT32)chan.m_env_target << 16;
+			if (!chan.m_env_target || !(chan.m_flags & QS1000_KEYON))
 			{
-				for (int samp = 0; samp < samples; samp++)
-				{
-					if (chan.m_addr >= chan.m_loop_end)
-					{
-						chan.m_flags &= ~QS1000_PLAYING;
-						break;
-					}
-
-					UINT32 guard = 0;
-					while (chan.m_start + chan.m_adpcm_addr != chan.m_addr)
-					{
-						if (++guard > 4096) {
-							chan.m_adpcm_addr = chan.m_addr - chan.m_start;
-							break;
-						}
-						chan.m_adpcm_addr++;
-
-						if (chan.m_start + chan.m_adpcm_addr >= chan.m_loop_end) {
-							chan.m_adpcm_addr = chan.m_loop_start - chan.m_start;
-						}
-
-						UINT32 idx = chan.m_start + (chan.m_adpcm_addr >> 1);
-						UINT8 data = (idx <= sample_len) ? sample_rom[idx] : 0;
-						UINT8 nibble = (chan.m_adpcm_addr & 1 ? data : data >> 4) & 0xf;
-						chan.m_adpcm_signal = chan.m_adpcm.okiadpcmclock(nibble);
-					}
-
-					chan.m_acc += chan.m_freq;
-					chan.m_addr = (chan.m_addr + (chan.m_acc >> 18)) & QS1000_ADDRESS_MASK;
-					chan.m_acc &= ((1 << 18) - 1);
-
-					if (!silent) {
-						INT32 result = chan.m_adpcm_signal >> 4;
-						outputL[samp] = BURN_SND_CLIP(outputL[samp] + ((result * gainL_a) >> 12));
-						outputR[samp] = BURN_SND_CLIP(outputR[samp] + ((result * gainR_a) >> 12));
-					}
-				}
+				chan.m_flags &= ~QS1000_PLAYING;
 			}
 			else
 			{
-				for (int samp = 0; samp < samples; samp++)
+				chan.m_env_addr++;
+				set_envelope_target(chan, read_byte(chan.m_env_addr), chan.m_env_period);
+			}
+		}
+	}
+}
+
+static void sound_stream_update(INT16 *outputL, INT16 *outputR, int samples)
+{
+	INT32 mixL_stack[2048];
+	INT32 mixR_stack[2048];
+
+	while (samples > 0)
+	{
+		int chunk = (samples > 2048) ? 2048 : samples;
+		memset(mixL_stack, 0, (size_t)chunk * sizeof(INT32));
+		memset(mixR_stack, 0, (size_t)chunk * sizeof(INT32));
+
+		// Iterate over voices and accumulate sample data
+		for (int ch = 0; ch < QS1000_CHANNELS; ch++)
+		{
+			qs1000_channel &chan = m_channels[ch];
+			if (!(chan.m_flags & QS1000_PLAYING)) continue;
+
+			// Firmware writes reg 6 for right, reg 7 for left, reg 8 for volume, reg 0xd for velocity
+			INT64 vol_vel = (INT64)chan.m_regs[8] * (INT64)chan.m_regs[0x0d];
+			INT32 gainL = (INT32)((vol_vel * (INT64)chan.m_regs[7] * 256LL) / 32385LL);
+			INT32 gainR = (INT32)((vol_vel * (INT64)chan.m_regs[6] * 256LL) / 32385LL);
+			const INT32 silent = (gainL == 0 && gainR == 0);
+
+			UINT8 pitch = chan.m_regs[4];
+			UINT32 pitch_mul = (pitch & 0x80) ? (256u + 2u * (UINT32)(pitch & 0x7f)) : (256u - (UINT32)pitch);
+			const UINT32 freq_step = (UINT32)chan.m_freq * pitch_mul * QS1000_DECIMATION;
+
+			UINT32 addr = chan.m_addr;
+			UINT32 acc = chan.m_acc;
+			INT32 prev_q6 = chan.m_previous_sample_q6;
+			const UINT32 loop_start = chan.m_loop_start;
+			const UINT32 loop_end = chan.m_loop_end;
+			const UINT32 loop_len = (loop_start <= loop_end) ? (loop_end - loop_start + 1u) : 0u;
+			const UINT32 slen = sample_len;
+			const UINT8 *srom = sample_rom;
+			const int is_adpcm = (chan.m_flags & QS1000_ADPCM) != 0;
+
+			for (int samp = 0; samp < chunk; samp++)
+			{
+				if (!(chan.m_flags & QS1000_PLAYING)) break;
+
+				if (addr > loop_end)
 				{
-					if (chan.m_addr >= chan.m_loop_end)
+					if (loop_len == 0)
 					{
 						chan.m_flags &= ~QS1000_PLAYING;
 						break;
 					}
-
-					INT32 result = (chan.m_addr <= sample_len) ? ((INT32)sample_rom[chan.m_addr] - 128) : -128;
-
-					chan.m_acc += chan.m_freq;
-					chan.m_addr = (chan.m_addr + (chan.m_acc >> 18)) & QS1000_ADDRESS_MASK;
-					chan.m_acc &= ((1 << 18) - 1);
-
-					if (!silent) {
-						outputL[samp] = BURN_SND_CLIP(outputL[samp] + ((result * gainL_p) >> 12));
-						outputR[samp] = BURN_SND_CLIP(outputR[samp] + ((result * gainR_p) >> 12));
+					addr = loop_start + ((addr - loop_end - 1u) % loop_len);
+					if (is_adpcm)
+					{
+						chan.m_adpcm.restore();
+						chan.m_adpcm_addr = loop_start - 1u;
 					}
 				}
+
+				INT32 result_q6;
+				if (is_adpcm)
+				{
+					UINT32 guard = 0;
+					while (chan.m_adpcm_addr != addr)
+					{
+						if (++guard > 4096) {
+							chan.m_adpcm_addr = addr;
+							break;
+						}
+						chan.m_adpcm_addr++;
+						if (chan.m_adpcm_addr == loop_start) {
+							chan.m_adpcm.save();
+						}
+						UINT32 idx = chan.m_adpcm_addr >> 1;
+						UINT8 data = (idx < slen) ? srom[idx] : 0;
+						UINT8 nibble = (chan.m_adpcm_addr & 1) ? (data & 0x0f) : (data >> 4);
+						chan.m_adpcm_signal = chan.m_adpcm.clock(nibble);
+					}
+					result_q6 = chan.m_adpcm_signal;
+				}
+				else
+				{
+					INT32 s8 = (addr < slen) ? ((INT32)srom[addr] - 128) : -128;
+					result_q6 = s8 << 6;
+				}
+
+				if (!silent)
+				{
+					INT32 frac8 = (INT32)(acc >> (QS1000_ACC_FRAC_BITS - 8));
+					INT32 interp_q6 = prev_q6 + (((result_q6 - prev_q6) * frac8) >> 8);
+					INT32 env8 = (INT32)(chan.m_env_level >> 16);
+					INT64 scaled = (INT64)interp_q6 * (INT64)env8;
+					mixL_stack[samp] += (INT32)((scaled * (INT64)gainL) >> 25);
+					mixR_stack[samp] += (INT32)((scaled * (INT64)gainR) >> 25);
+				}
+
+				acc += freq_step;
+				UINT32 adv = acc >> QS1000_ACC_FRAC_BITS;
+				if (adv) {
+					prev_q6 = result_q6;
+				}
+				addr += adv;
+				acc &= ((1u << QS1000_ACC_FRAC_BITS) - 1u);
+
+				advance_envelope(chan, (chan.m_flags & QS1000_KEYON) ? adv : QS1000_DECIMATION);
 			}
+
+			chan.m_addr = addr;
+			chan.m_acc = acc;
+			chan.m_previous_sample_q6 = prev_q6;
 		}
+
+		for (int samp = 0; samp < chunk; samp++) {
+			outputL[samp] = (INT16)BURN_SND_CLIP(mixL_stack[samp]);
+			outputR[samp] = (INT16)BURN_SND_CLIP(mixR_stack[samp]);
+		}
+
+		outputL += chunk;
+		outputR += chunk;
+		samples -= chunk;
 	}
 }
 
@@ -388,26 +460,15 @@ void qs1000_update(INT16 *outputs, INT32 samples_len)
 	INT16 *pBufL = mixer_buffer_left  + 5;
 	INT16 *pBufR = mixer_buffer_right + 5;
 
+	INT32 vfp = qs1000_mastervol_fp;
 	for (INT32 i = (nFractionalPosition & 0xFFFF0000) >> 15; i < (samples_len << 1); i += 2, nFractionalPosition += nSampleSize) {
-		INT32 nLeftSample[4] = {0, 0, 0, 0};
-		INT32 nRightSample[4] = {0, 0, 0, 0};
-		INT32 nTotalLeftSample, nTotalRightSample;
+		INT32 idx = nFractionalPosition >> 16;
+		INT32 frac = (nFractionalPosition >> 4) & 0x0fff;
+		INT32 nTotalLeftSample  = INTERPOLATE4PS_16BIT(frac, (INT32)pBufL[idx - 3], (INT32)pBufL[idx - 2], (INT32)pBufL[idx - 1], (INT32)pBufL[idx]);
+		INT32 nTotalRightSample = INTERPOLATE4PS_16BIT(frac, (INT32)pBufR[idx - 3], (INT32)pBufR[idx - 2], (INT32)pBufR[idx - 1], (INT32)pBufR[idx]);
 
-		nLeftSample[0] += (INT32)(pBufL[(nFractionalPosition >> 16) - 3]);
-		nLeftSample[1] += (INT32)(pBufL[(nFractionalPosition >> 16) - 2]);
-		nLeftSample[2] += (INT32)(pBufL[(nFractionalPosition >> 16) - 1]);
-		nLeftSample[3] += (INT32)(pBufL[(nFractionalPosition >> 16) - 0]);
-
-		nRightSample[0] += (INT32)(pBufR[(nFractionalPosition >> 16) - 3]);
-		nRightSample[1] += (INT32)(pBufR[(nFractionalPosition >> 16) - 2]);
-		nRightSample[2] += (INT32)(pBufR[(nFractionalPosition >> 16) - 1]);
-		nRightSample[3] += (INT32)(pBufR[(nFractionalPosition >> 16) - 0]);
-
-		nTotalLeftSample  = INTERPOLATE4PS_16BIT((nFractionalPosition >> 4) & 0x0fff, nLeftSample[0], nLeftSample[1], nLeftSample[2], nLeftSample[3]);
-		nTotalRightSample = INTERPOLATE4PS_16BIT((nFractionalPosition >> 4) & 0x0fff, nRightSample[0], nRightSample[1], nRightSample[2], nRightSample[3]);
-
-		nTotalLeftSample  = BURN_SND_CLIP(nTotalLeftSample  * qs1000_mastervol);
-		nTotalRightSample = BURN_SND_CLIP(nTotalRightSample * qs1000_mastervol);
+		nTotalLeftSample  = BURN_SND_CLIP((nTotalLeftSample  * vfp) >> 8);
+		nTotalRightSample = BURN_SND_CLIP((nTotalRightSample * vfp) >> 8);
 
 		outputs[i + 0] = BURN_SND_CLIP(outputs[i + 0] + nTotalLeftSample);
 		outputs[i + 1] = BURN_SND_CLIP(outputs[i + 1] + nTotalRightSample);
@@ -430,11 +491,13 @@ void qs1000_update(INT16 *outputs, INT32 samples_len)
 
 static void start_voice(int ch)
 {
-	UINT32 table_addr = (m_channels[ch].m_regs[0x01] << 16) | (m_channels[ch].m_regs[0x02] << 8) | m_channels[ch].m_regs[0x03];
+	qs1000_channel &chan = m_channels[ch];
+	chan.m_flags = 0;
+
+	UINT32 table_addr = (chan.m_regs[0x01] << 16) | (chan.m_regs[0x02] << 8) | chan.m_regs[0x03];
 
 	// Fetch the sound information
 	UINT16 freq = (read_byte(table_addr + 0) << 8) | read_byte(table_addr + 1);
-//	UINT16 word1 = (read_byte(table_addr + 2) << 8) | read_byte(table_addr + 3);
 	UINT16 base = (read_byte(table_addr + 4) << 8) | read_byte(table_addr + 5);
 
 	// See Raccoon World and Wyvern Wings nullptr sound
@@ -445,14 +508,12 @@ static void start_voice(int ch)
 	UINT8 byte0 = read_byte(base);
 
 	UINT32 start_addr;
-
 	start_addr  = byte0 << 16;
 	start_addr |= read_byte(base + 1) << 8;
 	start_addr |= read_byte(base + 2) << 0;
 	start_addr &= QS1000_ADDRESS_MASK;
 
 	UINT32 loop_start;
-
 	loop_start = (byte0 & 0xf0) << 16;
 	loop_start |= read_byte(base + 3) << 12;
 	loop_start |= read_byte(base + 4) << 4;
@@ -460,7 +521,6 @@ static void start_voice(int ch)
 	loop_start &= QS1000_ADDRESS_MASK;
 
 	UINT32 loop_end;
-
 	loop_end = (byte0 & 0xf0) << 16;
 	loop_end |= (read_byte(base + 5) & 0xf) << 16;
 	loop_end |= read_byte(base + 6) << 8;
@@ -469,96 +529,106 @@ static void start_voice(int ch)
 
 	UINT8 byte8 = read_byte(base + 8);
 
-#if 0
-	{
-		UINT8 byte9 = read_byte(base + 9);
-		UINT8 byte10 = read_byte(base + 10);
-		UINT8 byte11 = read_byte(base + 11);
-		UINT8 byte12 = read_byte(base + 12);
-		UINT8 byte13 = read_byte(base + 13);
-		UINT8 byte14 = read_byte(base + 14);
-		UINT8 byte15 = read_byte(base + 15);
+	// ADPCM addresses are nibbles; equal loop byte pointers or invalid loop play once
+	const int adpcm = (byte8 & 0x08) != 0;
+	const int no_loop = adpcm && (loop_start == loop_end);
+	const UINT32 start = adpcm ? (start_addr << 1) : start_addr;
+	const UINT32 loop = adpcm ? ((loop_start << 1) | (byte8 & 1)) : loop_start;
+	const UINT32 end = adpcm ? ((loop_end << 1) | ((byte8 >> 1) & 1)) : loop_end;
+	if (end < start)
+		return;
 
-		bprintf(0, _T("[%.6x] Sample Start:%.6x  Loop Start:%.6x  Loop End:%.6x  Params: %.2x %.2x %.2x %.2x %.2x %.2x %.2x %.2x\n"), base, start_addr, loop_start, loop_end, byte8, byte9, byte10, byte11, byte12, byte13, byte14, byte15);
+	chan.m_acc = 0;
+	chan.m_previous_sample_q6 = 0;
+	chan.m_addr = start;
+	chan.m_loop_start = (loop >= start && !no_loop) ? loop : (end + 1u);
+	chan.m_loop_end = end;
+	chan.m_freq = freq;
+	chan.m_flags = QS1000_PLAYING | QS1000_KEYON;
+
+	// Bytes 12-13 point to the ROM envelope curve, byte 11 is the initial level
+	chan.m_env_addr = (UINT16)((read_byte(base + 12) << 8) | read_byte(base + 13));
+	chan.m_env_period = (UINT16)(((UINT32)read_byte(base + 9) + 1u) * 128u);
+	chan.m_release_period = ((UINT32)read_byte(base + 10) + 1u) * QS1000_RELEASE_UNIT;
+	UINT8 init_lvl = read_byte(base + 11);
+	chan.m_env_level = (UINT32)init_lvl << 16;
+	UINT8 target = read_byte(chan.m_env_addr);
+	if (target == init_lvl) {
+		chan.m_env_addr++;
+		target = read_byte(chan.m_env_addr);
 	}
-#endif
+	set_envelope_target(chan, target, chan.m_env_period);
 
-	m_channels[ch].m_acc = 0;
-	m_channels[ch].m_start = start_addr;
-	m_channels[ch].m_addr = start_addr;
-	m_channels[ch].m_loop_start = loop_start;
-	m_channels[ch].m_loop_end = loop_end;
-	m_channels[ch].m_freq = freq;
-	m_channels[ch].m_flags = QS1000_PLAYING | QS1000_KEYON;
-
-	if (byte8 & 0x08)
+	if (adpcm)
 	{
-		m_channels[ch].m_adpcm.okiadpcmreset();
-		m_channels[ch].m_adpcm_addr = -1;
-		m_channels[ch].m_flags |= QS1000_ADPCM;
+		chan.m_adpcm.reset();
+		chan.m_adpcm_addr = start - 1u;
+		chan.m_adpcm_signal = 0;
+		chan.m_flags |= QS1000_ADPCM;
 	}
 }
 
 void qs1000_wave_w(INT32 offset, UINT8 data)
 {
 	UpdateStream(SyncInternal());
-	//bprintf(0, _T("wave_w: %x   %x\n"), offset, data);
+	const int voice_page = (wave_regs[0x11] == 3);
+
 	switch (offset)
 	{
 		case 0x00:
 		{
-			int ch = wave_regs[0xe];
-
+			if (!voice_page) break;
+			qs1000_channel &chan = m_channels[wave_regs[0xe] & (QS1000_CHANNELS - 1)];
 			if (data == 0)
 			{
-				// TODO
-				for (int i = 0; i < 16; ++i)
-					m_channels[ch].m_regs[i] = wave_regs[i];
-
-				// Key on
-				start_voice(ch);
-			}
-			if (data == 1)
-			{
-				// ?
+				// Hard stop voice
+				chan.m_flags = 0;
 			}
 			else if (data == 2)
 			{
-				// Key off
-				m_channels[ch].m_flags &= ~QS1000_KEYON;
+				// Key off -> begin fixed-slope release ramp to 0
+				if (chan.m_flags & QS1000_KEYON)
+				{
+					chan.m_flags &= ~QS1000_KEYON;
+					UINT32 period = (UINT32)(((UINT64)chan.m_env_level * (UINT64)chan.m_release_period) / (255u << 16));
+					if (period < 1u) period = 1u;
+					set_envelope_target(chan, 0, period);
+				}
 			}
 			break;
 		}
 
-		case 0x01:
-		case 0x02:
-		case 0x03:
-		case 0x04:
-		case 0x05:
-		case 0x06:
-		case 0x07:
-		case 0x08:
-		case 0x09:
-		case 0x0a:
-		case 0x0b:
-		case 0x0c:
-		case 0x0d:
+		case 0x0e:
 		{
-			if (wave_regs[0x11] == 3)
+			wave_regs[offset] = data;
+			if (!voice_page)
 			{
-				// Channel-specific write?
-				m_channels[wave_regs[0xe]].m_regs[offset] = data;
+				// Page 0: selecting a voice loads staged parameters and starts it
+				int ch = data & (QS1000_CHANNELS - 1);
+				memcpy(m_channels[ch].m_regs, wave_regs, 16);
+				start_voice(ch);
+			}
+			break;
+		}
+
+		case 0x11:
+			wave_regs[offset] = data;
+			break;
+
+		default:
+		{
+			if (voice_page)
+			{
+				if (offset >= 0 && offset < 16)
+					m_channels[wave_regs[0xe] & (QS1000_CHANNELS - 1)].m_regs[offset] = data;
 			}
 			else
 			{
-				// Global write?
-				wave_regs[offset] = data;
+				if (offset >= 0 && offset < 18)
+					wave_regs[offset] = data;
 			}
 			break;
 		}
-
-		default:
-			wave_regs[offset] = data;
 	}
 }
 
@@ -659,12 +729,11 @@ void qs1000_init(UINT8 *program_rom, UINT8 *samples, INT32 samplesize)
 	qs1000_p2_in = NULL;
 	qs1000_p3_in = NULL;
 
-	okiadpcm_compute_tables();
-
 	qs1000_mastervol = 3.00;
+	qs1000_mastervol_fp = (INT32)(qs1000_mastervol * 256.0 + 0.5);
 
-	// resampling l/r buffers
-	qs1000_rate = 24000000 / 32;
+	// 10x decimated from 750 kHz -> 75000 Hz (exact 1250 samples/frame @ 60Hz)
+	qs1000_rate = 24000000 / 320;
 	mixer_buffer_left = (INT16*)BurnMalloc(2 * sizeof(INT16) * qs1000_rate);
 	mixer_buffer_right = mixer_buffer_left + qs1000_rate;
 	memset(mixer_buffer_left, 0, 2 * sizeof(INT16) * qs1000_rate);
@@ -705,6 +774,7 @@ void qs1000_scan(INT32 nAction, INT32 *)
 void qs1000_set_volume(double volume)
 {
 	qs1000_mastervol = volume;
+	qs1000_mastervol_fp = (INT32)(volume * 256.0 + 0.5);
 }
 
 void qs1000_set_write_handler(INT32 port, void (*handler)(UINT8))

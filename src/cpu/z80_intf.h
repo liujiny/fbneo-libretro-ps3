@@ -21,6 +21,7 @@ void ZetExit();
 void ZetNewFrame();
 void ZetOpen(INT32 nCPU);
 void ZetSetStableStatusPoll(UINT32 first, UINT32 last, UINT16 port);
+void ZetSetMemStatusPoll(UINT32 first, UINT32 last, UINT16 status_addr, UINT16 ram_base);
 void ZetClose();
 INT32 ZetGetActive();
 void ZetSwapActive(INT32 nCPU);

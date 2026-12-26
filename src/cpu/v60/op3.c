@@ -535,6 +535,58 @@ static UINT32 opTESTH(void) /* TRUSTED */
 	return amLength1 + 1;
 }
 
+#if defined(__PS3__) || defined(__PSL1GHT__)
+static void v60SkipIncTestWaitLoop(void)
+{
+	if (v60_ICount < 24 || v60.end_run || v60.irq_line != CLEAR_LINE)
+		return;
+	if ((address_mask & page_mask) != page_mask)
+		return;
+	UINT32 pc = PC & address_mask;
+	if (pc < 6u) return;
+	UINT32 start_pc = pc - 6u;
+	UINT32 offset = start_pc & page_mask;
+	UINT32 page = start_pc >> page_shift;
+	const UINT8 *code = mem[0][page];
+	if (!code || offset > page_mask - 13u || code != mem[2][page])
+		return;
+	code += offset;
+
+	/* INCW [abs32]; TESTW [abs32]; BNE8 -12 back to INCW. */
+	if (code[0] != 0xdc || code[1] != 0xf3 ||
+		code[6] != 0xf4 || code[7] != 0xf3 ||
+		code[12] != 0x65 || code[13] != 0xf4)
+		return;
+
+	UINT32 addr_inc = ((UINT32)code[2] | ((UINT32)code[3] << 8) |
+		((UINT32)code[4] << 16) | ((UINT32)code[5] << 24)) & address_mask;
+	UINT32 addr_flag = ((UINT32)code[8] | ((UINT32)code[9] << 8) |
+		((UINT32)code[10] << 16) | ((UINT32)code[11] << 24)) & address_mask;
+
+	if (addr_inc < idle_loop_start || addr_inc > idle_loop_end || idle_loop_end - addr_inc < 3u)
+		return;
+	if (addr_flag < idle_loop_start || addr_flag > idle_loop_end || idle_loop_end - addr_flag < 3u)
+		return;
+	if ((addr_inc & page_mask) > page_mask - 3u || (addr_flag & page_mask) > page_mask - 3u)
+		return;
+	/* Must not alias the flag word being tested */
+	if (!(addr_inc + 3u < addr_flag || addr_flag + 3u < addr_inc))
+		return;
+
+	UINT8 *p_inc_r = mem[0][addr_inc >> page_shift];
+	UINT8 *p_inc_w = mem[1][addr_inc >> page_shift];
+	UINT8 *p_flg_r = mem[0][addr_flag >> page_shift];
+	if (!p_inc_r || p_inc_r != p_inc_w || !p_flg_r)
+		return;
+
+	UINT32 iters = (UINT32)(v60_ICount / 24);
+	uintptr_t inc_ptr = (uintptr_t)(p_inc_w + (addr_inc & page_mask));
+	UINT32 cur = v60_ld32le(inc_ptr);
+	v60_st32le(inc_ptr, cur + iters);
+	v60_ICount -= (INT32)(iters * 24u);
+}
+#endif
+
 static UINT32 opTESTW(void) /* TRUSTED */
 {
 	modAdd=PC+1;
@@ -547,6 +599,11 @@ static UINT32 opTESTW(void) /* TRUSTED */
 	_S = ((amOut & 0x80000000) != 0);
 	_CY = 0;
 	_OV = 0;
+
+#if defined(__PS3__) || defined(__PSL1GHT__)
+	if (!_Z && idle_loop_start <= idle_loop_end)
+		v60SkipIncTestWaitLoop();
+#endif
 
 	return amLength1 + 1;
 }
