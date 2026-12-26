@@ -257,34 +257,154 @@ static ARM_REGS arm;
 static int arm_icount;
 
 /* Prototypes */
-static void HandleALU( UINT32 insn);
+static inline void HandleALU( UINT32 insn);
 static void HandleMul( UINT32 insn);
-static void HandleBranch( UINT32 insn);
-static void HandleMemSingle( UINT32 insn);
+static inline void HandleBranch( UINT32 insn);
+static inline void HandleMemSingle( UINT32 insn);
 static void HandleMemBlock( UINT32 insn);
 static void HandleCoPro( UINT32 insn);
-static UINT32 decodeShift( UINT32 insn, UINT32 *pCarry);
+static inline UINT32 decodeShift( UINT32 insn, UINT32 *pCarry);
 static void arm_check_irq_state(void);
 
 /***************************************************************************/
 
+#if defined(__POWERPC__) || defined(__PPU__) || defined(__ppc__)
+static inline UINT32 arm_load_le32(const void *p)
+{
+	UINT32 v;
+	__asm__ __volatile__("lwbrx %0, 0, %1" : "=r"(v) : "b"(p) : "memory");
+	return v;
+}
+static inline void arm_store_le32(void *p, UINT32 v)
+{
+	__asm__ __volatile__("stwbrx %1, 0, %0" :: "b"(p), "r"(v) : "memory");
+}
+#else
+static inline UINT32 arm_load_le32(const void *p)
+{
+	return BURN_ENDIAN_SWAP_INT32(*(const UINT32 *)p);
+}
+static inline void arm_store_le32(void *p, UINT32 v)
+{
+	*(UINT32 *)p = BURN_ENDIAN_SWAP_INT32(v);
+}
+#endif
+
+#define ARM_DTLB_ENTRIES 64
+#define ARM_DTLB_MASK    (ARM_DTLB_ENTRIES - 1)
+struct ArmDtlbEntry {
+	UINT32 tag;
+	UINT8 *base;
+};
+static ArmDtlbEntry s_arm_dtlb_r[ARM_DTLB_ENTRIES] __attribute__((aligned(64)));
+static ArmDtlbEntry s_arm_dtlb_w[ARM_DTLB_ENTRIES] __attribute__((aligned(64)));
+static UINT32 s_arm_fetch_page = 0xFFFFFFFFu;
+static UINT8 *s_arm_fetch_base = NULL;
+
+static inline UINT32 arm_dtlb_hash(UINT32 page)
+{
+	return (page ^ (page >> 6)) & ARM_DTLB_MASK;
+}
+
+void ArmInvalidateTlb(void)
+{
+	s_arm_fetch_page = 0xFFFFFFFFu;
+	s_arm_fetch_base = NULL;
+	for (int i = 0; i < ARM_DTLB_ENTRIES; i++) {
+		s_arm_dtlb_r[i].tag = 0xFFFFFFFFu;
+		s_arm_dtlb_r[i].base = NULL;
+		s_arm_dtlb_w[i].tag = 0xFFFFFFFFu;
+		s_arm_dtlb_w[i].base = NULL;
+	}
+}
+
+static inline UINT32 arm_fast_read32(UINT32 addr)
+{
+	UINT32 a = addr & ADDRESS_MASK;
+	UINT32 page = a >> ARM_PAGE_SHIFT;
+	ArmDtlbEntry *e = &s_arm_dtlb_r[arm_dtlb_hash(page)];
+	if (__builtin_expect(e->tag == page, 1))
+		return arm_load_le32(e->base + a);
+	UINT8 *p = arm_membase[0][page];
+	if (__builtin_expect(p != NULL, 1)) {
+		e->tag = page;
+		e->base = p - (page << ARM_PAGE_SHIFT);
+		return arm_load_le32(p + (a & ARM_PAGE_LONG_AND));
+	}
+	return ArmReadLongSlow(a);
+}
+
+static inline void arm_fast_write32(UINT32 addr, UINT32 data)
+{
+	UINT32 a = addr & ADDRESS_MASK;
+	UINT32 page = a >> ARM_PAGE_SHIFT;
+	ArmDtlbEntry *e = &s_arm_dtlb_w[arm_dtlb_hash(page)];
+	if (__builtin_expect(e->tag == page, 1)) {
+		arm_store_le32(e->base + a, data);
+		return;
+	}
+	UINT8 *p = arm_membase[1][page];
+	if (__builtin_expect(p != NULL, 1)) {
+		e->tag = page;
+		e->base = p - (page << ARM_PAGE_SHIFT);
+		arm_store_le32(p + (a & ARM_PAGE_LONG_AND), data);
+		return;
+	}
+	ArmWriteLongSlow(a, data);
+}
+
+static inline UINT8 arm_fast_read8(UINT32 addr)
+{
+	UINT32 a = addr & ARM_MAX_MASK;
+	UINT32 page = a >> ARM_PAGE_SHIFT;
+	ArmDtlbEntry *e = &s_arm_dtlb_r[arm_dtlb_hash(page)];
+	if (__builtin_expect(e->tag == page, 1))
+		return e->base[a];
+	UINT8 *p = arm_membase[0][page];
+	if (__builtin_expect(p != NULL, 1)) {
+		e->tag = page;
+		e->base = p - (page << ARM_PAGE_SHIFT);
+		return p[a & ARM_PAGE_BYTE_AND];
+	}
+	return ArmReadByteSlow(a);
+}
+
+static inline void arm_fast_write8(UINT32 addr, UINT8 data)
+{
+	UINT32 a = addr & ARM_MAX_MASK;
+	UINT32 page = a >> ARM_PAGE_SHIFT;
+	ArmDtlbEntry *e = &s_arm_dtlb_w[arm_dtlb_hash(page)];
+	if (__builtin_expect(e->tag == page, 1)) {
+		e->base[a] = data;
+		return;
+	}
+	UINT8 *p = arm_membase[1][page];
+	if (__builtin_expect(p != NULL, 1)) {
+		e->tag = page;
+		e->base = p - (page << ARM_PAGE_SHIFT);
+		p[a & ARM_PAGE_BYTE_AND] = data;
+		return;
+	}
+	ArmWriteByteSlow(a, data);
+}
+
 inline void cpu_write32( int addr, UINT32 data )
 {
 	/* Unaligned writes are treated as normal writes */
-	ArmWriteLong(addr&ADDRESS_MASK,data);
+	arm_fast_write32((UINT32)addr, data);
 }
 
 inline void cpu_write8( int addr, UINT8 data )
 {
-	ArmWriteByte(addr,data);
+	arm_fast_write8((UINT32)addr, data);
 }
 
 inline UINT32 cpu_read32( int addr )
 {
-	UINT32 result = ArmReadLong(addr&ADDRESS_MASK);
+	UINT32 result = arm_fast_read32((UINT32)addr);
 
 	/* Unaligned reads rotate the word, they never combine words */
-	if (addr&3) {
+	if (__builtin_expect(addr & 3, 0)) {
 		if ((addr&3)==1)
 			return ((result&0x000000ff)<<24)|((result&0xffffff00)>> 8);
 		if ((addr&3)==2)
@@ -298,7 +418,7 @@ inline UINT32 cpu_read32( int addr )
 
 inline UINT8 cpu_read8( int addr )
 {
-	return ArmReadByte(addr);
+	return arm_fast_read8((UINT32)addr);
 }
 
 inline UINT32 GetRegister( int rIndex )
@@ -326,6 +446,7 @@ inline void SetModeRegister( int mode, int rIndex, UINT32 value )
 void ArmReset(void)
 {
 	memset(&arm, 0, sizeof(arm));
+	ArmInvalidateTlb();
 
 	/* start up in SVC mode with interrupts disabled. */
 	R15 = eARM_MODE_SVC|I_MASK|F_MASK;
@@ -337,6 +458,9 @@ int ArmRun( int cycles )
 {
 	UINT32 pc;
 	UINT32 insn;
+	UINT32 fetch_page = s_arm_fetch_page;
+	UINT8 *fetch_base = s_arm_fetch_base;
+	const UINT32 sh_addr = ArmSpeedHackAddress;
 
 	arm_icount = cycles;
 	arm.ArmLeftCycles = cycles;
@@ -344,58 +468,81 @@ int ArmRun( int cycles )
 
 	do
 	{
-		arm_check_irq_state();
+		if (__builtin_expect(arm.pendingIrq | arm.pendingFiq, 0))
+			arm_check_irq_state();
 
 		/* load instruction */
 		pc = R15;
-		insn = ArmFetchLong( pc & ADDRESS_MASK );
-
-		switch (insn >> INSN_COND_SHIFT)
 		{
-		case COND_EQ:
-			if (Z_IS_CLEAR(pc)) goto L_Next;
-			break;
-		case COND_NE:
-			if (Z_IS_SET(pc)) goto L_Next;
-			break;
-		case COND_CS:
-			if (C_IS_CLEAR(pc)) goto L_Next;
-			break;
-		case COND_CC:
-			if (C_IS_SET(pc)) goto L_Next;
-			break;
-		case COND_MI:
-			if (N_IS_CLEAR(pc)) goto L_Next;
-			break;
-		case COND_PL:
-			if (N_IS_SET(pc)) goto L_Next;
-			break;
-		case COND_VS:
-			if (V_IS_CLEAR(pc)) goto L_Next;
-			break;
-		case COND_VC:
-			if (V_IS_SET(pc)) goto L_Next;
-			break;
-		case COND_HI:
-			if (C_IS_CLEAR(pc) || Z_IS_SET(pc)) goto L_Next;
-			break;
-		case COND_LS:
-			if (C_IS_SET(pc) && Z_IS_CLEAR(pc)) goto L_Next;
-			break;
-		case COND_GE:
-			if (!(pc & N_MASK) != !(pc & V_MASK)) goto L_Next; /* Use x ^ (x >> ...) method */
-			break;
-		case COND_LT:
-			if (!(pc & N_MASK) == !(pc & V_MASK)) goto L_Next;
-			break;
-		case COND_GT:
-			if (Z_IS_SET(pc) || (!(pc & N_MASK) != !(pc & V_MASK))) goto L_Next;
-			break;
-		case COND_LE:
-			if (Z_IS_CLEAR(pc) && (!(pc & N_MASK) == !(pc & V_MASK))) goto L_Next;
-			break;
-		case COND_NV:
-			goto L_Next;
+			UINT32 paddr = pc & ADDRESS_MASK;
+			if (__builtin_expect(paddr == sh_addr, 0)) {
+				insn = ArmFetchLongSlow(paddr);
+			} else {
+				UINT32 fpage = paddr >> ARM_PAGE_SHIFT;
+				if (__builtin_expect(fpage == fetch_page, 1)) {
+					insn = arm_load_le32(fetch_base + paddr);
+				} else {
+					UINT8 *fp = arm_membase[2][fpage];
+					if (__builtin_expect(fp != NULL, 1)) {
+						fetch_page = fpage;
+						fetch_base = fp - (fpage << ARM_PAGE_SHIFT);
+						insn = arm_load_le32(fp + (paddr & ARM_PAGE_LONG_AND));
+					} else {
+						insn = ArmFetchLongSlow(paddr);
+					}
+				}
+			}
+		}
+
+		if (__builtin_expect((insn & INSN_COND) != (COND_AL << INSN_COND_SHIFT), 0))
+		{
+			switch (insn >> INSN_COND_SHIFT)
+			{
+			case COND_EQ:
+				if (Z_IS_CLEAR(pc)) goto L_Next;
+				break;
+			case COND_NE:
+				if (Z_IS_SET(pc)) goto L_Next;
+				break;
+			case COND_CS:
+				if (C_IS_CLEAR(pc)) goto L_Next;
+				break;
+			case COND_CC:
+				if (C_IS_SET(pc)) goto L_Next;
+				break;
+			case COND_MI:
+				if (N_IS_CLEAR(pc)) goto L_Next;
+				break;
+			case COND_PL:
+				if (N_IS_SET(pc)) goto L_Next;
+				break;
+			case COND_VS:
+				if (V_IS_CLEAR(pc)) goto L_Next;
+				break;
+			case COND_VC:
+				if (V_IS_SET(pc)) goto L_Next;
+				break;
+			case COND_HI:
+				if (C_IS_CLEAR(pc) || Z_IS_SET(pc)) goto L_Next;
+				break;
+			case COND_LS:
+				if (C_IS_SET(pc) && Z_IS_CLEAR(pc)) goto L_Next;
+				break;
+			case COND_GE:
+				if (!(pc & N_MASK) != !(pc & V_MASK)) goto L_Next; /* Use x ^ (x >> ...) method */
+				break;
+			case COND_LT:
+				if (!(pc & N_MASK) == !(pc & V_MASK)) goto L_Next;
+				break;
+			case COND_GT:
+				if (Z_IS_SET(pc) || (!(pc & N_MASK) != !(pc & V_MASK))) goto L_Next;
+				break;
+			case COND_LE:
+				if (Z_IS_CLEAR(pc) && (!(pc & N_MASK) == !(pc & V_MASK))) goto L_Next;
+				break;
+			case COND_NV:
+				goto L_Next;
+			}
 		}
 		/* Condition satisfied, so decode the instruction */
 		if ((insn & 0x0fc000f0u) == 0x00000090u)	/* Multiplication */
@@ -443,6 +590,8 @@ int ArmRun( int cycles )
 
 	} while( arm_icount > 0 && !end_run );
 
+	s_arm_fetch_page = fetch_page;
+	s_arm_fetch_base = fetch_base;
 	cycles = cycles - arm_icount;
 
 	arm.ArmTotalCycles += cycles;
@@ -502,7 +651,7 @@ void arm_set_irq_line(int irqline, int state)
 
 /***************************************************************************/
 
-static void HandleBranch(  UINT32 insn )
+static inline void HandleBranch(  UINT32 insn )
 {
 	UINT32 off = (insn & INSN_BRANCH) << 2;
 
@@ -517,7 +666,7 @@ static void HandleBranch(  UINT32 insn )
 	arm_icount -= 2 * S_CYCLE + N_CYCLE;
 }
 
-static void HandleMemSingle( UINT32 insn )
+static inline void HandleMemSingle( UINT32 insn )
 {
 	UINT32 rn, rnv, off, rd;
 
@@ -699,7 +848,7 @@ static void HandleMemSingle( UINT32 insn )
 						| (((sc) != 0) << C_BIT)) + 4; \
 	else R15 += 4;
 
-static void HandleALU( UINT32 insn )
+static inline void HandleALU( UINT32 insn )
 {
 	UINT32 op2, sc=0, rd, rn, opcode;
 	UINT32 by, rdn;

@@ -9,6 +9,14 @@
 #include "deco16ic.h"
 #include "eeprom.h"
 
+#if defined(__PSL1GHT__) && !defined(DECOMLC_PERF_LOG)
+#define DECOMLC_PERF_LOG 0
+#endif
+#if defined(__PSL1GHT__) && DECOMLC_PERF_LOG
+static UINT32 s_mlc_vblank_polls = 0;
+static UINT32 s_mlc_scanline_polls = 0;
+#endif
+
 static UINT8 *AllMem;
 static UINT8 *DrvPrgROM;
 static UINT8 *DrvGfxROM0;
@@ -112,9 +120,11 @@ static inline void palette_write(INT32 offset)
 
 	UINT32 *p = (UINT32*)DrvPalRAM;
 
-	UINT8 b = (p[offset] >> 10) & 0x1f;
-	UINT8 g = (p[offset] >>  5) & 0x1f;
-	UINT8 r = (p[offset] >>  0) & 0x1f;
+	UINT32 palval = BURN_ENDIAN_SWAP_INT32(p[offset]);
+
+	UINT8 b = (palval >> 10) & 0x1f;
+	UINT8 g = (palval >>  5) & 0x1f;
+	UINT8 r = (palval >>  0) & 0x1f;
 
 	r = (r << 3) | (r >> 2);
 	g = (g << 3) | (g >> 2);
@@ -144,7 +154,7 @@ static void mlc_irq_write(INT32 offset)
 		return;
 
 		case 0x14:
-			scanline_timer = *((UINT32*)(DrvIRQRAM + 0x14)) & 0xffff;
+			scanline_timer = BURN_ENDIAN_SWAP_INT32(*((UINT32*)(DrvIRQRAM + 0x14))) & 0xffff;
 		return;
 	}
 }
@@ -219,7 +229,7 @@ static void decomlc_write_long(UINT32 address, UINT32 data)
 	}
 
 	if ((address & 0xff8000) == 0x300000) {
-		*((UINT32*)(DrvPalRAM + (address & 0x7ffc))) = data;
+		*((UINT32*)(DrvPalRAM + (address & 0x7ffc))) = BURN_ENDIAN_SWAP_INT32(data);
 		palette_write(address);
 		return;
 	}
@@ -227,13 +237,13 @@ static void decomlc_write_long(UINT32 address, UINT32 data)
 	Write16Long(DrvSprRAM, 0x204000, 0x206fff)
 
 	if ((address & 0xffff80) == 0x200000) {
-		*((UINT32*)(DrvIRQRAM + (address & 0x7c))) = data;
+		*((UINT32*)(DrvIRQRAM + (address & 0x7c))) = BURN_ENDIAN_SWAP_INT32(data);
 		mlc_irq_write(address);
 		return;
 	}
 
 	if ((address & 0xffff80) == 0x200080) {
-		*((UINT32*)(DrvClipRAM + (address & 0x7c))) = data;
+		*((UINT32*)(DrvClipRAM + (address & 0x7c))) = BURN_ENDIAN_SWAP_INT32(data);
 		return;
 	}
 
@@ -289,9 +299,15 @@ static UINT8 decomlc_read_byte(UINT32 address)
 
 		case 0x200070:
 			vblank_flip ^= ~0;
+#if defined(__PSL1GHT__) && DECOMLC_PERF_LOG
+			s_mlc_vblank_polls++;
+#endif
 			return vblank_flip;
 
 		case 0x200074:
+#if defined(__PSL1GHT__) && DECOMLC_PERF_LOG
+			s_mlc_scanline_polls++;
+#endif
 			return global_scanline;
 
 		case 0x400000:
@@ -316,7 +332,7 @@ static UINT8 decomlc_read_byte(UINT32 address)
 static UINT32 decomlc_read_long(UINT32 address)
 {
 	if ((address & 0xffff80) == 0x200080) {
-		return *((UINT32*)(DrvClipRAM + (address & 0x7c)));
+		return BURN_ENDIAN_SWAP_INT32(*((UINT32*)(DrvClipRAM + (address & 0x7c))));
 	}
 
 	Read16Long(DrvSprRAM, 0x204000, 0x206fff)
@@ -350,9 +366,15 @@ static UINT32 decomlc_read_long(UINT32 address)
 
 		case 0x200070:
 			vblank_flip ^= ~0;
+#if defined(__PSL1GHT__) && DECOMLC_PERF_LOG
+			s_mlc_vblank_polls++;
+#endif
 			return vblank_flip;
 
 		case 0x200074:
+#if defined(__PSL1GHT__) && DECOMLC_PERF_LOG
+			s_mlc_scanline_polls++;
+#endif
 			return global_scanline;
 
 		case 0x400000:
@@ -483,6 +505,33 @@ static void decode_sound()
 
 static INT32 shadow_mask;
 static INT32 shadow_shift;
+static INT32 sprite_mask_is_pow2;
+static UINT32 sprite_mask_m1;
+
+#if defined(__PSL1GHT__) && DECOMLC_PERF_LOG
+#include <ppu-lv2.h>
+static uint64_t s_mlc_frames = 0;
+static uint64_t s_mlc_cpu_us = 0;
+static uint64_t s_mlc_draw_us = 0;
+static uint64_t s_mlc_snd_us = 0;
+static uint64_t s_mlc_xfer_us = 0;
+static uint64_t s_mlc_active_spr_sum = 0;
+static uint64_t s_mlc_spr_calls = 0;
+static uint64_t s_mlc_tile_calls = 0;
+static uint64_t s_mlc_tile_skipped = 0;
+static uint64_t s_mlc_lines_filled = 0;
+static uint64_t s_mlc_tb_freq = 0;
+static inline uint64_t mlc_now_us()
+{
+	uint64_t tb;
+	if (!s_mlc_tb_freq) {
+		__asm__ volatile("mftb %0" : "=r"(tb));
+		s_mlc_tb_freq = 79800000ULL;
+	}
+	__asm__ volatile("mftb %0" : "=r"(tb));
+	return (tb * 1000000ULL) / s_mlc_tb_freq;
+}
+#endif
 
 static void set_sprite_config(INT32 len, INT32 bpp)
 {
@@ -500,6 +549,8 @@ static void set_sprite_config(INT32 len, INT32 bpp)
 			break;
 		}
 	}
+	sprite_mask_is_pow2 = (sprite_mask > 0) && ((sprite_mask & (sprite_mask - 1)) == 0);
+	sprite_mask_m1 = (UINT32)(sprite_mask - 1);
 }
 
 static void decode_plane(UINT8 *src, UINT8 *dst, INT32 plane, INT32 ofst, INT32 len)
@@ -692,6 +743,39 @@ static INT32 CommonArmInit(INT32 game)
 		ArmSetWriteLongHandler(decomlc_write_long);
 		ArmSetReadByteHandler(decomlc_read_byte);
 		ArmSetReadLongHandler(decomlc_read_long);
+
+		/* Auto-detect ARM VBLANK wait loop:
+		 *   STR Rd, [Rn, #imm]; LDR Rd, [Rn, #imm]; CMP Rd, #0; Bcc -2 */
+		UINT32 sh_pc = ~0u;
+		for (UINT32 off = 4; off + 12 <= 0x100000u; off += 4)
+		{
+			UINT32 w_prev, w0, w1, w2;
+			memcpy(&w_prev, DrvPrgROM + off - 4, 4);
+			memcpy(&w0,     DrvPrgROM + off + 0, 4);
+			memcpy(&w1,     DrvPrgROM + off + 4, 4);
+			memcpy(&w2,     DrvPrgROM + off + 8, 4);
+			w_prev = BURN_ENDIAN_SWAP_INT32(w_prev);
+			w0     = BURN_ENDIAN_SWAP_INT32(w0);
+			w1     = BURN_ENDIAN_SWAP_INT32(w1);
+			w2     = BURN_ENDIAN_SWAP_INT32(w2);
+			if ((w0 & 0xfff00000u) == 0xe5900000u &&
+				(w_prev & 0xfff0ffffu) == ((w0 & 0xfff0ffffu) ^ 0x00100000u) &&
+				(w2 & 0x0fffffffu) == 0x0afffffcu)
+			{
+				UINT32 cond = w2 >> 28;
+				if (cond == 0x0u || cond == 0x1u || cond == 0x4u || cond == 0x5u)
+				{
+					UINT32 rd = (w0 >> 12) & 0xfu;
+					if (w1 == (0xe3500000u | (rd << 16)))
+					{
+						sh_pc = off + 8u;
+						break;
+					}
+				}
+			}
+		}
+		if (sh_pc != ~0u)
+			ArmSetSpeedHack(sh_pc, NULL);
 	}
 
 	deco_146_init();
@@ -712,6 +796,37 @@ static INT32 CommonArmInit(INT32 game)
 
 static INT32 DrvExit()
 {
+#if defined(__PSL1GHT__) && DECOMLC_PERF_LOG
+	if (s_mlc_frames > 0) {
+		FILE *pf = fopen("/dev_hdd0/tmp/decomlc_perf.txt", "wb");
+		if (pf) {
+			double inv = 1.0 / (double)s_mlc_frames;
+			double cpu_ms = (double)s_mlc_cpu_us * inv / 1000.0;
+			double draw_ms = (double)s_mlc_draw_us * inv / 1000.0;
+			double snd_ms = (double)s_mlc_snd_us * inv / 1000.0;
+			double xfer_ms = (double)s_mlc_xfer_us * inv / 1000.0;
+			double tot_ms = cpu_ms + draw_ms + snd_ms + xfer_ms;
+			fprintf(pf,
+				"game=%d\nuse_sh2=%d\nframes=%llu\ntot_ms=%.3f\nest_fps=%.2f\n"
+				"cpu_ms=%.3f\ndraw_ms=%.3f\nsnd_ms=%.3f\nxfer_ms=%.3f\n"
+				"avg_active_spr=%.1f\navg_spr_line_hits=%.1f\navg_tiles=%.1f\n"
+				"avg_tiles_skipped=%.1f\navg_lines_filled=%.1f\n",
+				game_select, use_sh2, (unsigned long long)s_mlc_frames,
+				tot_ms, (tot_ms > 0.0) ? (1000.0 / tot_ms) : 0.0,
+				cpu_ms, draw_ms, snd_ms, xfer_ms,
+				(double)s_mlc_active_spr_sum * inv,
+				(double)s_mlc_spr_calls * inv,
+				(double)s_mlc_tile_calls * inv,
+				(double)s_mlc_tile_skipped * inv,
+				(double)s_mlc_lines_filled * inv);
+			fclose(pf);
+		}
+	}
+	s_mlc_frames = s_mlc_cpu_us = s_mlc_draw_us = s_mlc_snd_us = s_mlc_xfer_us = 0;
+	s_mlc_active_spr_sum = s_mlc_spr_calls = s_mlc_tile_calls = 0;
+	s_mlc_tile_skipped = s_mlc_lines_filled = 0;
+	s_mlc_vblank_polls = s_mlc_scanline_polls = 0;
+#endif
 	if (use_sh2) {
 		Sh2Exit();
 	} else {
@@ -736,411 +851,665 @@ static INT32 DrvExit()
 	return 0;
 }
 
-static void mlc_drawgfxzoomline(UINT16 *dest, UINT8 *pri, INT32 *clip, UINT32 code1, UINT32 code2, UINT32 color, INT32 flipx, INT32 sx,
-		INT32 transparent_color, INT32 use8bpp, INT32 scalex, INT32 srcline, INT32 shadowMode)
+static inline UINT32 mlc_wrap_code(UINT32 code)
 {
-	if (!scalex) return;
+	return sprite_mask_is_pow2 ? (code & sprite_mask_m1) : (code % (UINT32)sprite_mask);
+}
 
-	UINT32 *m_irq_ram = (UINT32*)DrvIRQRAM;
-	const UINT32 alphaMode = m_irq_ram[0x04 / 4] & 0xc0;
-	INT32 sprite_screen_width = (scalex*16+(sx&0xffff))>>16;
+static inline int mlc_span_occluded(const UINT8 *pri, INT32 x0, INT32 x1)
+{
+	const UINT8 *p = pri + x0;
+	INT32 n = x1 - x0;
+	while (n > 0 && ((uintptr_t)p & 3)) {
+		if (!(*p & 0x80)) return 0;
+		p++; n--;
+	}
+	while (n >= 4) {
+		UINT32 w32;
+		memcpy(&w32, p, 4);
+		if ((w32 & 0x80808080u) != 0x80808080u) return 0;
+		p += 4; n -= 4;
+	}
+	while (n > 0) {
+		if (!(*p & 0x80)) return 0;
+		p++; n--;
+	}
+	return 1;
+}
 
-	sx>>=16;
+static inline void mlc_drawgfxzoomline(UINT16 *dest, UINT8 *pri, INT32 sx, INT32 sprite_screen_width,
+		INT32 x0, INT32 x1, UINT32 code1, UINT32 code2, UINT32 color, INT32 flipx,
+		INT32 transparent_color, INT32 use8bpp, INT32 srcline, INT32 shadowMode, UINT32 alphaMode,
+		INT32 *p_open_px)
+{
+	color = (color & sprite_color_mask) << sprite_depth;
+	const UINT8 *source1 = DrvGfxROM0 + (mlc_wrap_code(code1) << 8) + (srcline << 4);
+	const UINT8 *source2 = use8bpp ? (DrvGfxROM0 + (mlc_wrap_code(code2) << 8) + (srcline << 4)) : NULL;
 
-	if (sprite_screen_width)
+	/* Fast path: unzoomed 1:1 16px tile (no integer divide or fixed-point stepping) */
+	if (sprite_screen_width == 16 && !use8bpp && !(shadowMode && alphaMode))
 	{
-		INT32 dx = 0x100000/sprite_screen_width;
-		INT32 ex = sx + sprite_screen_width;
-		INT32 x_index_base;
-
-		if (flipx)
+		INT32 k = x0 - sx;
+		INT32 n = x1 - x0;
+		UINT16 *d = dest + x0;
+		UINT8 *p = pri + x0;
+		UINT8 pmask = (UINT8)(0x80 | shadowMode);
+		INT32 newly_filled = 0;
+		if (!flipx)
 		{
-			x_index_base = (sprite_screen_width-1)*dx;
-			dx = -dx;
+			const UINT8 *src = source1 + k;
+			for (INT32 i = 0; i < n; i++)
+			{
+				if (!(p[i] & 0x80))
+				{
+					INT32 c = src[i];
+					if (c != transparent_color)
+					{
+						d[i] = (UINT16)(c + color);
+						p[i] |= pmask;
+						newly_filled++;
+					}
+				}
+			}
 		}
 		else
 		{
-			x_index_base = 0;
-		}
-
-		if (sx < clip[0])
-		{
-			INT32 pixels = clip[0]-sx;
-			sx += pixels;
-			x_index_base += pixels*dx;
-		}
-
-		if (ex > clip[1]+1)
-		{
-			ex -= ex-clip[1]-1;
-		}
-
-		if (ex > sx)
-		{
-			color = (color & sprite_color_mask) << sprite_depth;
-			const UINT8 *code_base1 = DrvGfxROM0 + ((code1 % sprite_mask) * 0x100);
-			const UINT8 *code_base2 = DrvGfxROM0 + ((code2 % sprite_mask) * 0x100);
-			const UINT8 *source1 = code_base1 + (srcline) * 16;
-			const UINT8 *source2 = code_base2 + (srcline) * 16;
-
-			if (shadowMode && (alphaMode & 0xc0))
+			const UINT8 *src = source1 + (15 - k);
+			for (INT32 i = 0; i < n; i++)
 			{
-				INT32 x, x_index = x_index_base;
-				for (x = sx; x < ex; x++)
+				if (!(p[i] & 0x80))
 				{
-					if (!(pri[x] & 0x80))
+					INT32 c = src[-i];
+					if (c != transparent_color)
 					{
-						INT32 c = source1[x_index >> 16];
-						if (use8bpp)
-							c = (c << 4) | source2[x_index >> 16];
-
-						if (c != transparent_color)
-							pri[x] |= shadowMode;
+						d[i] = (UINT16)(c + color);
+						p[i] |= pmask;
+						newly_filled++;
 					}
-					x_index += dx;
-				}
-			}
-			else
-			{
-				INT32 x, x_index = x_index_base;
-				for (x = sx; x < ex; x++)
-				{
-					if (!(pri[x] & 0x80))
-					{
-						INT32 c = source1[x_index >> 16];
-						if (use8bpp)
-							c = (c << 4) | source2[x_index >> 16];
-
-						if (c != transparent_color)
-						{
-							dest[x] = c + color;
-							pri[x] |= 0x80 | shadowMode; // Mark it drawn
-						}
-					}
-					x_index += dx;
 				}
 			}
 		}
+		*p_open_px -= newly_filled;
+		return;
+	}
+
+	INT32 dx = 0x100000 / sprite_screen_width;
+	INT32 x_index_base = flipx ? ((sprite_screen_width - 1) * dx) : 0;
+	if (flipx)
+		dx = -dx;
+	if (x0 > sx)
+		x_index_base += (x0 - sx) * dx;
+
+	if (shadowMode && alphaMode)
+	{
+		INT32 x_index = x_index_base;
+		for (INT32 x = x0; x < x1; x++)
+		{
+			if (!(pri[x] & 0x80))
+			{
+				INT32 xi = x_index >> 16;
+				INT32 c = source1[xi];
+				if (use8bpp)
+					c = (c << 4) | source2[xi];
+
+				if (c != transparent_color)
+					pri[x] |= shadowMode;
+			}
+			x_index += dx;
+		}
+	}
+	else if (!use8bpp)
+	{
+		INT32 x_index = x_index_base;
+		UINT8 pmask = (UINT8)(0x80 | shadowMode);
+		INT32 newly_filled = 0;
+		for (INT32 x = x0; x < x1; x++)
+		{
+			if (!(pri[x] & 0x80))
+			{
+				INT32 c = source1[x_index >> 16];
+				if (c != transparent_color)
+				{
+					dest[x] = (UINT16)(c + color);
+					pri[x] |= pmask;
+					newly_filled++;
+				}
+			}
+			x_index += dx;
+		}
+		*p_open_px -= newly_filled;
+	}
+	else
+	{
+		INT32 x_index = x_index_base;
+		UINT8 pmask = (UINT8)(0x80 | shadowMode);
+		INT32 newly_filled = 0;
+		for (INT32 x = x0; x < x1; x++)
+		{
+			if (!(pri[x] & 0x80))
+			{
+				INT32 xi = x_index >> 16;
+				INT32 c = (source1[xi] << 4) | source2[xi];
+				if (c != transparent_color)
+				{
+					dest[x] = (UINT16)(c + color);
+					pri[x] |= pmask;
+					newly_filled++;
+				}
+			}
+			x_index += dx;
+		}
+		*p_open_px -= newly_filled;
 	}
 }
 
-static void draw_sprites(INT32 scanline)
+struct MlcDecodedSprite {
+	INT32 x, y;
+	INT32 w, h;
+	INT32 fx, fy;
+	INT32 color;
+	INT32 shadowMode;
+	INT32 clipper;
+	INT32 rasterMode;
+	INT32 raster_select;
+	INT32 indx_ram;
+	INT32 indx2_ram;
+	INT32 ram_indexed;
+	INT32 fx_raw, fy_raw;
+	INT32 xscale, yscale;
+	INT32 xoffs, yoffs;
+	INT32 sprite, sprite2;
+	INT32 use8bppMode;
+	INT32 blockIsTilemapIndex;
+	INT32 useIndicesInRom;
+	INT32 tileFormat;
+	INT32 hibits;
+	// Precomputed vertical geometry for non-raster sprites
+	INT32 y_lo, y_hi;
+	INT32 full_realybase;
+	INT32 ratio;
+	INT32 xbase;
+	INT32 xinc;
+};
+
+static MlcDecodedSprite s_mlc_sprites[384];
+static INT32 s_mlc_sprite_count = 0;
+
+static void build_sprite_list()
 {
-	UINT32 *index_ptr=NULL;
-	INT32 offs,fx=0,fy=0,x,y,color,colorOffset,sprite,indx,h,w,bx,by,fx1,fy1;
-	INT32 xoffs,yoffs;
 	UINT8 *rom = DrvGfxROM1 + 0x20000, *index_ptr8;
-	UINT8 *rawrom = DrvGfxROM1;
-	INT32 blockIsTilemapIndex=0;
-	INT32 sprite2=0,use8bppMode=0;
-	INT32 yscale,xscale;
-	INT32 useIndicesInRom=0;
-	INT32 hibits=0;
-	INT32 tileFormat=0;
-	INT32 rasterMode=0;
-
-	INT32 clipper=0;
-
-	UINT16 *dest = pTransDraw + ((scanline - 8) * nScreenWidth);
-	UINT8 *pri = pPrioDraw + ((scanline - 8) * nScreenWidth);
-
-	INT32 clip[4];
-	UINT16* mlc_spriteram=(UINT16*)DrvSprBuf;
-	UINT32 *m_mlc_clip_ram = (UINT32*)DrvClipRAM;
+	UINT16 *mlc_spriteram = (UINT16*)DrvSprBuf;
 	UINT32 *m_mlc_vram = (UINT32*)DrvVRAM;
-	UINT32 *m_irq_ram = (UINT32*)DrvIRQRAM;
+	INT32 count = 0;
 
-	for (offs = 0; offs < (0x3000 / 4); offs += 8)
+	for (INT32 offs = 0; offs < (0x3000 / 4); offs += 8)
 	{
-		use8bppMode = (offs + 8 < (0x3000 / 4)) && (mlc_spriteram[offs + 8 + 1] & 0x1000) && (mlc_spriteram[offs + 8 + 0] & 0x8000);
+		INT32 use8bppMode = (offs + 8 < (0x3000 / 4))
+			&& (BURN_ENDIAN_SWAP_INT16(mlc_spriteram[offs + 8 + 1]) & 0x1000)
+			&& (BURN_ENDIAN_SWAP_INT16(mlc_spriteram[offs + 8 + 0]) & 0x8000);
 		if (use8bppMode)
 			offs += 8;
 
-		if ((mlc_spriteram[offs+0]&0x8000)==0)
+		UINT16 s0 = BURN_ENDIAN_SWAP_INT16(mlc_spriteram[offs + 0]);
+		if ((s0 & 0x8000) == 0)
 			continue;
-		if ((mlc_spriteram[offs+1]&0x2000) && (nCurrentFrame & 1))
+		UINT16 s1 = BURN_ENDIAN_SWAP_INT16(mlc_spriteram[offs + 1]);
+		if ((s1 & 0x2000) && (nCurrentFrame & 1))
 			continue;
 
-		y = mlc_spriteram[offs+2]&0x7ff;
-		x = mlc_spriteram[offs+3]&0x7ff;
+		UINT16 s2 = BURN_ENDIAN_SWAP_INT16(mlc_spriteram[offs + 2]);
+		UINT16 s3 = BURN_ENDIAN_SWAP_INT16(mlc_spriteram[offs + 3]);
+		UINT16 s4 = BURN_ENDIAN_SWAP_INT16(mlc_spriteram[offs + 4]);
+		UINT16 s5 = BURN_ENDIAN_SWAP_INT16(mlc_spriteram[offs + 5]);
 
-		if (x&0x400) x=-(0x400-(x&0x3ff));
-		if (y&0x400) y=-(0x400-(y&0x3ff));
+		INT32 y = s2 & 0x7ff;
+		INT32 x = s3 & 0x7ff;
+		if (x & 0x400) x = -(0x400 - (x & 0x3ff));
+		if (y & 0x400) y = -(0x400 - (y & 0x3ff));
 
-		fx = mlc_spriteram[offs+1]&0x8000;
-		fy = mlc_spriteram[offs+1]&0x4000;
-		color = mlc_spriteram[offs+1]&0xff;
+		INT32 fx = s1 & 0x8000;
+		INT32 fy = s1 & 0x4000;
+		INT32 color = s1 & 0xff;
+		INT32 raster_select = (s1 & 0x0180) >> 7;
+		INT32 rasterMode = (s1 >> 10) & 0x1;
+		INT32 clipper = (s1 >> 8) & 0x3;
+		INT32 indx = s0 & 0x3fff;
+		INT32 yscale = s4 & 0x3ff;
+		INT32 xscale = s5 & 0x3ff;
 
-		INT32 raster_select = (mlc_spriteram[offs+1]&0x0180)>>7;
-
-		rasterMode = (mlc_spriteram[offs+1]>>10)&0x1;
-
-		clipper = (mlc_spriteram[offs+1]>>8)&0x3;
-
-		indx = mlc_spriteram[offs+0]&0x3fff;
-		yscale = mlc_spriteram[offs+4]&0x3ff;
-		xscale = mlc_spriteram[offs+5]&0x3ff;
-		colorOffset = 0;
-
-		clipper=((clipper&2)>>1)|((clipper&1)<<1); // Swap low two bits
-
-		INT32 upperclip = (mlc_spriteram[offs+1]>>10)&0x2;
-
-		if (upperclip)
+		clipper = ((clipper & 2) >> 1) | ((clipper & 1) << 1);
+		if ((s1 >> 10) & 0x2)
 			clipper |= 0x4;
 
-		INT32 min_y = m_mlc_clip_ram[(clipper*4)+0];
-		INT32 max_y = m_mlc_clip_ram[(clipper*4)+1];
+		INT32 shadowMode = (color & shadow_mask) >> shadow_shift;
+		color &= sprite_color_mask;
+		if (use8bppMode)
+			color = (BURN_ENDIAN_SWAP_INT16(mlc_spriteram[offs + 1 - 8]) & 0x7f);
 
-		if (scanline<min_y) continue;
-		if (scanline>max_y) continue;
+		INT32 h, w, sprite, sprite2 = 0;
+		INT32 yoffs, xoffs, fx1, fy1;
+		INT32 blockIsTilemapIndex, tileFormat, useIndicesInRom = 0, hibits = 0;
 
-		clip[0]=m_mlc_clip_ram[(clipper*4)+2];
-		clip[1]=m_mlc_clip_ram[(clipper*4)+3];
+		if (s0 & 0x4000)
+		{
+			index_ptr8 = rom + indx * 8;
+			if ((index_ptr8[5] & 0x01) && (nCurrentFrame & 1))
+				continue;
 
-		INT32 shadowMode = (color & shadow_mask) >> shadow_shift; // shadow mode (OK for skullfng)
-		color&=sprite_color_mask;
+			h = index_ptr8[1] & 0xf;
+			w = index_ptr8[3] & 0xf;
+			if (!h) h = 16;
+			if (!w) w = 16;
 
-		if (use8bppMode) {
-			color = (mlc_spriteram[offs + 1 - 8] & 0x7f);
+			sprite = (index_ptr8[7] << 8) | index_ptr8[6] | ((index_ptr8[4] & 3) << 16);
+			yoffs = index_ptr8[0] & 0xff;
+			xoffs = index_ptr8[2] & 0xff;
+			fy1 = (index_ptr8[1] & 0x10) >> 4;
+			fx1 = (index_ptr8[3] & 0x10) >> 4;
+			tileFormat = index_ptr8[4] & 0x80;
+			blockIsTilemapIndex = (index_ptr8[4] & 0xc0) ? 1 : 0;
+			useIndicesInRom = 0;
 		}
+		else
+		{
+			indx &= 0x1fff;
+			UINT32 *index_ptr = m_mlc_vram + indx * 4;
+			UINT32 ip0 = BURN_ENDIAN_SWAP_INT32(index_ptr[0]);
+			UINT32 ip1 = BURN_ENDIAN_SWAP_INT32(index_ptr[1]);
+			UINT32 ip2 = BURN_ENDIAN_SWAP_INT32(index_ptr[2]);
+			UINT32 ip3 = BURN_ENDIAN_SWAP_INT32(index_ptr[3]);
 
-		// Lookup tiles/size in sprite index ram OR in the lookup rom
-		if (mlc_spriteram[offs+0]&0x4000) {
-			index_ptr8=rom + indx*8; // Byte ptr
-
-			if (index_ptr8[5] & 0x01 && nCurrentFrame & 1)
+			if ((ip2 & 0x0100) && (nCurrentFrame & 1))
 				continue;
 
-			h=(index_ptr8[1]>>0)&0xf;
-			w=(index_ptr8[3]>>0)&0xf;
+			h = (ip0 >> 8) & 0xf;
+			w = (ip1 >> 8) & 0xf;
+			if (!h) h = 16;
+			if (!w) w = 16;
 
-			if (!h) h=16;
-			if (!w) w=16;
-
-			sprite = (index_ptr8[7]<<8)|index_ptr8[6];
-			sprite |= (index_ptr8[4]&3)<<16;
-
-			yoffs=index_ptr8[0]&0xff;
-			xoffs=index_ptr8[2]&0xff;
-
-			fy1=(index_ptr8[1]&0x10)>>4;
-			fx1=(index_ptr8[3]&0x10)>>4;
-
-			tileFormat=index_ptr8[4]&0x80;
-
-			if (index_ptr8[4]&0xc0)
-				blockIsTilemapIndex=1;
-			else
-				blockIsTilemapIndex=0;
-
-			useIndicesInRom=0;
-		} else {
-			indx&=0x1fff;
-			index_ptr=m_mlc_vram + indx*4;
-
-			if (index_ptr[2] & 0x0100 && nCurrentFrame & 1)
-				continue;
-
-			h=(index_ptr[0]>>8)&0xf;
-			w=(index_ptr[1]>>8)&0xf;
-
-			if (!h) h=16;
-			if (!w) w=16;
-
-			sprite = ((index_ptr[2]&0x3)<<16) | (index_ptr[3]&0xffff);
-			if (index_ptr[2]&0xc0)
-				blockIsTilemapIndex=1;
-			else
-				blockIsTilemapIndex=0;
-
-			tileFormat=index_ptr[2]&0x80;
-
-			hibits=(index_ptr[2]&0x3c)<<10;
-			useIndicesInRom=index_ptr[2]&3;
-
-			yoffs=index_ptr[0]&0xff;
-			xoffs=index_ptr[1]&0xff;
-
-			fy1=(index_ptr[0]&0x1000)>>12;
-			fx1=(index_ptr[1]&0x1000)>>12;
+			sprite = ((ip2 & 0x3) << 16) | (ip3 & 0xffff);
+			blockIsTilemapIndex = (ip2 & 0xc0) ? 1 : 0;
+			tileFormat = ip2 & 0x80;
+			hibits = (ip2 & 0x3c) << 10;
+			useIndicesInRom = ip2 & 3;
+			yoffs = ip0 & 0xff;
+			xoffs = ip1 & 0xff;
+			fy1 = (ip0 & 0x1000) >> 12;
+			fx1 = (ip1 & 0x1000) >> 12;
 		}
 
 		if (use8bppMode)
 		{
-			indx = mlc_spriteram[offs + 0 - 8] & 0x7fff;
-			if (indx & 0x4000)
+			INT32 indx2 = BURN_ENDIAN_SWAP_INT16(mlc_spriteram[offs + 0 - 8]) & 0x7fff;
+			if (indx2 & 0x4000)
 			{
-				index_ptr8 = rom + indx * 8;
+				index_ptr8 = rom + indx2 * 8;
 				sprite2 = (index_ptr8[7] << 8) | index_ptr8[6];
 			}
 			else
 			{
-				indx &= 0x1fff;
-				index_ptr = m_mlc_vram + indx * 4;
-				sprite2 = ((index_ptr[2] & 0x3) << 16) | (index_ptr[3] & 0xffff);
+				indx2 &= 0x1fff;
+				UINT32 *index_ptr = m_mlc_vram + indx2 * 4;
+				UINT32 ip2_2 = BURN_ENDIAN_SWAP_INT32(index_ptr[2]);
+				UINT32 ip3_2 = BURN_ENDIAN_SWAP_INT32(index_ptr[3]);
+				sprite2 = ((ip2_2 & 0x3) << 16) | (ip3_2 & 0xffff);
 			}
 		}
 
-		if(fx1) fx^=0x8000;
-		if(fy1) fy^=0x4000;
+		if (fx1) fx ^= 0x8000;
+		if (fy1) fy ^= 0x4000;
 
-		INT32 extra_x_scale = 0x100;
-
-		if (rasterMode)
-		{
-			if (raster_select==1 || raster_select==2 || raster_select==3)
-			{
-				INT32 irq_base_reg; // 6, 9, 12  are possible
-				if (raster_select== 1) irq_base_reg = 6;    // OK upper screen.. left?
-				else if (raster_select== 2) irq_base_reg = 9; // OK upper screen.. main / center
-				else irq_base_reg = 12;
-
-				INT32 extra_y_off = m_irq_ram[irq_base_reg+0] & 0x7ff;
-				INT32 extra_x_off = m_irq_ram[irq_base_reg+1] & 0x7ff;
-				extra_x_scale = (m_irq_ram[irq_base_reg+2]>>0) & 0x3ff;
-
-				if (extra_x_off & 0x400) { extra_x_off -= 0x800; }
-				if (extra_y_off & 0x400) { extra_y_off -= 0x800; }
-
-				x += extra_x_off;
-				y += extra_y_off;
-			}
-		}
-
-		const INT32 yscale_frac = (yscale << 8);
-		const INT32 real_h = h * 16;
-
-		xscale *= extra_x_scale;
-
-		INT32 ybase=y<<16;
-		INT32 yinc=yscale_frac*16;
-
-		if (fy)
-			ybase+=(yoffs-15) * yscale_frac - ((h-1)*yinc);
-		else
-			ybase-=yoffs * yscale_frac;
-
-		INT32 xbase=x<<16;
-		INT32 xinc=(xscale)*16;
-
-		if (fx)
-			xbase+=(xoffs-15) * (xscale) - ((w-1)*xinc);
-		else
-			xbase-=xoffs * (xscale);
-
-		INT32 full_realybase = ybase;
-		INT32 full_sprite_screen_height = ((yscale<<8)*real_h+(0));
-		INT32 full_sprite_screen_height_unscaled = ((1)*real_h+(0));
-
-		if (!full_sprite_screen_height_unscaled)
-			continue;
-
-		INT32 ratio = full_sprite_screen_height / full_sprite_screen_height_unscaled;
-
+		INT32 ratio = yscale << 8;
 		if (!ratio)
 			continue;
 
-		INT32 bby = scanline - (full_realybase>>16);
+		MlcDecodedSprite *sp = &s_mlc_sprites[count++];
+		sp->x = x;
+		sp->y = y;
+		sp->w = w;
+		sp->h = h;
+		sp->fx = fx;
+		sp->fy = fy;
+		sp->color = color;
+		sp->shadowMode = shadowMode;
+		sp->clipper = clipper;
+		sp->rasterMode = rasterMode;
+		sp->raster_select = raster_select;
+		sp->indx_ram = (s0 & 0x4000) ? -1 : (s0 & 0x1fff);
+		sp->indx2_ram = (use8bppMode && !(BURN_ENDIAN_SWAP_INT16(mlc_spriteram[offs + 0 - 8]) & 0x4000))
+			? (BURN_ENDIAN_SWAP_INT16(mlc_spriteram[offs + 0 - 8]) & 0x1fff) : -1;
+		sp->ram_indexed = (s0 & 0x4000) ? 0 : 1;
+		sp->fx_raw = s1 & 0x8000;
+		sp->fy_raw = s1 & 0x4000;
+		sp->xscale = xscale;
+		sp->yscale = yscale;
+		sp->xoffs = xoffs;
+		sp->yoffs = yoffs;
+		sp->sprite = sprite;
+		sp->sprite2 = sprite2;
+		sp->use8bppMode = use8bppMode;
+		sp->blockIsTilemapIndex = blockIsTilemapIndex;
+		sp->useIndicesInRom = useIndicesInRom;
+		sp->tileFormat = tileFormat;
+		sp->hibits = hibits;
+		sp->ratio = ratio;
 
+		if (!rasterMode && !sp->ram_indexed)
+		{
+			INT32 yscale_frac = ratio;
+			INT32 ybase = y << 16;
+			INT32 yinc = yscale_frac * 16;
+			if (fy)
+				ybase += (yoffs - 15) * yscale_frac - ((h - 1) * yinc);
+			else
+				ybase -= yoffs * yscale_frac;
+
+			INT32 full_h = ratio * (h * 16);
+			INT32 y0 = ybase >> 16;
+			INT32 y1 = y0 + (full_h >> 16) - 1;
+			if (y0 > 247 || y1 < 8)
+			{
+				count--;
+				continue;
+			}
+			sp->full_realybase = ybase;
+			sp->y_lo = (y0 < 8) ? 8 : y0;
+			sp->y_hi = (y1 > 247) ? 247 : y1;
+
+			INT32 xs = xscale * 0x100;
+			INT32 xbase = x << 16;
+			INT32 xinc = xs * 16;
+			if (fx)
+				xbase += (xoffs - 15) * xs - ((w - 1) * xinc);
+			else
+				xbase -= xoffs * xs;
+			sp->xbase = xbase;
+			sp->xinc = xinc;
+		}
+		else
+		{
+			sp->full_realybase = 0;
+			sp->y_lo = 8;
+			sp->y_hi = 247;
+			sp->xbase = 0;
+			sp->xinc = 0;
+		}
+	}
+
+	s_mlc_sprite_count = count;
+}
+
+static void draw_sprites(INT32 scanline)
+{
+	if (s_mlc_sprite_count <= 0)
+		return;
+
+	UINT8 *rawrom = DrvGfxROM1;
+	UINT16 *dest = pTransDraw + ((scanline - 8) * nScreenWidth);
+	UINT8 *pri = pPrioDraw + ((scanline - 8) * nScreenWidth);
+	UINT32 *m_mlc_clip_ram = (UINT32*)DrvClipRAM;
+	UINT32 *m_mlc_vram = (UINT32*)DrvVRAM;
+	UINT32 *m_irq_ram = (UINT32*)DrvIRQRAM;
+	const UINT32 alphaMode = BURN_ENDIAN_SWAP_INT32(m_irq_ram[0x04 / 4]) & 0xc0;
+	INT32 line_has_shadow = 0;
+	INT32 open_px = nScreenWidth;
+
+	for (INT32 si = 0; si < s_mlc_sprite_count; si++)
+	{
+		if (open_px <= 0)
+		{
+#if defined(__PSL1GHT__) && DECOMLC_PERF_LOG
+			s_mlc_lines_filled++;
+#endif
+			break;
+		}
+		const MlcDecodedSprite *sp = &s_mlc_sprites[si];
+		if (scanline < sp->y_lo || scanline > sp->y_hi)
+			continue;
+
+		INT32 clipper = sp->clipper;
+		INT32 min_y = BURN_ENDIAN_SWAP_INT32(m_mlc_clip_ram[(clipper * 4) + 0]);
+		INT32 max_y = BURN_ENDIAN_SWAP_INT32(m_mlc_clip_ram[(clipper * 4) + 1]);
+		if (scanline < min_y || scanline > max_y)
+			continue;
+
+		INT32 clip0 = BURN_ENDIAN_SWAP_INT32(m_mlc_clip_ram[(clipper * 4) + 2]);
+		INT32 clip1_p1 = BURN_ENDIAN_SWAP_INT32(m_mlc_clip_ram[(clipper * 4) + 3]) + 1;
+		if (clip0 < 0) clip0 = 0;
+		if (clip1_p1 > nScreenWidth) clip1_p1 = nScreenWidth;
+		if (clip0 >= clip1_p1)
+			continue;
+
+		INT32 w = sp->w, h = sp->h;
+		INT32 fx = sp->fx, fy = sp->fy;
+		INT32 xoffs = sp->xoffs, yoffs = sp->yoffs;
+		INT32 sprite = sp->sprite, sprite2 = sp->sprite2;
+		INT32 blockIsTilemapIndex = sp->blockIsTilemapIndex;
+		INT32 useIndicesInRom = sp->useIndicesInRom;
+		INT32 tileFormat = sp->tileFormat;
+		INT32 hibits = sp->hibits;
+		INT32 full_realybase, xbase, xinc, xs;
+
+		/* Re-read RAM-indexed sprite descriptors live per scanline so mid-frame
+		 * m_mlc_vram updates during scene transitions never shear or flash. */
+		if (sp->ram_indexed)
+		{
+			UINT32 *index_ptr = m_mlc_vram + sp->indx_ram * 4;
+			UINT32 ip0 = BURN_ENDIAN_SWAP_INT32(index_ptr[0]);
+			UINT32 ip1 = BURN_ENDIAN_SWAP_INT32(index_ptr[1]);
+			UINT32 ip2 = BURN_ENDIAN_SWAP_INT32(index_ptr[2]);
+			UINT32 ip3 = BURN_ENDIAN_SWAP_INT32(index_ptr[3]);
+			if ((ip2 & 0x0100) && (nCurrentFrame & 1))
+				continue;
+			h = (ip0 >> 8) & 0xf;
+			w = (ip1 >> 8) & 0xf;
+			if (!h) h = 16;
+			if (!w) w = 16;
+			sprite = ((ip2 & 0x3) << 16) | (ip3 & 0xffff);
+			blockIsTilemapIndex = (ip2 & 0xc0) ? 1 : 0;
+			tileFormat = ip2 & 0x80;
+			hibits = (ip2 & 0x3c) << 10;
+			useIndicesInRom = ip2 & 3;
+			yoffs = ip0 & 0xff;
+			xoffs = ip1 & 0xff;
+			fx = sp->fx_raw ^ (((ip1 & 0x1000) >> 12) ? 0x8000 : 0);
+			fy = sp->fy_raw ^ (((ip0 & 0x1000) >> 12) ? 0x4000 : 0);
+			if (sp->indx2_ram >= 0)
+			{
+				UINT32 *ip_b = m_mlc_vram + sp->indx2_ram * 4;
+				sprite2 = ((BURN_ENDIAN_SWAP_INT32(ip_b[2]) & 0x3) << 16) |
+					(BURN_ENDIAN_SWAP_INT32(ip_b[3]) & 0xffff);
+			}
+		}
+
+		if (!sp->rasterMode && !sp->ram_indexed)
+		{
+			full_realybase = sp->full_realybase;
+			xbase = sp->xbase;
+			xinc = sp->xinc;
+			xs = sp->xscale * 0x100;
+		}
+		else
+		{
+			INT32 x = sp->x, y = sp->y;
+			INT32 extra_x_scale = 0x100;
+			if (sp->rasterMode)
+			{
+				INT32 rs = sp->raster_select;
+				if (rs == 1 || rs == 2 || rs == 3)
+				{
+					INT32 irq_base_reg = (rs == 1) ? 6 : ((rs == 2) ? 9 : 12);
+					INT32 extra_y_off = BURN_ENDIAN_SWAP_INT32(m_irq_ram[irq_base_reg + 0]) & 0x7ff;
+					INT32 extra_x_off = BURN_ENDIAN_SWAP_INT32(m_irq_ram[irq_base_reg + 1]) & 0x7ff;
+					extra_x_scale = BURN_ENDIAN_SWAP_INT32(m_irq_ram[irq_base_reg + 2]) & 0x3ff;
+					if (extra_x_off & 0x400) extra_x_off -= 0x800;
+					if (extra_y_off & 0x400) extra_y_off -= 0x800;
+					x += extra_x_off;
+					y += extra_y_off;
+				}
+			}
+			INT32 yscale_frac = sp->ratio;
+			INT32 ybase = y << 16;
+			INT32 yinc = yscale_frac * 16;
+			if (fy)
+				ybase += (yoffs - 15) * yscale_frac - ((h - 1) * yinc);
+			else
+				ybase -= yoffs * yscale_frac;
+			full_realybase = ybase;
+
+			xs = sp->xscale * extra_x_scale;
+			xbase = x << 16;
+			xinc = xs * 16;
+			if (fx)
+				xbase += (xoffs - 15) * xs - ((w - 1) * xinc);
+			else
+				xbase -= xoffs * xs;
+		}
+
+		if (!xs)
+			continue;
+
+		INT32 bby = scanline - (full_realybase >> 16);
 		if (bby < 0)
 			continue;
-
-		if (bby >= full_sprite_screen_height>>16)
+		if (bby >= ((sp->ratio * (h * 16)) >> 16))
 			continue;
 
-		INT32 srcline = ((bby<<16) / ratio);
+		/* Fast horizontal reject for entire multi-tile sprite */
+		INT32 sp_left, sp_right;
+		if (w == 1)
+		{
+			sp_left = xbase >> 16;
+			sp_right = sp_left + ((xs * 16 + (xbase & 0xffff)) >> 16);
+		}
+		else if (xinc > 0)
+		{
+			sp_left = xbase >> 16;
+			INT32 last = xbase + (w - 1) * xinc;
+			sp_right = (last >> 16) + ((xs * 16 + (last & 0xffff)) >> 16);
+		}
+		else
+		{
+			sp_left = sp_right = 0; /* defensive fallback */
+		}
+		if (sp_right > sp_left && (sp_right <= clip0 || sp_left >= clip1_p1))
+			continue;
 
-		by = srcline >> 4;
-
+		INT32 srcline = (sp->ratio == 0x10000) ? bby : ((bby << 16) / sp->ratio);
+		INT32 by = srcline >> 4;
 		if (by >= h)
 			continue;
 
-		srcline &=0xf;
-		if( fy )
-		{
+		srcline &= 0xf;
+		if (fy)
 			srcline = 15 - srcline;
-		}
 
-		for (bx=0; bx<w; bx++) {
+		if (sp->shadowMode)
+			line_has_shadow = 1;
+
+#if defined(__PSL1GHT__) && DECOMLC_PERF_LOG
+		s_mlc_spr_calls++;
+		s_mlc_tile_calls += (uint64_t)w;
+#endif
+
+		INT32 row_base;
+		if (fx)
+			row_base = (fy ? (h - 1 - by) : by) * w + (w - 1);
+		else
+			row_base = (fy ? (h - 1 - by) : by) * w;
+		INT32 bx_step = fx ? -1 : 1;
+
+		for (INT32 bx = 0; bx < w; bx++)
+		{
 			INT32 realxbase = xbase + bx * xinc;
-			INT32 count = 0;
-			if (fx)
+			INT32 tile_w = (xs * 16 + (realxbase & 0xffff)) >> 16;
+			if (!tile_w)
+				continue;
+			INT32 sx = realxbase >> 16;
+			INT32 ex = sx + tile_w;
+			INT32 x0 = (sx < clip0) ? clip0 : sx;
+			INT32 x1 = (ex > clip1_p1) ? clip1_p1 : ex;
+			if (x0 >= x1)
 			{
-				if (fy)
-					count = (h-1-by) * w + (w-1-bx);
-				else
-					count = by * w + (w-1-bx);
+#if defined(__PSL1GHT__) && DECOMLC_PERF_LOG
+				s_mlc_tile_skipped++;
+#endif
+				continue;
 			}
-			else
+			if (!(sp->shadowMode && alphaMode) && mlc_span_occluded(pri, x0, x1))
 			{
-				if (fy)
-					count = (h-1-by) * w + bx;
-				else
-					count = by * w + bx;
+#if defined(__PSL1GHT__) && DECOMLC_PERF_LOG
+				s_mlc_tile_skipped++;
+#endif
+				continue;
 			}
 
-			INT32 tile=sprite + count;
-			INT32 tile2=sprite2 + count;
+			INT32 count = row_base + bx * bx_step;
+			INT32 tile = sprite + count;
+			INT32 tile2 = sprite2 + count;
+			INT32 colorOffset = 0;
 
-			if (blockIsTilemapIndex) {
+			if (blockIsTilemapIndex)
+			{
 				if (useIndicesInRom)
 				{
-					const UINT8* ptr=rawrom+(tile*2);
-					tile=(*ptr) + ((*(ptr+1))<<8);
-
-					if (use8bppMode) {
-						const UINT8* ptr2=rawrom+(tile2*2);
-						tile2=(*ptr2) + ((*(ptr2+1))<<8);
+					const UINT8 *ptr = rawrom + (tile * 2);
+					tile = ptr[0] | (ptr[1] << 8);
+					if (sp->use8bppMode)
+					{
+						const UINT8 *ptr2 = rawrom + (tile2 * 2);
+						tile2 = ptr2[0] | (ptr2[1] << 8);
 					}
 					else
 					{
-						tile2=0;
+						tile2 = 0;
 					}
-
 					if (tileFormat)
 					{
-						colorOffset=(tile&0xf000)>>12;
-						tile=(tile&0x0fff)|hibits;
-						tile2=(tile2&0x0fff)|hibits;
+						colorOffset = (tile & 0xf000) >> 12;
+						tile = (tile & 0x0fff) | hibits;
+						tile2 = (tile2 & 0x0fff) | hibits;
 					}
 					else
 					{
-						colorOffset=0;
-						tile=(tile&0xffff)|(hibits<<2);
-						tile2=(tile2&0xffff)|(hibits<<2);
+						tile = (tile & 0xffff) | (hibits << 2);
+						tile2 = (tile2 & 0xffff) | (hibits << 2);
 					}
 				}
 				else
 				{
-					const UINT32 * ptr=m_mlc_vram + ((tile)&0x7fff);
-					tile=(*ptr)&0xffff;
-
+					tile = BURN_ENDIAN_SWAP_INT32(m_mlc_vram[tile & 0x7fff]) & 0xffff;
 					if (tileFormat)
 					{
-						colorOffset=(tile&0xf000)>>12;
-						tile=(tile&0x0fff)|hibits;
+						colorOffset = (tile & 0xf000) >> 12;
+						tile = (tile & 0x0fff) | hibits;
 					}
 					else
 					{
-						colorOffset=0;
-						tile=(tile&0xffff)|(hibits<<2);
+						tile = (tile & 0xffff) | (hibits << 2);
 					}
-
-					tile2=0;
+					tile2 = 0;
 				}
 			}
 
-			mlc_drawgfxzoomline(dest,pri,clip,tile,tile2,color + colorOffset,fx,realxbase,0,use8bppMode,(xscale), srcline, shadowMode);
+			mlc_drawgfxzoomline(dest, pri, sx, tile_w, x0, x1,
+				(UINT32)tile, (UINT32)tile2, (UINT32)(sp->color + colorOffset),
+				fx, 0, sp->use8bppMode, srcline, sp->shadowMode, alphaMode, &open_px);
+			if (open_px <= 0)
+				break;
 		}
 	}
 
 	// if needed, apply shadow/hilite to this line
-
-	for (x = 0; x < nScreenWidth; x++) {
-		switch (pri[x] & 3) {
-			case 1: dest[x] |= 0x800; break;	// shadow
-			case 2: dest[x] |= 0x1000; break;	// hilite
+	if (line_has_shadow)
+	{
+		for (INT32 x = 0; x < nScreenWidth; x++)
+		{
+			switch (pri[x] & 3)
+			{
+				case 1: dest[x] |= 0x800; break;	// shadow
+				case 2: dest[x] |= 0x1000; break;	// hilite
+			}
 		}
 	}
 }
@@ -1176,12 +1545,18 @@ static INT32 DrvFrame()
 	}
 
 	BurnTransferClear();
+	build_sprite_list();
 
 	INT32 nInterleave = 256;
 	INT32 nCyclesTotal = (use_sh2 ? 21000000 : 14000000) / 58;
 	INT32 nCyclesDone = 0;
 
 	(use_sh2) ? Sh2NewFrame() : ArmNewFrame();
+
+#if defined(__PSL1GHT__) && DECOMLC_PERF_LOG
+	uint64_t t_cpu = 0, t_draw = 0, t_snd = 0, t_xfer = 0;
+	s_mlc_active_spr_sum += (uint64_t)s_mlc_sprite_count;
+#endif
 
 	for (INT32 i = 0; i < nInterleave; i++)
 	{
@@ -1196,18 +1571,43 @@ static INT32 DrvFrame()
 			scanline_timer = ~0;
 		}
 
+#if defined(__PSL1GHT__) && DECOMLC_PERF_LOG
+		uint64_t t0 = mlc_now_us();
+#endif
 		nCyclesDone += (use_sh2) ? Sh2Run(nCyclesTotal / nInterleave) : ArmRun(nCyclesTotal / nInterleave);
+#if defined(__PSL1GHT__) && DECOMLC_PERF_LOG
+		uint64_t t1 = mlc_now_us();
+		t_cpu += (t1 - t0);
+#endif
 
 		if (i >= 8 && i < 248) draw_sprites(i);
+#if defined(__PSL1GHT__) && DECOMLC_PERF_LOG
+		if (i >= 8 && i < 248) t_draw += (mlc_now_us() - t1);
+#endif
 	}
 
+#if defined(__PSL1GHT__) && DECOMLC_PERF_LOG
+	uint64_t ts0 = mlc_now_us();
+#endif
 	if (pBurnSoundOut) {
 		YMZ280BRender(pBurnSoundOut, nBurnSoundLen);
 	}
+#if defined(__PSL1GHT__) && DECOMLC_PERF_LOG
+	uint64_t ts1 = mlc_now_us();
+	t_snd = ts1 - ts0;
+#endif
 
 	if (pBurnDraw) {
 		DrvDraw();
 	}
+#if defined(__PSL1GHT__) && DECOMLC_PERF_LOG
+	t_xfer = mlc_now_us() - ts1;
+	s_mlc_frames++;
+	s_mlc_cpu_us += t_cpu;
+	s_mlc_draw_us += t_draw;
+	s_mlc_snd_us += t_snd;
+	s_mlc_xfer_us += t_xfer;
+#endif
 
 	memcpy (DrvSprBuf, DrvSprRAM, 0x1800);
 

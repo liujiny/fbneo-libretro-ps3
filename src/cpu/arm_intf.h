@@ -1,3 +1,16 @@
+#define ARM_PAGE_SHIFT		12
+#define ARM_PAGE_BYTE_AND	0x00fff
+#define ARM_PAGE_LONG_AND	0x00ffc
+#define ARM_MAX_MASK		0x03ffffff
+
+extern UINT8 **arm_membase[3];
+void ArmInvalidateTlb(void);
+void ArmWriteByteSlow(UINT32 addr, UINT8 data);
+void ArmWriteLongSlow(UINT32 addr, UINT32 data);
+UINT8  ArmReadByteSlow(UINT32 addr);
+UINT32 ArmReadLongSlow(UINT32 addr);
+UINT32 ArmFetchLongSlow(UINT32 addr);
+
 void ArmWriteByte(UINT32 addr, UINT8 data);
 void ArmWriteLong(UINT32 addr, UINT32 data);
 UINT8  ArmReadByte(UINT32 addr);

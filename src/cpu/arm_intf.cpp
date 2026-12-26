@@ -15,7 +15,8 @@
 #define WRITE	1
 #define FETCH	2
 
-static UINT8 **membase[3]; // 0 read, 1, write, 2 opcode
+UINT8 **arm_membase[3]; // 0 read, 1, write, 2 opcode
+#define membase arm_membase
 
 static void (*pWriteLongHandler)(UINT32, UINT32  ) = NULL;
 static void (*pWriteByteHandler)(UINT32, UINT8 ) = NULL;
@@ -90,6 +91,7 @@ void ArmMapMemory(UINT8 *src, INT32 start, INT32 finish, INT32 type)
 		if (type & (1 << WRITE)) membase[WRITE][offset] = src + (i << PAGE_SHIFT);
 		if (type & (1 << FETCH)) membase[FETCH][offset] = src + (i << PAGE_SHIFT);
 	}
+	ArmInvalidateTlb();
 }
 
 void ArmSetWriteByteHandler(void (*write)(UINT32, UINT8))
@@ -126,6 +128,57 @@ void ArmSetReadLongHandler(UINT32 (*read)(UINT32))
 #endif
 
 	pReadLongHandler = read;
+}
+
+void ArmWriteByteSlow(UINT32 addr, UINT8 data)
+{
+	if (pWriteByteHandler) {
+		pWriteByteHandler(addr, data);
+	}
+}
+
+void ArmWriteLongSlow(UINT32 addr, UINT32 data)
+{
+	if (pWriteLongHandler) {
+		pWriteLongHandler(addr, data);
+	}
+}
+
+UINT8 ArmReadByteSlow(UINT32 addr)
+{
+	if (pReadByteHandler) {
+		return pReadByteHandler(addr);
+	}
+	return 0;
+}
+
+UINT32 ArmReadLongSlow(UINT32 addr)
+{
+	if (pReadLongHandler) {
+		return pReadLongHandler(addr);
+	}
+	return 0;
+}
+
+UINT32 ArmFetchLongSlow(UINT32 addr)
+{
+	if (ArmSpeedHackAddress == addr) {
+		if (pArmSpeedHackCallback) {
+			pArmSpeedHackCallback();
+		} else {
+			ArmRunEnd();
+		}
+	}
+
+	if (membase[FETCH][addr >> PAGE_SHIFT] != NULL) {
+		return BURN_ENDIAN_SWAP_INT32(*((UINT32*)(membase[FETCH][addr >> PAGE_SHIFT] + (addr & PAGE_LONG_AND))));
+	}
+
+	if (pReadLongHandler) {
+		return pReadLongHandler(addr);
+	}
+
+	return 0;
 }
 
 void ArmWriteByte(UINT32 addr, UINT8 data)
@@ -322,6 +375,7 @@ void ArmInit(INT32 /*CPU*/) // only one cpu supported
 
 	pArmSpeedHackCallback = NULL;
 	ArmSpeedHackAddress = ~0;
+	ArmInvalidateTlb();
 }
 
 void ArmExit()
@@ -331,6 +385,8 @@ void ArmExit()
 #endif
 
 	if (!DebugCPU_ARMInitted) return;
+
+	ArmInvalidateTlb();
 
 	for (INT32 i = 0; i < 3; i++) {
 		if (membase[i]) {
