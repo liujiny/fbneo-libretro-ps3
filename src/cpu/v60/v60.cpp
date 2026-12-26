@@ -42,11 +42,96 @@ inline UINT32 f2u(float f)
 
 //#define LOG_MEM
 
-#define page_size	0x800
-#define page_mask	0x7ff
+#define page_shift	11
+#define page_size	(1u << page_shift)
+#define page_mask	(page_size - 1u)
+
+#define V60_TLB_SIZE	64u
+#define V60_TLB_MASK	(V60_TLB_SIZE - 1u)
+#define V60_TLB_INVALID	0xffffffffu
+
+struct V60TlbEntry {
+	UINT32 tag;
+	uintptr_t bias;
+};
+
+static V60TlbEntry v60_dtlb_r[V60_TLB_SIZE];
+static V60TlbEntry v60_dtlb_w[V60_TLB_SIZE];
+static UINT32 v60_op_page = V60_TLB_INVALID;
+static uintptr_t v60_op_base = 0;
+
+static inline void v60_tlb_flush(void)
+{
+	for (UINT32 i = 0; i < V60_TLB_SIZE; i++) {
+		v60_dtlb_r[i].tag = V60_TLB_INVALID;
+		v60_dtlb_r[i].bias = 0;
+		v60_dtlb_w[i].tag = V60_TLB_INVALID;
+		v60_dtlb_w[i].bias = 0;
+	}
+	v60_op_page = V60_TLB_INVALID;
+	v60_op_base = 0;
+}
+
+static inline UINT16 v60_ld16le(uintptr_t addr)
+{
+#if defined(__PS3__) || defined(__PSL1GHT__)
+	UINT16 v;
+	__asm__("lhbrx %0, 0, %1" : "=r"(v) : "b"(addr), "m"(*(const char (*)[2])addr));
+	return v;
+#else
+	UINT16 v;
+	memcpy(&v, (const void*)addr, 2);
+	return BURN_ENDIAN_SWAP_INT16(v);
+#endif
+}
+
+static inline UINT32 v60_ld32le(uintptr_t addr)
+{
+#if defined(__PS3__) || defined(__PSL1GHT__)
+	UINT32 v;
+	__asm__("lwbrx %0, 0, %1" : "=r"(v) : "b"(addr), "m"(*(const char (*)[4])addr));
+	return v;
+#else
+	UINT32 v;
+	memcpy(&v, (const void*)addr, 4);
+	return BURN_ENDIAN_SWAP_INT32(v);
+#endif
+}
+
+static inline void v60_st16le(uintptr_t addr, UINT16 v)
+{
+#if defined(__PS3__) || defined(__PSL1GHT__)
+	__asm__("sthbrx %1, 0, %2" : "=m"(*(char (*)[2])addr) : "r"(v), "b"(addr));
+#else
+	v = BURN_ENDIAN_SWAP_INT16(v);
+	memcpy((void*)addr, &v, 2);
+#endif
+}
+
+static inline void v60_st32le(uintptr_t addr, UINT32 v)
+{
+#if defined(__PS3__) || defined(__PSL1GHT__)
+	__asm__("stwbrx %1, 0, %2" : "=m"(*(char (*)[4])addr) : "r"(v), "b"(addr));
+#else
+	v = BURN_ENDIAN_SWAP_INT32(v);
+	memcpy((void*)addr, &v, 4);
+#endif
+}
+
+static inline UINT32 v60_tlb_hash(UINT32 page)
+{
+	return (page ^ (page >> 6)) & V60_TLB_MASK;
+}
 
 static UINT8 **mem[3];
 static UINT32 address_mask;
+static UINT32 idle_loop_start = ~0U, idle_loop_end = 0;
+
+void v60SetIdleLoopRAM(UINT32 start, UINT32 end)
+{
+	idle_loop_start = start;
+	idle_loop_end = end;
+}
 
 static UINT8  (*v60_read8)(UINT32) = NULL;
 static UINT16 (*v60_read16)(UINT32) = NULL;
@@ -104,164 +189,153 @@ void v60MapMemory(UINT8 *ptr, UINT64 start, UINT64 end, UINT32 flags)
 
 	for (UINT64 i = start; i < end; i+= page_size)
 	{
-		if (flags & 1) mem[0][i/page_size] = (ptr == NULL) ? NULL : (ptr + (i - start));
-		if (flags & 2) mem[1][i/page_size] = (ptr == NULL) ? NULL : (ptr + (i - start));
-		if (flags & 4) mem[2][i/page_size] = (ptr == NULL) ? NULL : (ptr + (i - start));
+		if (flags & 1) mem[0][i >> page_shift] = (ptr == NULL) ? NULL : (ptr + (i - start));
+		if (flags & 2) mem[1][i >> page_shift] = (ptr == NULL) ? NULL : (ptr + (i - start));
+		if (flags & 4) mem[2][i >> page_shift] = (ptr == NULL) ? NULL : (ptr + (i - start));
 	}
+	v60_tlb_flush();
 }
 
-static UINT8 cpu_readop(UINT32 a)
+static inline UINT8 cpu_readop(UINT32 a)
 {
 	a &= address_mask;
-
-	if (mem[2][a / page_size]) {
-#ifdef LOG_MEM
-//		bprintf (0, _T("OP8: %6.6x %2.2x\n"), a, mem[2][a / page_size][a & page_mask]);
-#endif
-		return mem[2][a / page_size][a & page_mask];
+	UINT32 page = a >> page_shift;
+	if (__builtin_expect(page == v60_op_page, 1)) {
+		return *(const UINT8*)(v60_op_base + a);
 	}
-
+	UINT8 *p = mem[2][page];
+	if (__builtin_expect(p != NULL, 1)) {
+		v60_op_page = page;
+		v60_op_base = (uintptr_t)p - ((uintptr_t)page << page_shift);
+		return p[a & page_mask];
+	}
 	if (v60_read8) {
-#ifdef LOG_MEM
-		bprintf (0, _T("OP8: %6.6x %2.2x\n"), a, v60_read8(a));
-#endif
 		return v60_read8(a);
 	}
-
 	return 0;
 }
 
-static UINT16 cpu_readop16(UINT32 a)
+static inline UINT16 cpu_readop16(UINT32 a)
 {
 	a &= address_mask;
-
-	UINT8 *p = mem[2][a / page_size];
-
-	if (p) {
-		UINT16 *z = (UINT16*)(p + (a & page_mask));
-#ifdef LOG_MEM
-//		bprintf (0, _T("OP16: %6.6x %4.4x\n"), a, *z);
-#endif
-		return BURN_ENDIAN_SWAP_INT16(*z);
+	UINT32 page = a >> page_shift;
+	if (__builtin_expect(page == v60_op_page, 1)) {
+		return v60_ld16le(v60_op_base + a);
 	}
-
+	UINT8 *p = mem[2][page];
+	if (__builtin_expect(p != NULL, 1)) {
+		v60_op_page = page;
+		v60_op_base = (uintptr_t)p - ((uintptr_t)page << page_shift);
+		return v60_ld16le((uintptr_t)(p + (a & page_mask)));
+	}
 	if (v60_read16) {
-#ifdef LOG_MEM
-		bprintf (0, _T("OP16: %6.6x %4.4x\n"), a, v60_read16(a));
-#endif
-
 		return v60_read16(a);
 	}
-
 	return 0;
 }
 
-static UINT32 cpu_readop32(UINT32 a)
+static inline UINT32 cpu_readop32(UINT32 a)
 {
 	a &= address_mask;
-
-	UINT8 *p = mem[2][a / page_size];
-
-	if (p) {
-		UINT32 *z = (UINT32*)(p + (a & page_mask));
-
-#ifdef LOG_MEM
-//		bprintf (0, _T("OP32: %6.6x %8.8x\n"), a, *z);
-#endif
-
-		return BURN_ENDIAN_SWAP_INT32(*z);
+	UINT32 page = a >> page_shift;
+	if (__builtin_expect(page == v60_op_page, 1)) {
+		return v60_ld32le(v60_op_base + a);
 	}
-
+	UINT8 *p = mem[2][page];
+	if (__builtin_expect(p != NULL, 1)) {
+		v60_op_page = page;
+		v60_op_base = (uintptr_t)p - ((uintptr_t)page << page_shift);
+		return v60_ld32le((uintptr_t)(p + (a & page_mask)));
+	}
 	if (v60_read32) {
-#ifdef LOG_MEM
-		bprintf (0, _T("OP32: %6.6x %8.8x\n"), a, v60_read32(a));
-#endif
-
 		return v60_read32(a);
 	}
-
 	return 0;
 }
 
-static UINT16 program_read_word_16le(UINT32 a)
+static inline UINT16 program_read_word_16le(UINT32 a)
 {
 	a &= address_mask;
-
-	UINT8 *p = mem[0][a / page_size];
-
-	if (p) {
-		UINT16 *z = (UINT16*)(p + (a & page_mask));
-#ifdef LOG_MEM
-		bprintf (0, _T("PRW: %6.6x %4.4x\n"), a, *z);
-#endif
-
-		return BURN_ENDIAN_SWAP_INT16(*z);
+	UINT32 page = a >> page_shift;
+	V60TlbEntry *e = &v60_dtlb_r[v60_tlb_hash(page)];
+	if (__builtin_expect(e->tag == page, 1)) {
+		return v60_ld16le(e->bias + a);
 	}
-
+	UINT8 *p = mem[0][page];
+	if (__builtin_expect(p != NULL, 1)) {
+		uintptr_t bias = (uintptr_t)p - ((uintptr_t)page << page_shift);
+		e->tag = page;
+		e->bias = bias;
+		return v60_ld16le(bias + a);
+	}
 	if (v60_read16) {
-#ifdef LOG_MEM
-		bprintf (0, _T("PRW: %6.6x %4.4x\n"), a, v60_read16(a));
-#endif
 		return v60_read16(a);
 	}
-
 	return 0;
 }
 
-static UINT8 program_read_byte_16le(UINT32 a)
+static inline UINT8 program_read_byte_16le(UINT32 a)
 {
 	a &= address_mask;
-
-#ifdef LOG_MEM
-	bprintf (0, _T("PRB: %6.6x\n"), a);
-#endif
-
-	if (mem[0][a / page_size]) {
-		return mem[0][a / page_size][a & page_mask];
+	UINT32 page = a >> page_shift;
+	V60TlbEntry *e = &v60_dtlb_r[v60_tlb_hash(page)];
+	if (__builtin_expect(e->tag == page, 1)) {
+		return *(const UINT8*)(e->bias + a);
 	}
-
+	UINT8 *p = mem[0][page];
+	if (__builtin_expect(p != NULL, 1)) {
+		uintptr_t bias = (uintptr_t)p - ((uintptr_t)page << page_shift);
+		e->tag = page;
+		e->bias = bias;
+		return *(const UINT8*)(bias + a);
+	}
 	if (v60_read8) {
 		return v60_read8(a);
 	}
-
 	return 0;
 }
 
-static void program_write_word_16le(UINT32 a, UINT16 d)
+static inline void program_write_word_16le(UINT32 a, UINT16 d)
 {
 	a &= address_mask;
-#ifdef LOG_MEM
-	bprintf (0, _T("PWW: %6.6x %4.4x\n"), a,d);
-#endif
-
-	UINT8 *p = mem[1][a / page_size];
-
-	if (p) {
-		UINT16 *z = (UINT16*)(p + (a & page_mask));
-		*z = BURN_ENDIAN_SWAP_INT16(d);
+	UINT32 page = a >> page_shift;
+	V60TlbEntry *e = &v60_dtlb_w[v60_tlb_hash(page)];
+	if (__builtin_expect(e->tag == page, 1)) {
+		v60_st16le(e->bias + a, d);
 		return;
 	}
-
-	if (v60_write16) {
-		v60_write16(a,d);
+	UINT8 *p = mem[1][page];
+	if (__builtin_expect(p != NULL, 1)) {
+		uintptr_t bias = (uintptr_t)p - ((uintptr_t)page << page_shift);
+		e->tag = page;
+		e->bias = bias;
+		v60_st16le(bias + a, d);
 		return;
+	}
+	if (v60_write16) {
+		v60_write16(a, d);
 	}
 }
 
-static void program_write_byte_16le(UINT32 a, UINT8 d)
+static inline void program_write_byte_16le(UINT32 a, UINT8 d)
 {
 	a &= address_mask;
-#ifdef LOG_MEM
-	bprintf (0, _T("PWB: %6.6x %2.2x\n"), a,d);
-#endif
-
-	if (mem[1][a / page_size]) {
-		mem[1][a / page_size][a & page_mask] = d;
+	UINT32 page = a >> page_shift;
+	V60TlbEntry *e = &v60_dtlb_w[v60_tlb_hash(page)];
+	if (__builtin_expect(e->tag == page, 1)) {
+		*(UINT8*)(e->bias + a) = d;
 		return;
 	}
-
+	UINT8 *p = mem[1][page];
+	if (__builtin_expect(p != NULL, 1)) {
+		uintptr_t bias = (uintptr_t)p - ((uintptr_t)page << page_shift);
+		e->tag = page;
+		e->bias = bias;
+		*(UINT8*)(bias + a) = d;
+		return;
+	}
 	if (v60_write8) {
-		return v60_write8(a,d);
+		v60_write8(a, d);
 	}
 }
 
@@ -345,101 +419,100 @@ static void io_write_byte_32le(UINT32 a, UINT8 d)
 	}
 }
 
-static UINT32 program_read_dword_32le(UINT32 a)
+static inline UINT32 program_read_dword_32le(UINT32 a)
 {
 	a &= address_mask;
-
-	UINT32 *p = (UINT32*)mem[0][a / page_size];
-
-	if (p) {
-		return BURN_ENDIAN_SWAP_INT32(p[(a & page_mask)/4]);
+	UINT32 page = a >> page_shift;
+	V60TlbEntry *e = &v60_dtlb_r[v60_tlb_hash(page)];
+	if (__builtin_expect(e->tag == page, 1)) {
+		return v60_ld32le(e->bias + (a & ~3u));
 	}
-
+	UINT8 *p = mem[0][page];
+	if (__builtin_expect(p != NULL, 1)) {
+		uintptr_t bias = (uintptr_t)p - ((uintptr_t)page << page_shift);
+		e->tag = page;
+		e->bias = bias;
+		return v60_ld32le(bias + (a & ~3u));
+	}
 	if (v60_read32) {
 		return v60_read32(a);
 	}
-
 	return 0;
 }
 
-static UINT16 program_read_word_32le(UINT32 a)
+static inline UINT16 program_read_word_32le(UINT32 a)
 {
 	a &= address_mask;
-
-	UINT16 *p = (UINT16*)mem[0][a / page_size];
-
-	if (p) {
-		return BURN_ENDIAN_SWAP_INT16(p[(a & page_mask)/2]);
+	UINT32 page = a >> page_shift;
+	V60TlbEntry *e = &v60_dtlb_r[v60_tlb_hash(page)];
+	if (__builtin_expect(e->tag == page, 1)) {
+		return v60_ld16le(e->bias + (a & ~1u));
 	}
-
+	UINT8 *p = mem[0][page];
+	if (__builtin_expect(p != NULL, 1)) {
+		uintptr_t bias = (uintptr_t)p - ((uintptr_t)page << page_shift);
+		e->tag = page;
+		e->bias = bias;
+		return v60_ld16le(bias + (a & ~1u));
+	}
 	if (v60_read16) {
 		return v60_read16(a);
 	}
-
 	return 0;
 }
 
-static UINT8 program_read_byte_32le(UINT32 a)
+static inline UINT8 program_read_byte_32le(UINT32 a)
 {
-	a &= address_mask;
-
-	if (mem[0][a / page_size]) {
-		return mem[0][a / page_size][a & page_mask];
-	}
-
-	if (v60_read8) {
-		return v60_read8(a);
-	}
-
-	return 0;
+	return program_read_byte_16le(a);
 }
 
-static void program_write_dword_32le(UINT32 a, UINT32 d)
+static inline void program_write_dword_32le(UINT32 a, UINT32 d)
 {
 	a &= address_mask;
-
-	UINT32 *p = (UINT32*)mem[1][a / page_size];
-
-	if (p) {
-		p[(a & page_mask)/4] = BURN_ENDIAN_SWAP_INT32(d);
+	UINT32 page = a >> page_shift;
+	V60TlbEntry *e = &v60_dtlb_w[v60_tlb_hash(page)];
+	if (__builtin_expect(e->tag == page, 1)) {
+		v60_st32le(e->bias + (a & ~3u), d);
 		return;
 	}
-
+	UINT8 *p = mem[1][page];
+	if (__builtin_expect(p != NULL, 1)) {
+		uintptr_t bias = (uintptr_t)p - ((uintptr_t)page << page_shift);
+		e->tag = page;
+		e->bias = bias;
+		v60_st32le(bias + (a & ~3u), d);
+		return;
+	}
 	if (v60_write32) {
-		v60_write32(a,d);
-		return;
+		v60_write32(a, d);
 	}
 }
 
-static void program_write_word_32le(UINT32 a, UINT16 d)
+static inline void program_write_word_32le(UINT32 a, UINT16 d)
 {
 	a &= address_mask;
-
-	UINT16 *p = (UINT16*)mem[1][a / page_size];
-
-	if (p) {
-		p[(a & page_mask)/2] = BURN_ENDIAN_SWAP_INT16(d);
+	UINT32 page = a >> page_shift;
+	V60TlbEntry *e = &v60_dtlb_w[v60_tlb_hash(page)];
+	if (__builtin_expect(e->tag == page, 1)) {
+		v60_st16le(e->bias + (a & ~1u), d);
 		return;
 	}
-
+	UINT8 *p = mem[1][page];
+	if (__builtin_expect(p != NULL, 1)) {
+		uintptr_t bias = (uintptr_t)p - ((uintptr_t)page << page_shift);
+		e->tag = page;
+		e->bias = bias;
+		v60_st16le(bias + (a & ~1u), d);
+		return;
+	}
 	if (v60_write16) {
-		v60_write16(a,d);
-		return;
+		v60_write16(a, d);
 	}
 }
 
-static void program_write_byte_32le(UINT32 a, UINT8 d)
+static inline void program_write_byte_32le(UINT32 a, UINT8 d)
 {
-	a &= address_mask;
-
-	if (mem[1][a / page_size]) {
-		mem[1][a / page_size][a & page_mask] = d;
-		return;
-	}
-
-	if (v60_write8) {
-		return v60_write8(a,d);
-	}
+	program_write_byte_16le(a, d);
 }
 
 void v60WriteWord(UINT32 address, UINT16 data)
@@ -880,12 +953,15 @@ static void base_init()
 
 void v60Init()
 {
+	idle_loop_start = ~0U;
+	idle_loop_end = 0;
 	address_mask = 0xffffff;
 
 	for (INT32 i = 0; i < 3; i++) {
 		mem[i] = (UINT8**)BurnMalloc(((address_mask / page_size) + 1) * sizeof(UINT8**));
 		memset (mem[i], 0, ((address_mask / page_size) + 1) * sizeof(UINT8**));
 	}
+	v60_tlb_flush();
 
 	base_init();
 	// Set PIR (Processor ID) for NEC v60. LSB is reserved to NEC,
@@ -898,12 +974,15 @@ void v60Init()
 
 void v70Init()
 {
+	idle_loop_start = ~0U;
+	idle_loop_end = 0;
 	address_mask = 0xffffffff;
 
 	for (INT32 i = 0; i < 3; i++) {
 		mem[i] = (UINT8**)BurnMalloc(0x200000 * sizeof(UINT8**));
 		memset (mem[i], 0, 0x200000 * sizeof(UINT8**));
 	}
+	v60_tlb_flush();
 
 	base_init();
 	// Set PIR (Processor ID) for NEC v70. LSB is reserved to NEC,
@@ -971,6 +1050,9 @@ void v60Close()
 
 void v60Exit()
 {
+	idle_loop_start = ~0U;
+	idle_loop_end = 0;
+	v60_tlb_flush();
 	for (INT32 i = 0; i < 3; i++) {
 		BurnFree(mem[i]);
 	}

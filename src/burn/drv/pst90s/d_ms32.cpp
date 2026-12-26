@@ -1708,22 +1708,9 @@ static void draw_roz_layer(INT32 priority)
 	}
 }
 
-static void predraw(INT32 code, INT32 tx, INT32 ty, INT32 width, INT32 height)
-{
-	GenericTilesGfx *gfx = &GenericGfxData[0];
-	UINT8 *dst = (UINT8*)BurnBitmapGetBitmap(3);
-	UINT8 *src = gfx->gfxbase + (code * 256 * 256) + ty * 256 + tx;
-
-	for (INT32 y = 0; y < height; y++)
-	{
-		memcpy (dst + y * width, src + y * 256, width);
-	}
-}
-
 static void draw_sprites(UINT16 *sprram_top, UINT32 sprram_size)
 {
 	GenericTilesGfx *gfx = &GenericGfxData[0];
-	UINT8 *bitmap = (UINT8*)BurnBitmapGetBitmap(3);
 	UINT16 *sprite_ctrl = (UINT16*)DrvSprCtrl;
 
 	UINT16 *source = sprram_top;
@@ -1765,8 +1752,56 @@ static void draw_sprites(UINT16 *sprram_top, UINT32 sprram_size)
 		yzoom = 0x1000000 / yzoom;
 		xzoom = 0x1000000 / xzoom;
 
-		predraw(code % gfx->code_mask, tx, ty, xsize, ysize); // sprites start as 256x256 and are clipped, copy this and then apply zoom to it below
-		RenderZoomedTile(BurnBitmapGetBitmap(1), bitmap, 0, (color | pri) << 8, 0, sx, sy, flipx, flipy, xsize, ysize, xzoom, yzoom);
+		INT32 dh = (yzoom * ysize + 0x8000) / 0x10000;
+		INT32 dw = (xzoom * xsize + 0x8000) / 0x10000;
+		if (!dw || !dh) continue;
+		if (sx >= nScreenWidth || sy >= nScreenHeight || sx + dw <= 0 || sy + dh <= 0) continue;
+
+		const UINT8 *src_base = gfx->gfxbase + ((code % gfx->code_mask) * 256 * 256) + ty * 256 + tx;
+		UINT16 *dst_bmp = BurnBitmapGetBitmap(1);
+		UINT16 col_or = (UINT16)((color | pri) << 8);
+
+		INT32 y0 = (sy < 0) ? 0 : sy;
+		INT32 y1 = (sy + dh > nScreenHeight) ? nScreenHeight : (sy + dh);
+		INT32 x0 = (sx < 0) ? 0 : sx;
+		INT32 x1 = (sx + dw > nScreenWidth) ? nScreenWidth : (sx + dw);
+
+		if (dw == xsize && dh == ysize) {
+			/* Fast 1:1 unzoomed direct draw (skips predraw memcpy + RenderZoomedTile) */
+			for (INT32 y = y0; y < y1; y++) {
+				INT32 sy_off = flipy ? (ysize - 1 - (y - sy)) : (y - sy);
+				const UINT8 *srow = src_base + sy_off * 256;
+				UINT16 *drow = dst_bmp + y * nScreenWidth;
+				if (!flipx) {
+					for (INT32 x = x0; x < x1; x++) {
+						UINT8 p = srow[x - sx];
+						if (p) drow[x] = (UINT16)(p + col_or);
+					}
+				} else {
+					for (INT32 x = x0; x < x1; x++) {
+						UINT8 p = srow[xsize - 1 - (x - sx)];
+						if (p) drow[x] = (UINT16)(p + col_or);
+					}
+				}
+			}
+		} else {
+			/* Pre-clipped zoomed draw directly from gfxbase (skips predraw memcpy) */
+			INT32 dx = (xsize * 0x10000) / dw;
+			INT32 dy = (ysize * 0x10000) / dh;
+			INT32 x_start = flipx ? ((dw - 1) * dx - (x0 - sx) * dx) : ((x0 - sx) * dx);
+			INT32 y_idx = flipy ? ((dh - 1) * dy - (y0 - sy) * dy) : ((y0 - sy) * dy);
+			if (flipx) dx = -dx;
+			if (flipy) dy = -dy;
+			for (INT32 y = y0; y < y1; y++, y_idx += dy) {
+				const UINT8 *srow = src_base + (y_idx >> 16) * 256;
+				UINT16 *drow = dst_bmp + y * nScreenWidth;
+				INT32 x_idx = x_start;
+				for (INT32 x = x0; x < x1; x++, x_idx += dx) {
+					UINT8 p = srow[x_idx >> 16];
+					if (p) drow[x] = (UINT16)(p + col_or);
+				}
+			}
+		}
 	}
 }
 
@@ -1842,38 +1877,31 @@ static void mixer_draw()
 
 		for (INT32 xx = 0; xx < nScreenWidth; xx++)
 		{
-			UINT8  src_tilepri	= srcptr_tilepri[xx];
 			UINT16 src_spri		= srcptr_spri[xx];
+			if ((src_spri & 0xff) == 0) continue;
+			UINT8  src_tilepri	= srcptr_tilepri[xx];
 			UINT8  primask  	= pri_masks[src_spri >> 12];
 
 			if (primask == 0)
 			{
-				if (src_spri & 0xff) dstptr_bitmap[xx] = src_spri & 0x0fff;
+				dstptr_bitmap[xx] = src_spri & 0x0fff;
 			}
 			else if (primask == 0xf0)
 			{
 				if ((src_tilepri & 0x04) == 0)
-				{
-					if (src_spri & 0xff) dstptr_bitmap[xx] = src_spri & 0x0fff;
-				}
+					dstptr_bitmap[xx] = src_spri & 0x0fff;
 			}
 			else if (primask == 0xfc)
 			{
 				if ((src_tilepri & 0x06) == 0)
-				{
-					if (src_spri & 0xff) dstptr_bitmap[xx] = src_spri & 0x0fff;
-				}
+					dstptr_bitmap[xx] = src_spri & 0x0fff;
 			}
 			else if (primask == 0xfe)
 			{
 				if (src_tilepri == 0)
-				{
-					if (src_spri & 0xff) dstptr_bitmap[xx] = src_spri & 0x0fff;
-				}
+					dstptr_bitmap[xx] = src_spri & 0x0fff;
 				else if ((src_tilepri & 0x04) == 0)
-				{
 					dstptr_bitmap[xx] |= 0x8000; // shadow
-				}
 			}
 		}
 	}
@@ -1921,6 +1949,11 @@ static INT32 DrvFrame()
 		}
 	}
 
+	static const INT16 ms32_slices[] = {
+		0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112,
+		120, 128, 136, 144, 152, 160, 168, 176, 184, 192, 200, 208,
+		216, 223, 224, 262
+	};
 	INT32 nInterleave = 262;
 	INT32 nCyclesTotal[2] = { 20000000 / 60, 8000000 / 60 };
 	INT32 nCyclesDone[2] = { 0, 0 };
@@ -1931,10 +1964,23 @@ static INT32 DrvFrame()
 	v60Open(0);
 	ZetOpen(0);
 
-	for (INT32 i = 0; i < nInterleave; i++)
+	for (INT32 s = 0; s < (INT32)(sizeof(ms32_slices)/sizeof(ms32_slices[0])) - 1; s++)
 	{
-		CPU_RUN(0, v60);
-		CPU_RUN_TIMER(1);
+		INT32 i = ms32_slices[s];
+		INT32 i_next = ms32_slices[s + 1];
+
+		{
+			INT32 nCyclesSegment = (INT32)(((INT64)i_next * nCyclesTotal[0]) / nInterleave) - nCyclesDone[0];
+			if (nCyclesSegment > 0) nCyclesDone[0] += v60Run(nCyclesSegment);
+		}
+		{
+			INT32 target_z = (INT32)(((INT64)i_next * nCyclesTotal[1]) / nInterleave);
+			BurnTimerUpdate(target_z);
+			if (i_next == nInterleave) {
+				BurnTimerEndFrame(nCyclesTotal[1]);
+			}
+			nCyclesDone[1] = target_z;
+		}
 
 		if (i == 0) irq_raise(10);
 		if (i == 8) irq_raise(9);

@@ -272,6 +272,60 @@ void E132XSSetIOReadHandler(UINT32 (*handler)(UINT32))
 	io_read_dword_handler = handler;
 }
 
+#define E132XS_TLB_SIZE		64u
+#define E132XS_TLB_MASK		(E132XS_TLB_SIZE - 1u)
+#define E132XS_TLB_INVALID	0xffffffffu
+
+struct E132xsTlbEntry {
+	UINT32 tag;
+	uintptr_t bias;
+};
+
+static E132xsTlbEntry s_e132xs_dtlb_r[E132XS_TLB_SIZE];
+static E132xsTlbEntry s_e132xs_dtlb_w[E132XS_TLB_SIZE];
+static UINT32 s_e132xs_op_page = E132XS_TLB_INVALID;
+static uintptr_t s_e132xs_op_base = 0;
+
+static inline void e132xs_tlb_flush(void)
+{
+	for (UINT32 i = 0; i < E132XS_TLB_SIZE; i++) {
+		s_e132xs_dtlb_r[i].tag = E132XS_TLB_INVALID;
+		s_e132xs_dtlb_r[i].bias = 0;
+		s_e132xs_dtlb_w[i].tag = E132XS_TLB_INVALID;
+		s_e132xs_dtlb_w[i].bias = 0;
+	}
+	s_e132xs_op_page = E132XS_TLB_INVALID;
+	s_e132xs_op_base = 0;
+}
+
+static inline UINT32 e132xs_tlb_hash(UINT32 page)
+{
+	return (page ^ (page >> 6)) & E132XS_TLB_MASK;
+}
+
+static inline UINT16 e132xs_ld16le(uintptr_t addr)
+{
+#if defined(__PS3__) || defined(__PSL1GHT__)
+	UINT16 v;
+	__asm__("lhbrx %0, 0, %1" : "=r"(v) : "b"(addr), "m"(*(const char (*)[2])addr));
+	return v;
+#else
+	UINT16 v;
+	memcpy(&v, (const void*)addr, 2);
+	return BURN_ENDIAN_SWAP_INT16(v);
+#endif
+}
+
+static inline void e132xs_st16le(uintptr_t addr, UINT16 v)
+{
+#if defined(__PS3__) || defined(__PSL1GHT__)
+	__asm__("sthbrx %1, 0, %2" : "=m"(*(char (*)[2])addr) : "r"(v), "b"(addr));
+#else
+	v = BURN_ENDIAN_SWAP_INT16(v);
+	memcpy((void*)addr, &v, 2);
+#endif
+}
+
 void E132XSMapMemory(UINT8 *ptr, UINT32 start, UINT32 end, INT32 flags)
 {
 	start >>= 12;
@@ -282,121 +336,151 @@ void E132XSMapMemory(UINT8 *ptr, UINT32 start, UINT32 end, INT32 flags)
 		if (flags & MAP_READ) mem[0][start + i] = (ptr == NULL) ? NULL : (ptr + (i << 12));
 		if (flags & MAP_WRITE) mem[1][start + i] = (ptr == NULL) ? NULL : (ptr + (i << 12));
 	}
+	e132xs_tlb_flush();
 }
 
-static UINT8 program_read_byte_16be(UINT32 address)
+static inline UINT8 program_read_byte_16be(UINT32 address)
 {
-//	bprintf (0, _T("RB: %8.8x\n"), address);
-
-	UINT8 *ptr = mem[0][address >> 12];
-
-	if (ptr) {
-		return ptr[(address & 0xfff)^1];
+	UINT32 page = address >> 12;
+	E132xsTlbEntry *e = &s_e132xs_dtlb_r[e132xs_tlb_hash(page)];
+	if (__builtin_expect(e->tag == page, 1)) {
+		return *(const UINT8*)(e->bias + (address ^ 1u));
 	}
-
+	UINT8 *ptr = mem[0][page];
+	if (__builtin_expect(ptr != NULL, 1)) {
+		uintptr_t bias = (uintptr_t)ptr - ((uintptr_t)page << 12);
+		e->tag = page;
+		e->bias = bias;
+		return *(const UINT8*)(bias + (address ^ 1u));
+	}
 	if (read_byte_handler) {
 		return read_byte_handler(address);
 	}
-
 	return 0;
 }
 
-static UINT16 program_read_word_16be(UINT32 address)
+static inline UINT16 program_read_word_16be(UINT32 address)
 {
-//	bprintf (0, _T("RW: %8.8x\n"), address);
-
-	UINT8 *ptr = mem[0][address >> 12];
-
-	if (ptr) {
-		return BURN_ENDIAN_SWAP_INT16(*((UINT16*)(ptr + (address & 0xffe))));
+	UINT32 page = address >> 12;
+	E132xsTlbEntry *e = &s_e132xs_dtlb_r[e132xs_tlb_hash(page)];
+	if (__builtin_expect(e->tag == page, 1)) {
+		return e132xs_ld16le(e->bias + (address & ~1u));
 	}
-
+	UINT8 *ptr = mem[0][page];
+	if (__builtin_expect(ptr != NULL, 1)) {
+		uintptr_t bias = (uintptr_t)ptr - ((uintptr_t)page << 12);
+		e->tag = page;
+		e->bias = bias;
+		return e132xs_ld16le(bias + (address & ~1u));
+	}
 	if (read_word_handler) {
 		return read_word_handler(address);
 	}
-
 	return 0;
 }
 
-static UINT32 program_read_dword_32be(UINT32 address)
+static inline UINT32 program_read_dword_32be(UINT32 address)
 {
-//	bprintf (0, _T("RL: %8.8x\n"), address);
-
-	UINT8 *ptr = mem[0][address >> 12];
-
-	if (ptr) {
-		UINT32 ret = *((UINT32*)(ptr + (address & 0xffe))); // word aligned
-		return BURN_ENDIAN_SWAP_INT32((ret << 16) | (ret >> 16));
+	UINT32 page = address >> 12;
+	E132xsTlbEntry *e = &s_e132xs_dtlb_r[e132xs_tlb_hash(page)];
+	if (__builtin_expect(e->tag == page, 1)) {
+		uintptr_t p = e->bias + (address & ~1u);
+		return ((UINT32)e132xs_ld16le(p) << 16) | (UINT32)e132xs_ld16le(p + 2);
 	}
-
+	UINT8 *ptr = mem[0][page];
+	if (__builtin_expect(ptr != NULL, 1)) {
+		uintptr_t bias = (uintptr_t)ptr - ((uintptr_t)page << 12);
+		e->tag = page;
+		e->bias = bias;
+		uintptr_t p = bias + (address & ~1u);
+		return ((UINT32)e132xs_ld16le(p) << 16) | (UINT32)e132xs_ld16le(p + 2);
+	}
 	if (read_dword_handler) {
 		return read_dword_handler(address);
 	}
-
 	return 0;
 }
 
-static UINT16 cpu_readop16(UINT32 address)
+static inline UINT16 cpu_readop16(UINT32 address)
 {
-//	bprintf (0, _T("RO: %8.8x\n"), address);
-
-	UINT8 *ptr = mem[0][address >> 12];
-
-	if (ptr) {
-		return BURN_ENDIAN_SWAP_INT16(*((UINT16*)(ptr + (address & 0xffe))));
+	UINT32 page = address >> 12;
+	if (__builtin_expect(page == s_e132xs_op_page, 1)) {
+		return e132xs_ld16le(s_e132xs_op_base + (address & ~1u));
 	}
-
+	UINT8 *ptr = mem[0][page];
+	if (__builtin_expect(ptr != NULL, 1)) {
+		s_e132xs_op_page = page;
+		s_e132xs_op_base = (uintptr_t)ptr - ((uintptr_t)page << 12);
+		return e132xs_ld16le(s_e132xs_op_base + (address & ~1u));
+	}
 	if (read_word_handler) {
 		return read_word_handler(address);
 	}
-
 	return 0;
 }
 
-static void program_write_byte_16be(UINT32 address, UINT8 data)
+static inline void program_write_byte_16be(UINT32 address, UINT8 data)
 {
-//	bprintf (0, _T("WB: %8.8x, %2.2x\n"), address, data);
-
-	UINT8 *ptr = mem[1][address >> 12];
-
-	if (ptr) {
-		ptr[(address & 0xfff)^1] = data;
+	UINT32 page = address >> 12;
+	E132xsTlbEntry *e = &s_e132xs_dtlb_w[e132xs_tlb_hash(page)];
+	if (__builtin_expect(e->tag == page, 1)) {
+		*(UINT8*)(e->bias + (address ^ 1u)) = data;
 		return;
 	}
-
+	UINT8 *ptr = mem[1][page];
+	if (__builtin_expect(ptr != NULL, 1)) {
+		uintptr_t bias = (uintptr_t)ptr - ((uintptr_t)page << 12);
+		e->tag = page;
+		e->bias = bias;
+		*(UINT8*)(bias + (address ^ 1u)) = data;
+		return;
+	}
 	if (write_byte_handler) {
 		write_byte_handler(address, data);
 	}
 }
 
-static void program_write_word_16be(UINT32 address, UINT16 data)
+static inline void program_write_word_16be(UINT32 address, UINT16 data)
 {
-//	bprintf (0, _T("WW: %8.8x, %4.4x\n"), address, data);
-
-	UINT8 *ptr = mem[1][address >> 12];
-
-	if (ptr) {
-		*((UINT16*)(ptr + (address & 0xffe))) = BURN_ENDIAN_SWAP_INT16(data);
+	UINT32 page = address >> 12;
+	E132xsTlbEntry *e = &s_e132xs_dtlb_w[e132xs_tlb_hash(page)];
+	if (__builtin_expect(e->tag == page, 1)) {
+		e132xs_st16le(e->bias + (address & ~1u), data);
 		return;
 	}
-
+	UINT8 *ptr = mem[1][page];
+	if (__builtin_expect(ptr != NULL, 1)) {
+		uintptr_t bias = (uintptr_t)ptr - ((uintptr_t)page << 12);
+		e->tag = page;
+		e->bias = bias;
+		e132xs_st16le(bias + (address & ~1u), data);
+		return;
+	}
 	if (write_word_handler) {
 		write_word_handler(address, data);
 	}
 }
 
-static void program_write_dword_32be(UINT32 address, UINT32 data)
+static inline void program_write_dword_32be(UINT32 address, UINT32 data)
 {
-//	bprintf (0, _T("WL: %8.8x, %8.8x\n"), address, data);
-
-	UINT8 *ptr = mem[1][address >> 12];
-
-	if (ptr) {
-		data = (data << 16) | (data >> 16);
-		*((UINT32*)(ptr + (address & 0xffe))) = BURN_ENDIAN_SWAP_INT32(data); // word aligned!
+	UINT32 page = address >> 12;
+	E132xsTlbEntry *e = &s_e132xs_dtlb_w[e132xs_tlb_hash(page)];
+	if (__builtin_expect(e->tag == page, 1)) {
+		uintptr_t p = e->bias + (address & ~1u);
+		e132xs_st16le(p, (UINT16)(data >> 16));
+		e132xs_st16le(p + 2, (UINT16)data);
 		return;
 	}
-
+	UINT8 *ptr = mem[1][page];
+	if (__builtin_expect(ptr != NULL, 1)) {
+		uintptr_t bias = (uintptr_t)ptr - ((uintptr_t)page << 12);
+		e->tag = page;
+		e->bias = bias;
+		uintptr_t p = bias + (address & ~1u);
+		e132xs_st16le(p, (UINT16)(data >> 16));
+		e132xs_st16le(p + 2, (UINT16)data);
+		return;
+	}
 	if (write_dword_handler) {
 		write_dword_handler(address, data);
 	}

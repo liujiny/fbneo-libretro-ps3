@@ -1,5 +1,6 @@
 #include "v60.h"
 
+void v60SetIdleLoopRAM(UINT32 start, UINT32 end);
 void v60Init();
 void v70Init();
 

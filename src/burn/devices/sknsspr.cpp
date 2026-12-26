@@ -28,29 +28,46 @@ static UINT8 decodebuffer[0x2000];
 
 static INT32 skns_rle_decode ( INT32 romoffset, INT32 size, UINT8*gfx_source, INT32 gfx_length )
 {
-	UINT8 *src = gfx_source;
-	INT32 srcsize = gfx_length;
+	const UINT8 *src = gfx_source;
+	const INT32 srcsize = gfx_length;
 	UINT8 *dst = decodebuffer;
 	INT32 decodeoffset = 0;
 
-	while(size>0) {
-		UINT8 code = src[(romoffset++)%srcsize];
-		size -= (code & 0x7f) + 1;
-		if(code & 0x80) { /* (code & 0x7f) normal values will follow */
-			code &= 0x7f;
-			do {
-				dst[(decodeoffset++)%SUPRNOVA_DECODE_BUFFER_SIZE] = src[(romoffset++)%srcsize];
-				code--;
-			} while(code != 0xff);
-		} else {  /* repeat next value (code & 0x7f) times */
-			UINT8 val = src[(romoffset++)%srcsize];
-			do {
-				dst[(decodeoffset++)%SUPRNOVA_DECODE_BUFFER_SIZE] = val;
-				code--;
-			} while(code != 0xff);
+	if (romoffset < 0 || romoffset >= srcsize) romoffset = ((romoffset % srcsize) + srcsize) % srcsize;
+
+	while (size > 0) {
+		UINT8 code = src[romoffset++];
+		if (romoffset >= srcsize) romoffset = 0;
+		INT32 run = (code & 0x7f) + 1;
+		size -= run;
+		if (code & 0x80) {
+			if (romoffset + run <= srcsize && decodeoffset + run <= SUPRNOVA_DECODE_BUFFER_SIZE) {
+				memcpy(dst + decodeoffset, src + romoffset, run);
+				romoffset += run;
+				if (romoffset >= srcsize) romoffset = 0;
+				decodeoffset = (decodeoffset + run) & (SUPRNOVA_DECODE_BUFFER_SIZE - 1);
+			} else {
+				do {
+					dst[decodeoffset] = src[romoffset++];
+					if (romoffset >= srcsize) romoffset = 0;
+					decodeoffset = (decodeoffset + 1) & (SUPRNOVA_DECODE_BUFFER_SIZE - 1);
+				} while (--run);
+			}
+		} else {
+			UINT8 val = src[romoffset++];
+			if (romoffset >= srcsize) romoffset = 0;
+			if (decodeoffset + run <= SUPRNOVA_DECODE_BUFFER_SIZE) {
+				memset(dst + decodeoffset, val, run);
+				decodeoffset = (decodeoffset + run) & (SUPRNOVA_DECODE_BUFFER_SIZE - 1);
+			} else {
+				do {
+					dst[decodeoffset] = val;
+					decodeoffset = (decodeoffset + 1) & (SUPRNOVA_DECODE_BUFFER_SIZE - 1);
+				} while (--run);
+			}
 		}
 	}
-	return &src[romoffset%srcsize]-gfx_source;
+	return romoffset;
 }
 
 void skns_sprite_kludge(INT32 x, INT32 y)
@@ -137,11 +154,15 @@ void skns_sprite_kludge(INT32 x, INT32 y)
 	yd = y;					\
 	while(ys < sy && yd >= clip_min_y)
 
-#define z_draw_pixel()				\
-	UINT8 val = src[xs >> 6];			\
-	if(val)					\
-		if ((yd>>6) < nScreenHeight && (xd>>6) < nScreenWidth)	\
-			bitmap[(yd>>6) * nScreenWidth + (xd>>6)] = val + colour;
+#define z_draw_pixel_row(drow)			\
+	do {								\
+		UINT8 val = src[xs >> 6];		\
+		if (val) {						\
+			INT32 px = xd >> 6;			\
+			if ((UINT32)px < (UINT32)nScreenWidth)	\
+				drow[px] = (UINT16)(val + colour);	\
+		}								\
+	} while (0)
 
 #define z_x_dst(op)			\
 	old = xd;					\
@@ -168,9 +189,13 @@ static void blit_nf_z(UINT16 *bitmap, const UINT8 *src, INT32 x, INT32 y, INT32 
 	z_clamp_x_min();
 	z_clamp_y_min();
 	z_loop_y() {
-		z_loop_x() {
-			z_draw_pixel();
-			z_x_dst(+=);
+		INT32 py = yd >> 6;
+		if ((UINT32)py < (UINT32)nScreenHeight) {
+			UINT16 *drow = bitmap + py * nScreenWidth;
+			z_loop_x() {
+				z_draw_pixel_row(drow);
+				z_x_dst(+=);
+			}
 		}
 		z_y_dst(+=);
 	}
@@ -182,9 +207,13 @@ static void blit_fy_z(UINT16 *bitmap, const UINT8 *src, INT32 x, INT32 y, INT32 
 	z_clamp_x_min();
 	z_clamp_y_max();
 	z_loop_y_flip() {
-		z_loop_x() {
-			z_draw_pixel();
-			z_x_dst(+=);
+		INT32 py = yd >> 6;
+		if ((UINT32)py < (UINT32)nScreenHeight) {
+			UINT16 *drow = bitmap + py * nScreenWidth;
+			z_loop_x() {
+				z_draw_pixel_row(drow);
+				z_x_dst(+=);
+			}
 		}
 		z_y_dst(-=);
 	}
@@ -196,9 +225,13 @@ static void blit_fx_z(UINT16 *bitmap, const UINT8 *src, INT32 x, INT32 y, INT32 
 	z_clamp_x_max();
 	z_clamp_y_min();
 	z_loop_y() {
-		z_loop_x_flip() {
-			z_draw_pixel();
-			z_x_dst(-=);
+		INT32 py = yd >> 6;
+		if ((UINT32)py < (UINT32)nScreenHeight) {
+			UINT16 *drow = bitmap + py * nScreenWidth;
+			z_loop_x_flip() {
+				z_draw_pixel_row(drow);
+				z_x_dst(-=);
+			}
 		}
 		z_y_dst(+=);
 	}
@@ -210,9 +243,13 @@ static void blit_fxy_z(UINT16 *bitmap, const UINT8 *src, INT32 x, INT32 y, INT32
 	z_clamp_x_max();
 	z_clamp_y_max();
 	z_loop_y_flip() {
-		z_loop_x_flip() {
-			z_draw_pixel();
-			z_x_dst(-=);
+		INT32 py = yd >> 6;
+		if ((UINT32)py < (UINT32)nScreenHeight) {
+			UINT16 *drow = bitmap + py * nScreenWidth;
+			z_loop_x_flip() {
+				z_draw_pixel_row(drow);
+				z_x_dst(-=);
+			}
 		}
 		z_y_dst(-=);
 	}
@@ -454,83 +491,35 @@ void skns_draw_sprites(UINT16 *bitmap, UINT32* spriteram_source, INT32 spriteram
 				}
 				else
 				{
-					if (!xflip && !yflip) {
-						INT32 xx,yy;
-
-						for (xx = 0; xx<xsize; xx++)
+					/* Row-major, pre-clipped non-zoomed blit (eliminates 640B column-major cache thrash) */
+					if (xflip) sx -= xsize;
+					if (yflip) sy -= ysize;
+					INT32 dx0 = (sx < cliprect_min_x) ? (cliprect_min_x - sx) : 0;
+					INT32 dx1 = (sx + xsize > cliprect_max_x + 1) ? (cliprect_max_x + 1 - sx) : xsize;
+					INT32 dy0 = (sy < cliprect_min_y) ? (cliprect_min_y - sy) : 0;
+					INT32 dy1 = (sy + ysize > cliprect_max_y + 1) ? (cliprect_max_y + 1 - sy) : ysize;
+					if (dx0 < dx1 && dy0 < dy1)
+					{
+						UINT16 col = (UINT16)NewColour;
+						for (INT32 dy = dy0; dy < dy1; dy++)
 						{
-							if ((sx+xx < (cliprect_max_x+1)) && (sx+xx >= cliprect_min_x))
+							INT32 sy_src = yflip ? (ysize - 1 - dy) : dy;
+							const UINT8 *srow = decodebuffer + xsize * sy_src;
+							UINT16 *drow = bitmap + (sy + dy) * nScreenWidth + sx;
+							if (!xflip)
 							{
-								for (yy = 0; yy<ysize; yy++)
+								for (INT32 dx = dx0; dx < dx1; dx++)
 								{
-									if ((sy+yy < (cliprect_max_y+1)) && (sy+yy >= cliprect_min_y))
-									{
-										INT32 pix;
-										pix = decodebuffer[xsize*yy+xx];
-										if (pix)
-											bitmap[(sy+yy) * nScreenWidth + (sx+xx)] = pix+ NewColour; // change later
-									}
+									UINT8 pix = srow[dx];
+									if (pix) drow[dx] = (UINT16)(pix + col);
 								}
 							}
-						}
-					} else if (!xflip && yflip) {
-						INT32 xx,yy;
-						sy -= ysize;
-
-						for (xx = 0; xx<xsize; xx++)
-						{
-							if ((sx+xx < (cliprect_max_x+1)) && (sx+xx >= cliprect_min_x))
+							else
 							{
-								for (yy = 0; yy<ysize; yy++)
+								for (INT32 dx = dx0; dx < dx1; dx++)
 								{
-									if ((sy+(ysize-1-yy) < (cliprect_max_y+1)) && (sy+(ysize-1-yy) >= cliprect_min_y))
-									{
-										INT32 pix;
-										pix = decodebuffer[xsize*yy+xx];
-										if (pix)
-											bitmap[(sy+(ysize-1-yy)) * nScreenWidth + (sx+xx)] = pix+ NewColour; // change later
-									}
-								}
-							}
-						}
-					} else if (xflip && !yflip) {
-						INT32 xx,yy;
-						sx -= xsize;
-
-						for (xx = 0; xx<xsize; xx++)
-						{
-							if ( (sx+(xsize-1-xx) < (cliprect_max_x+1)) && (sx+(xsize-1-xx) >= cliprect_min_x))
-							{
-								for (yy = 0; yy<ysize; yy++)
-								{
-									if ((sy+yy < (cliprect_max_y+1)) && (sy+yy >= cliprect_min_y))
-									{
-										INT32 pix;
-										pix = decodebuffer[xsize*yy+xx];
-										if (pix)
-											bitmap[(sy+yy) * nScreenWidth + (sx+(xsize-1-xx))] = pix+ NewColour; // change later
-									}
-								}
-							}
-						}
-					} else if (xflip && yflip) {
-						INT32 xx,yy;
-						sx -= xsize;
-						sy -= ysize;
-
-						for (xx = 0; xx<xsize; xx++)
-						{
-							if ((sx+(xsize-1-xx) < (cliprect_max_x+1)) && (sx+(xsize-1-xx) >= cliprect_min_x))
-							{
-								for (yy = 0; yy<ysize; yy++)
-								{
-									if ((sy+(ysize-1-yy) < (cliprect_max_y+1)) && (sy+(ysize-1-yy) >= cliprect_min_y))
-									{
-										INT32 pix;
-										pix = decodebuffer[xsize*yy+xx];
-										if (pix)
-											bitmap[(sy+(ysize-1-yy)) * nScreenWidth + (sx+(xsize-1-xx))] = pix+ NewColour; // change later
-									}
+									UINT8 pix = srow[xsize - 1 - dx];
+									if (pix) drow[dx] = (UINT16)(pix + col);
 								}
 							}
 						}

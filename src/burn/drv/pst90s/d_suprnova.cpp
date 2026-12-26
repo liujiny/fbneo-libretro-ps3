@@ -31,6 +31,7 @@ static UINT8 *DrvSprRegs;
 static UINT8 *DrvPalRegs;
 
 static UINT32 *DrvPalette;
+static UINT16 *DrvPalette16;
 
 static UINT8 *DrvTmpScreenBuf;
 static UINT16 *DrvTmpScreenA;
@@ -71,6 +72,9 @@ static UINT8 DrvReset;
 
 static INT32 nGfxLen0 = 0;
 static INT32 nRedrawTiles = 0;
+static UINT8 gfxram_dirty_8bpp[0x400];
+static UINT8 gfxram_dirty_4bpp[0x800];
+static UINT8 gfxram_any_dirty = 0;
 static UINT32 speedhack_address = ~0;
 static UINT32 speedhack_pc[2] = { 0, 0 };
 static UINT8 region = 0; /* 0 Japan, 1 Europe, 2 Asia, 3 USA, 4 Korea */
@@ -261,7 +265,11 @@ STDINPUTINFO(Cyvern)
 static struct BurnDIPInfo CyvernDIPList[]=
 {
 	{0x13, 0xff, 0xff, 0xff, NULL		},
+#if defined(__PSL1GHT__)
+	{0x14, 0xff, 0xff, 0x01, NULL		},
+#else
 	{0x14, 0xff, 0xff, 0x00, NULL		},
+#endif
 
 	{0   , 0xfe, 0   ,    2, "Service Mode" },
 	{0x13, 0x01, 0x01, 0x01, "Off"		},
@@ -742,6 +750,9 @@ static inline void decode_graphics_ram(UINT32 offset)
 		 (DrvGfxROM2[offset + 3] == p >>  0) ) return;
 
 	nRedrawTiles = 1;
+	gfxram_dirty_8bpp[offset >> 8] = 1;
+	gfxram_dirty_4bpp[offset >> 7] = 1;
+	gfxram_any_dirty = 1;
 
 	DrvGfxROM2[offset + 0] = p >> 24;
 	DrvGfxROM2[offset + 1] = p >> 16;
@@ -977,6 +988,7 @@ static INT32 MemIndex(INT32 gfxlen0)
 	DrvTmpFlagB2	= Next; Next += 320 * 240;
 
 	DrvPalette		= (UINT32*)Next; Next += 0x10000 * sizeof(INT32);
+	DrvPalette16	= (UINT16*)Next; Next += 0x10000 * sizeof(UINT16);
 
 	olddepths       = Next; Next += 2 * sizeof(UINT8);
 
@@ -1017,11 +1029,18 @@ static INT32 DrvDoReset()
 	use_v3_bright = 1;
 
 	nRedrawTiles = 1;
+	memset(gfxram_dirty_8bpp, 1, sizeof(gfxram_dirty_8bpp));
+	memset(gfxram_dirty_4bpp, 1, sizeof(gfxram_dirty_4bpp));
+	gfxram_any_dirty = 1;
 	olddepths[0] = olddepths[1] = 0xff;
 
 	HiscoreReset();
 
+#if defined(__PS3__) || defined(__PSL1GHT__)
+	Sh2SetEatCycles((DrvDips[1] & 1) ? 4 : 3);
+#else
 	Sh2SetEatCycles((DrvDips[1] & 1) ? 4 : 1);
+#endif
 
  	return 0;
 }
@@ -1151,10 +1170,16 @@ static INT32 DrvInit(INT32 bios)
 	Sh2SetWriteWordHandler(0,		suprnova_write_word);
 	Sh2SetWriteLongHandler(0,		suprnova_write_long);
 
-	Sh2MapHandler(1,			0x06000000, 0x060fffff, MAP_ROM);
-	Sh2SetReadByteHandler (1,		suprnova_hack_read_byte);
-	Sh2SetReadWordHandler (1,		suprnova_hack_read_word);
-	Sh2SetReadLongHandler (1,		suprnova_hack_read_long);
+	if (speedhack_address != ~0u) {
+		UINT32 sh_page = speedhack_address & ~0xffffu;
+		Sh2MapHandler(1, sh_page, sh_page | 0xffffu, MAP_READ);
+		Sh2SetReadByteHandler (1,		suprnova_hack_read_byte);
+		Sh2SetReadWordHandler (1,		suprnova_hack_read_word);
+		Sh2SetReadLongHandler (1,		suprnova_hack_read_long);
+#if defined(__PS3__) || defined(__PSL1GHT__)
+		cps3speedhack = 1;
+#endif
+	}
 
 	BurnSetRefreshRate(59.5971);
 
@@ -1231,10 +1256,16 @@ static void draw_layer(UINT8 *source, UINT8 *previous, UINT16 *dest, UINT8 *prid
 
 	for (INT32 offs = 0; offs < 64 * 64; offs++)
 	{
-		// dirty tile speed hack. nRedrawTiles true if ram-based graphics changed.
+		// dirty tile speed hack. Only redraw tiles whose ram-based graphics actually changed.
 		if (layer == 1) {
-			if (!depthchanged[layer] && !nRedrawTiles && vram[offs] == prev[offs]) {
-				continue;
+			if (!depthchanged[layer] && vram[offs] == prev[offs]) {
+				if (!gfxram_any_dirty) continue;
+				UINT32 c = vram[offs] & (depth ? 0x0ffffu : 0x7fffu);
+				if (depth) {
+					if (c >= 0x800u || !gfxram_dirty_4bpp[c]) continue;
+				} else {
+					if (c >= 0x400u || !gfxram_dirty_8bpp[c]) continue;
+				}
 			}
 		} else {
 			if (!depthchanged[layer] && vram[offs] == prev[offs]) {
@@ -1374,6 +1405,61 @@ static void suprnova_draw_roz(UINT16 *source, UINT8 *flags, UINT16 *ddest, UINT8
 	ex = nScreenWidth-1;
 	ey = nScreenHeight-1;
 
+	/* Fast path: non-rotated wraparound without columnscroll */
+	if (wraparound && !columnscroll && incxy == 0)
+	{
+		if (incxx == 0x10000)
+		{
+			while (sy <= ey)
+			{
+				UINT32 py = (starty >> 16) & ymask;
+				UINT32 px = ((startx >> 16) - scrollram[py]) & xmask;
+				const UINT32 row_off = py * 1024;
+				dest = ddest + (sy * nScreenWidth);
+				destflags = dflags + (sy * nScreenWidth);
+				if (px + (UINT32)nScreenWidth <= 1024u)
+				{
+					memcpy(dest, source + row_off + px, nScreenWidth * sizeof(UINT16));
+					memcpy(destflags, flags + row_off + px, nScreenWidth);
+				}
+				else
+				{
+					INT32 first = 1024 - (INT32)px;
+					INT32 second = nScreenWidth - first;
+					memcpy(dest, source + row_off + px, first * sizeof(UINT16));
+					memcpy(dest + first, source + row_off, second * sizeof(UINT16));
+					memcpy(destflags, flags + row_off + px, first);
+					memcpy(destflags + first, flags + row_off, second);
+				}
+				startx += incyx;
+				starty += incyy;
+				sy++;
+			}
+			return;
+		}
+		while (sy <= ey)
+		{
+			UINT32 py = (starty >> 16) & ymask;
+			UINT32 s = scrollram[py];
+			const UINT16 *row_src = source + py * 1024;
+			const UINT8 *row_flg = flags + py * 1024;
+			cx = startx;
+			dest = ddest + (sy * nScreenWidth);
+			destflags = dflags + (sy * nScreenWidth);
+			for (x = 0; x <= ex; x++)
+			{
+				UINT32 px = ((cx >> 16) - s) & xmask;
+				dest[x] = row_src[px];
+				destflags[x] = row_flg[px];
+				cx += incxx;
+			}
+			startx += incyx;
+			starty += incyy;
+			sy++;
+		}
+		return;
+	}
+
 	{
 		/* loop over rows */
 		while (sy <= ey)
@@ -1474,42 +1560,91 @@ static void supernova_draw(INT32 *offs, UINT16 *bitmap, UINT8 *flags, UINT16 *db
 	}
 }
 
+static inline UINT32 skns_pal_rgb(UINT32 v, INT32 use_br, INT32 br, INT32 bg, INT32 bb)
+{
+	if (use_br) {
+		INT32 r = (((v >> 10) & 0x1f) * br) >> 5;
+		INT32 g = (((v >>  5) & 0x1f) * bg) >> 5;
+		INT32 b = (((v >>  0) & 0x1f) * bb) >> 5;
+		return (r << 16) | (g << 8) | b;
+	}
+	return (((v >> 10) & 0x1f) << 19) | (((v >> 5) & 0x1f) << 11) | ((v & 0x1f) << 3);
+}
+
 static void DrvRecalcPalette()
 {
-	INT32 use_bright, brightness_r, brightness_g, brightness_b;
-	INT32 r,g,b;
 	UINT32 *p = (UINT32*)DrvPalRAM;
-	for (INT32 i = 0; i < 0x20000 / 4; i++) {
-		r = (p[i] >> 10) & 0x1f;
-		g = (p[i] >>  5) & 0x1f;
-		b = (p[i] >>  0) & 0x1f;
-
-		if (i < 0x4000) { // 1st half is for Sprites
-			use_bright = use_spc_bright;
-			brightness_b = bright_spc_b;
-			brightness_g = bright_spc_g;
-			brightness_r = bright_spc_r;
-		} else { // V3 bg's
-			use_bright = use_v3_bright;
-			brightness_b = bright_v3_b;
-			brightness_g = bright_v3_g;
-			brightness_r = bright_v3_r;
-		}
-
-		if(use_bright) {
-			if(brightness_b) b = ((b<<3) * (brightness_b+1))>>8;
-			else b = 0;
-			if(brightness_g) g = ((g<<3) * (brightness_g+1))>>8;
-			else g = 0;
-			if(brightness_r) r = ((r<<3) * (brightness_r+1))>>8;
-			else r = 0;
+	if (nBurnBpp == 2) {
+		UINT16 *out = DrvPalette16;
+		if (use_spc_bright) {
+			INT32 br = bright_spc_r + 1;
+			INT32 bg = bright_spc_g + 1;
+			INT32 bb = bright_spc_b + 1;
+			for (INT32 i = 0; i < 0x4000; i++) {
+				UINT32 v = p[i];
+				INT32 r = (((v >> 10) & 0x1f) * br) >> 5;
+				INT32 g = (((v >>  5) & 0x1f) * bg) >> 5;
+				INT32 b = (((v >>  0) & 0x1f) * bb) >> 5;
+				out[i] = (UINT16)(((r & 0xf8) << 8) | ((g & 0xfc) << 3) | ((b & 0xf8) >> 3));
+			}
 		} else {
-			r <<= 3;
-			g <<= 3;
-			b <<= 3;
+			for (INT32 i = 0; i < 0x4000; i++) {
+				UINT32 v = p[i];
+				out[i] = (UINT16)(((v & 0x7c00) << 1) | ((v & 0x03e0) << 1) | (v & 0x001f));
+			}
 		}
-
-		DrvPalette[i] = (r << 16) | (g << 8) | b;
+		if (use_v3_bright) {
+			INT32 br = bright_v3_r + 1;
+			INT32 bg = bright_v3_g + 1;
+			INT32 bb = bright_v3_b + 1;
+			for (INT32 i = 0x4000; i < 0x8000; i++) {
+				UINT32 v = p[i];
+				INT32 r = (((v >> 10) & 0x1f) * br) >> 5;
+				INT32 g = (((v >>  5) & 0x1f) * bg) >> 5;
+				INT32 b = (((v >>  0) & 0x1f) * bb) >> 5;
+				out[i] = (UINT16)(((r & 0xf8) << 8) | ((g & 0xfc) << 3) | ((b & 0xf8) >> 3));
+			}
+		} else {
+			for (INT32 i = 0x4000; i < 0x8000; i++) {
+				UINT32 v = p[i];
+				out[i] = (UINT16)(((v & 0x7c00) << 1) | ((v & 0x03e0) << 1) | (v & 0x001f));
+			}
+		}
+		return;
+	}
+	if (use_spc_bright) {
+		INT32 br = bright_spc_r + 1;
+		INT32 bg = bright_spc_g + 1;
+		INT32 bb = bright_spc_b + 1;
+		for (INT32 i = 0; i < 0x4000; i++) {
+			UINT32 v = p[i];
+			INT32 r = (((v >> 10) & 0x1f) * br) >> 5;
+			INT32 g = (((v >>  5) & 0x1f) * bg) >> 5;
+			INT32 b = (((v >>  0) & 0x1f) * bb) >> 5;
+			DrvPalette[i] = (r << 16) | (g << 8) | b;
+		}
+	} else {
+		for (INT32 i = 0; i < 0x4000; i++) {
+			UINT32 v = p[i];
+			DrvPalette[i] = (((v >> 10) & 0x1f) << 19) | (((v >> 5) & 0x1f) << 11) | ((v & 0x1f) << 3);
+		}
+	}
+	if (use_v3_bright) {
+		INT32 br = bright_v3_r + 1;
+		INT32 bg = bright_v3_g + 1;
+		INT32 bb = bright_v3_b + 1;
+		for (INT32 i = 0x4000; i < 0x8000; i++) {
+			UINT32 v = p[i];
+			INT32 r = (((v >> 10) & 0x1f) * br) >> 5;
+			INT32 g = (((v >>  5) & 0x1f) * bg) >> 5;
+			INT32 b = (((v >>  0) & 0x1f) * bb) >> 5;
+			DrvPalette[i] = (r << 16) | (g << 8) | b;
+		}
+	} else {
+		for (INT32 i = 0x4000; i < 0x8000; i++) {
+			UINT32 v = p[i];
+			DrvPalette[i] = (((v >> 10) & 0x1f) << 19) | (((v >> 5) & 0x1f) << 11) | ((v & 0x1f) << 3);
+		}
 	}
 }
 
@@ -1537,6 +1672,77 @@ static void render_and_copy_layers()
 			UINT32* dst;
 			UINT16 pri, pri2, pri3;
 			UINT16 bgpri;
+
+			if (nBurnBpp == 2) {
+				const UINT16 *clut16 = DrvPalette16;
+				const UINT32 *pal32 = (const UINT32*)DrvPalRAM;
+				const INT32 b_sr = bright_spc_r + 1, b_sg = bright_spc_g + 1, b_sb = bright_spc_b + 1;
+				const INT32 b_vr = bright_v3_r + 1,  b_vg = bright_v3_g + 1,  b_vb = bright_v3_b + 1;
+				const INT32 brt_r = bright_spc_r_trans, brt_g = bright_spc_g_trans, brt_b = bright_spc_b_trans;
+				for (y=0;y<240;y++)
+				{
+					src = DrvTmpScreenB2 + y * nScreenWidth;
+					srcflags = DrvTmpFlagB2 + y * nScreenWidth;
+					src2 = DrvTmpScreenA2 + y * nScreenWidth;
+					src2flags = DrvTmpFlagA2 + y * nScreenWidth;
+					src3 = DrvTmpScreenC + y * nScreenWidth;
+					UINT16 *dst16 = (UINT16*)pBurnDraw + y * nScreenWidth;
+
+					for (x=0;x<320;x++)
+					{
+						UINT16 pendata  = src[x]&0x7fff;
+						UINT16 pendata2 = src2[x]&0x7fff;
+						UINT16 bgpendata;
+						UINT16 s3 = src3[x];
+						UINT16 pendata3 = s3&0x3fff;
+
+						pri = ((srcflags[x] & 0x07)<<1) | (supernova_pri_b);
+						pri2= ((src2flags[x] & 0x07)<<1) | (supernova_pri_a);
+						pri3 = ((s3&0xc000)>>12)+3;
+
+						if (pri<=pri2)
+						{
+							if (pendata2&0xff) { bgpendata = pendata2; bgpri = pri2; }
+							else if (pendata&0xff) { bgpendata = pendata; bgpri = pri; }
+							else { bgpendata = pendata2; bgpri = 0; }
+						}
+						else
+						{
+							if (pendata&0xff) { bgpendata = pendata; bgpri = pri; }
+							else if (pendata2&0xff) { bgpendata = pendata2; bgpri = pri2; }
+							else { bgpendata = 0; bgpri = 0; }
+						}
+
+						if (pri3 > bgpri && (pendata3 & 0xff))
+						{
+							UINT32 palvalue = pal32[pendata3];
+							if (palvalue & 0x8000)
+							{
+								UINT32 srccolour = (bgpendata < 0x4000)
+									? skns_pal_rgb(pal32[bgpendata], use_spc_bright, b_sr, b_sg, b_sb)
+									: skns_pal_rgb(pal32[bgpendata], use_v3_bright,  b_vr, b_vg, b_vb);
+								UINT32 dstcolour = skns_pal_rgb(palvalue, use_spc_bright, b_sr, b_sg, b_sb);
+								INT32 r = (srccolour & 0xff) + ((((dstcolour & 0xff) * brt_r) >> 8));
+								INT32 g = ((srccolour >> 8) & 0xff) + (((((dstcolour >> 8) & 0xff) * brt_g) >> 8));
+								INT32 b = ((srccolour >> 16) & 0xff) + (((((dstcolour >> 16) & 0xff) * brt_b) >> 8));
+								if (r > 255) r = 255;
+								if (g > 255) g = 255;
+								if (b > 255) b = 255;
+								dst16[x] = (UINT16)(((r & 0xf8) << 8) | ((g & 0xfc) << 3) | ((b & 0xf8) >> 3));
+							}
+							else
+							{
+								dst16[x] = clut16[pendata3];
+							}
+						}
+						else
+						{
+							dst16[x] = clut16[bgpendata];
+						}
+					}
+				}
+				return;
+			}
 
 			UINT32 *clut = DrvPalette;
 
@@ -1678,8 +1884,11 @@ static INT32 DrvDraw()
 		DrvTmpDraw = pDrvTmpDraw;
 	}
 
-	memset (DrvTmpScreenA2, 0, nScreenWidth * nScreenHeight * 2);
-	memset (DrvTmpScreenB2, 0, nScreenWidth * nScreenHeight * 2);
+	UINT32 *vreg = (UINT32*)DrvV3Regs;
+	if (!((vreg[0x10/4] & 5) == 1 && suprnova_alt_enable_background && (nBurnLayer & 1)))
+		memset (DrvTmpScreenA2, 0, nScreenWidth * nScreenHeight * 2);
+	if (!((vreg[0x34/4] & 5) == 1 && suprnova_alt_enable_background && (nBurnLayer & 2)))
+		memset (DrvTmpScreenB2, 0, nScreenWidth * nScreenHeight * 2);
 
 	render_and_copy_layers();
 
@@ -1687,7 +1896,7 @@ static INT32 DrvDraw()
 	memset (DrvTmpScreenC,  0, nScreenWidth * nScreenHeight * 2);
 	if (nSpriteEnable & 1) skns_draw_sprites(DrvTmpScreenC, (UINT32*)DrvSprRAM, 0x4000, DrvGfxROM0, nGfxLen0, (UINT32*)DrvSprRegs, 0);
 
-	if (nBurnBpp != 4) {
+	if (nBurnBpp != 2 && nBurnBpp != 4) {
 		for (INT32 i = 0; i < nScreenWidth * nScreenHeight; i++) {
 			INT32 d = DrvTmpDraw[i];
 			PutPix(pBurnDraw + i * nBurnBpp, BurnHighCol(d>>16, d>>8, d, 0));
@@ -1695,6 +1904,11 @@ static INT32 DrvDraw()
 	}
 
 	nRedrawTiles = 0;
+	if (gfxram_any_dirty) {
+		memset(gfxram_dirty_8bpp, 0, sizeof(gfxram_dirty_8bpp));
+		memset(gfxram_dirty_4bpp, 0, sizeof(gfxram_dirty_4bpp));
+		gfxram_any_dirty = 0;
+	}
 
 	return 0;
 }
@@ -1833,6 +2047,9 @@ static INT32 DrvScan(INT32 nAction, INT32 *pnMin)
 
 	if (nAction & ACB_WRITE) {
 		nRedrawTiles = 1;
+		memset(gfxram_dirty_8bpp, 1, sizeof(gfxram_dirty_8bpp));
+		memset(gfxram_dirty_4bpp, 1, sizeof(gfxram_dirty_4bpp));
+		gfxram_any_dirty = 1;
 		olddepths[0] = olddepths[1] = 0xff;
 	}
 

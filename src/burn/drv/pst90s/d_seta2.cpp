@@ -3096,6 +3096,28 @@ inline static void drawgfx_line(const rectangle &cliprect, INT32 which_gfx, INT3
 
 	UINT16* dest = pTransDraw + (screenline * nScreenWidth);
 
+	if (xzoom == 0x10000 && !shadow && !opaque)
+	{
+		INT32 sx = base_sx >> 16;
+		if (sx > cliprect.max_x || sx + 7 < cliprect.min_x)
+			return;
+		const UINT8 *const source = flipy ? addr + (7 - line) * 8 : addr + line * 8;
+		INT32 x0 = (sx < cliprect.min_x) ? (cliprect.min_x - sx) : 0;
+		INT32 x1 = (sx + 7 > cliprect.max_x) ? (cliprect.max_x - sx) : 7;
+		if (!flipx) {
+			for (INT32 c = x0; c <= x1; c++) {
+				UINT8 pen = (source[c] & gfx_mask) >> gfx_shift;
+				if (pen) dest[sx + c] = (realcolor + pen) & 0x7fff;
+			}
+		} else {
+			for (INT32 c = x0; c <= x1; c++) {
+				UINT8 pen = (source[7 - c] & gfx_mask) >> gfx_shift;
+				if (pen) dest[sx + c] = (realcolor + pen) & 0x7fff;
+			}
+		}
+		return;
+	}
+
 	INT32 minx = cliprect.min_x << 16;
 	INT32 maxx = cliprect.max_x << 16;
 
@@ -3388,20 +3410,21 @@ static void draw_sprites_line(const rectangle &cliprect, INT32 scanline, INT32 r
 					scrollx &= 0x3ff;
 
 					// we treat 16x16 tiles as 4 8x8 tiles, so while the tilemap is 0x40 tiles wide in memory, that becomes 0x80 tiles in 16x16 mode, with the data wrapping in 8x8 mode
+					const INT32 dx_base = sx + (scrollx & 0x3ff) + xoffs + 0x20;
+					const INT32 min_dst_x = firstcolumn - 8;
+					const INT32 max_dst_x = lastcolumn;
 					for (INT32 x = 0; x < 0x80; x++)
 					{
-						INT32 code, attr, flipx, flipy, color;
-						// tilemap data is NOT buffered?
-						get_tile(spriteram, is_16x16, x * 8, sourceline, page, code, attr, flipx, flipy, color);
-
-						INT32 tileline = sourceline & 0x07;
-						INT32 dx = sx + (scrollx & 0x3ff) + xoffs + 0x10;
-						INT32 px = (((dx + x * 8) + 0x10) & 0x3ff) - 0x10;
+						INT32 px = ((dx_base + (x << 3)) & 0x3ff) - 0x10;
 						INT32 dst_x = px & 0x3ff;
 						dst_x = (dst_x & 0x1ff) - (dst_x & 0x200);
 
-						if ((dst_x >= firstcolumn - 8) && (dst_x <= lastcolumn)) // reelnquak reels are heavily glitched without this check
+						if (dst_x >= min_dst_x && dst_x <= max_dst_x) // reelnquak reels are heavily glitched without this check
 						{
+							INT32 code, attr, flipx, flipy, color;
+							get_tile(spriteram, is_16x16, x << 3, sourceline, page, code, attr, flipx, flipy, color);
+
+							INT32 tileline = sourceline & 0x07;
 							UINT32 realsx = dst_x;
 							realsx -= usedxoffset>>16; // need to refactor, this causes loss of lower 16 bits of offset which are important in zoomed cases for precision
 							realsx = realsx * usedxzoom;
@@ -3537,27 +3560,18 @@ static void draw_sprites(const rectangle &cliprect)
 	for (INT32 y = cliprect.min_y; y <= cliprect.max_y; y++)
 	{
 		rectangle tempcliprect = cliprect;
-
 		tempcliprect.min_y = y;
 		tempcliprect.max_y = y;
-
 		INT32 yy;
-
-		if (!yzoominverted)
-		{
-			yy = y; // not handled yet (this is using negative yzoom to do flipscreen...)
-		}
-		else
-		{
+		if (!yzoominverted) {
+			yy = y;
+		} else {
 			yy = y * yzoom;
 			yy += yoffset;
 			yy &= 0x07ffffff;
 			yy >>= 16;
-
-			if (yy & 0x400)
-				yy -= 0x800;
+			if (yy & 0x400) yy -= 0x800;
 		}
-
 		draw_sprites_line(tempcliprect, yy, y, xoffset, inc2, xzoominverted);
 	}
 }

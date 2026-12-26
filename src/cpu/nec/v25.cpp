@@ -80,6 +80,29 @@ static void add_timer(v25_state_t *nec_state, int timer, double tmp, int param, 
 static v25_state_t sChips[4]; // 4 cpus should be plenty!
 static v25_state_t *sChipsPtr;
 
+#if defined(__PS3__) || defined(__PSL1GHT__)
+static void v25_skip_self_jump(v25_state_t *nec_state, UINT32 pc, UINT8 opcode, INT32 used)
+{
+	if (opcode != 0xeb || used != 12 || PC(nec_state) != pc ||
+		nec_state->icount < 12 || nec_state->stop_run || nec_state->TF ||
+		nec_state->no_interrupt || nec_state->seg_prefix ||
+		(nec_state->pending_irq & nec_state->unmasked_irq)) return;
+	if (nec_state->prefetch_reset || nec_state->prefetch_count != nec_state->prefetch_size ||
+		nec_state->prefetch_size < 2 || nec_state->prefetch_cycles < 1 ||
+		nec_state->prefetch_cycles > 6) return;
+	INT32 limit = nec_state->icount;
+	for (INT32 i = 0; i < 4; i++) {
+		if (nec_state->timer_enabled[i] && nec_state->timer_cycles_until_trigger[i] <= limit)
+			limit = nec_state->timer_cycles_until_trigger[i] - 1;
+	}
+	if (limit < 12) return;
+	INT32 skipped = (limit / 12) * 12;
+	nec_state->icount -= skipped;
+	for (INT32 i = 0; i < 4; i++)
+		if (nec_state->timer_enabled[i]) nec_state->timer_cycles_until_trigger[i] -= skipped;
+}
+#endif
+
 static void v25_timer_callback(int param)
 {
 	v25_state_t *nec_state = sChipsPtr;
@@ -536,7 +559,9 @@ int v25_execute(int cycles)
 			nec_state->no_interrupt--;
 
 		prev_ICount = nec_state->icount;
-		nec_instruction[fetchop(nec_state)](nec_state);
+		UINT32 prev_pc_v25 = PC(nec_state);
+		UINT8 op_v25 = fetchop(nec_state);
+		nec_instruction[op_v25](nec_state);
 		do_prefetch(nec_state, prev_ICount);
 
 		for (int i = 0; i < 4; i++) { // timers!
@@ -554,6 +579,9 @@ int v25_execute(int cycles)
 				}
 			}
 		}
+#if defined(__PS3__) || defined(__PSL1GHT__)
+		v25_skip_self_jump(nec_state, prev_pc_v25, op_v25, prev_ICount - nec_state->icount);
+#endif
 	}
 
 	cycles = cycles - nec_state->icount;

@@ -69,9 +69,10 @@ static void palette_update_hvysmsh()
 
 	for (INT32 i = 0; i < 0x1000/4; i++)
 	{
-		UINT8 r = p[i] >> 0;
-		UINT8 g = p[i] >> 8;
-		UINT8 b = p[i] >> 16;
+		UINT32 c = BURN_ENDIAN_SWAP_INT32(p[i]);
+		UINT8 r = c >> 0;
+		UINT8 g = c >> 8;
+		UINT8 b = c >> 16;
 
 		DrvPalette[i] = BurnHighCol(r,g,b,0);
 	}
@@ -83,9 +84,10 @@ static void palette_update_wcvol95()
 
 	for (INT32 i = 0; i < 0x800/2; i++)
 	{
-		UINT8 r = (p[i] >>  0) & 0x1f;
-		UINT8 g = (p[i] >>  5) & 0x1f;
-		UINT8 b = (p[i] >> 10) & 0x1f;
+		UINT16 c = BURN_ENDIAN_SWAP_INT16(p[i]);
+		UINT8 r = (c >>  0) & 0x1f;
+		UINT8 g = (c >>  5) & 0x1f;
+		UINT8 b = (c >> 10) & 0x1f;
 
 		r = (r << 3) | (r >> 2);
 		g = (g << 3) | (g >> 2);
@@ -93,6 +95,30 @@ static void palette_update_wcvol95()
 
 		DrvPalette[i] = BurnHighCol(r,g,b,0);
 	}
+}
+
+static void deco156_speedhack_cb()
+{
+	if (!deco16_vblank) {
+		ArmRunEnd();
+	}
+}
+
+static UINT32 deco156_find_speedhack(const UINT8 *rom, UINT32 size, const UINT32 *sig, UINT32 sig_len)
+{
+	const UINT32 *words = (const UINT32*)rom;
+	UINT32 n = size / 4;
+	if (n < sig_len) return ~0u;
+	for (UINT32 i = 0; i <= n - sig_len; i++) {
+		UINT32 k = 0;
+		while (k < sig_len && BURN_ENDIAN_SWAP_INT32(words[i + k]) == sig[k]) {
+			k++;
+		}
+		if (k == sig_len) {
+			return i * 4;
+		}
+	}
+	return ~0u;
 }
 
 static void set_oki0_bank(INT32 data)
@@ -483,6 +509,10 @@ static INT32 HvysmshInit()
 	ArmSetWriteLongHandler(hvysmsh_write_long);
 	ArmSetReadByteHandler(hvysmsh_read_byte);
 	ArmSetReadLongHandler(hvysmsh_read_long);
+	{
+		static const UINT32 kHvysmshWaitSig[] = { 0xe5dc0104, 0xe3100080, 0x1afffffc };
+		ArmSetSpeedHack(deco156_find_speedhack(DrvArmROM, 0x100000, kHvysmshWaitSig, 3), deco156_speedhack_cb);
+	}
 	ArmClose();
 
 	deco16Init(1, 0, 1);
@@ -545,6 +575,10 @@ static INT32 Wcvol95Init()
 	ArmSetWriteLongHandler(wcvol95_write_long);
 	ArmSetReadByteHandler(wcvol95_read_byte);
 	ArmSetReadLongHandler(wcvol95_read_long);
+	{
+		static const UINT32 kWcvol95WaitSig[] = { 0xe2822008, 0xe59a1100, 0xe1310000, 0x0afffffb };
+		ArmSetSpeedHack(deco156_find_speedhack(DrvArmROM, 0x100000, kWcvol95WaitSig, 4), deco156_speedhack_cb);
+	}
 	ArmClose();
 
 	deco16Init(1, 0, 1);

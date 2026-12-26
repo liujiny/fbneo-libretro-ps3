@@ -23,6 +23,7 @@ struct ZetExt {
 	
 	UINT32 BusReq;
 	UINT32 ResetLine;
+	Z80StableStatusPoll status_poll;
 };
  
 static INT32 nZetCyclesDone[MAX_Z80];
@@ -301,6 +302,7 @@ void ZetClose()
 	Z80GetContext(&ZetCPUContext[nOpenedCPU]->reg);
 	nZetCyclesDone[nOpenedCPU] = nZetCyclesTotal;
 
+	Z80SetStableStatusPoll(NULL);
 	g_z80_fast_memmap = NULL;
 	nOpenedCPU = -1;
 }
@@ -318,7 +320,20 @@ void ZetOpen(INT32 nCPU)
 	nZetCyclesTotal = nZetCyclesDone[nCPU];
 
 	g_z80_fast_memmap = ZetCPUContext[nCPU]->pZetMemMap;
+	Z80SetStableStatusPoll(ZetCPUContext[nCPU]->status_poll.op_map ? &ZetCPUContext[nCPU]->status_poll : NULL);
 	nOpenedCPU = nCPU;
+}
+
+void ZetSetStableStatusPoll(UINT32 first, UINT32 last, UINT16 port)
+{
+	if (nOpenedCPU == -1) return;
+	Z80StableStatusPoll *cfg = &ZetCPUContext[nOpenedCPU]->status_poll;
+	cfg->op_map = ZetCPUContext[nOpenedCPU]->pZetMemMap + 0x200;
+	cfg->arg_map = ZetCPUContext[nOpenedCPU]->pZetMemMap + 0x300;
+	cfg->first = first;
+	cfg->last = last;
+	cfg->port = port;
+	Z80SetStableStatusPoll(cfg);
 }
 
 void ZetSwapActive(INT32 nCPU)

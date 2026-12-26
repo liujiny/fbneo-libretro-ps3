@@ -139,7 +139,11 @@ static struct BurnDIPInfo CaptavenDIPList[]=
 	{0x00, 0xff, 0xff, 0xff, NULL			},
 	{0x01, 0xff, 0xff, 0x7f, NULL			},
 	{0x02, 0xff, 0xff, 0xff, NULL			},
+#if defined(__PSL1GHT__)
+	{0x03, 0xff, 0xff, 0x01, NULL			},
+#else
 	{0x03, 0xff, 0xff, 0x00, NULL			},
+#endif
 
 	{0   , 0xfe, 0   ,    8, "Coin A"		},
 	{0x00, 0x01, 0x07, 0x00, "3 Coins 1 Credits"	},
@@ -258,7 +262,11 @@ STDINPUTINFO(Fghthist)
 static struct BurnDIPInfo FghthistDIPList[]=
 {
 	{0x1a, 0xff, 0xff, 0xef, NULL				},
+#if defined(__PSL1GHT__)
+	{0x1b, 0xff, 0xff, 0x01, NULL				},
+#else
 	{0x1b, 0xff, 0xff, 0x00, NULL				},
+#endif
 
 	{0   , 0xfe, 0   ,    2, "Service Mode"			},
 	{0x1a, 0x01, 0x08, 0x08, "Off"				},
@@ -314,7 +322,11 @@ static struct BurnDIPInfo NslasherDIPList[]=
 {
 	DIP_OFFSET(0x1d)
 	{0x00, 0xff, 0xff, 0x08, NULL			},
+#if defined(__PSL1GHT__)
+	{0x01, 0xff, 0xff, 0x01, NULL			},
+#else
 	{0x01, 0xff, 0xff, 0x00, NULL			},
+#endif
 
 	{0   , 0xfe, 0   ,    2, "Service Mode "	},
 	{0x00, 0x01, 0x08, 0x08, "Off"			},
@@ -366,7 +378,11 @@ STDINPUTINFO(Tattass)
 static struct BurnDIPInfo TattassDIPList[]=
 {
 	{0x1b, 0xff, 0xff, 0x00, NULL			},
+#if defined(__PSL1GHT__)
+	{0x1c, 0xff, 0xff, 0x01, NULL			},
+#else
 	{0x1c, 0xff, 0xff, 0x00, NULL			},
+#endif
 
 	{0   , 0xfe, 0   ,    2, "Speed Hacks"			},
 	{0x1c, 0x01, 0x01, 0x00, "Off"				},
@@ -404,7 +420,11 @@ STDINPUTINFO(Dragngun)
 static struct BurnDIPInfo DragngunDIPList[]=
 {
 	{0x0e, 0xff, 0xff, 0xfe, NULL			},
+#if defined(__PSL1GHT__)
+	{0x0f, 0xff, 0xff, 0x01, NULL			},
+#else
 	{0x0f, 0xff, 0xff, 0x00, NULL			},
+#endif
 	{0x10, 0xff, 0xff, 0x04, NULL			},
 
 	{0   , 0xfe, 0   ,    2, "Reset"		},
@@ -2375,13 +2395,13 @@ static void DrvPaletteUpdate()
 	UINT32 *p = (UINT32*)DrvPalBuf;
 	UINT32 *s = (UINT32*)DrvAceRAM;
 
-	UINT8 fadeptr = s[0x20] & 0xff;
-	UINT8 fadeptg = s[0x21] & 0xff;
-	UINT8 fadeptb = s[0x22] & 0xff;
-	UINT8 fadepsr = s[0x23] & 0xff;
-	UINT8 fadepsg = s[0x24] & 0xff;
-	UINT8 fadepsb = s[0x25] & 0xff;
-	UINT16 mode = s[0x26] & 0xffff;
+	UINT8 fadeptr = BURN_ENDIAN_SWAP_INT32(s[0x20]) & 0xff;
+	UINT8 fadeptg = BURN_ENDIAN_SWAP_INT32(s[0x21]) & 0xff;
+	UINT8 fadeptb = BURN_ENDIAN_SWAP_INT32(s[0x22]) & 0xff;
+	UINT8 fadepsr = BURN_ENDIAN_SWAP_INT32(s[0x23]) & 0xff;
+	UINT8 fadepsg = BURN_ENDIAN_SWAP_INT32(s[0x24]) & 0xff;
+	UINT8 fadepsb = BURN_ENDIAN_SWAP_INT32(s[0x25]) & 0xff;
+	UINT16 mode = BURN_ENDIAN_SWAP_INT32(s[0x26]) & 0xffff;
 
 	for (INT32 i = 0; i < 0x2000/4; i++)
 	{
@@ -2397,10 +2417,15 @@ static void DrvPaletteUpdate()
 			{
 				default:
 				case 0x1100: // multiplicative fade
-					b = MAX(0, MIN(255, UINT8((b + (((fadeptb - b) * fadepsb) / 255)))));
-					g = MAX(0, MIN(255, UINT8((g + (((fadeptg - g) * fadepsg) / 255)))));
-					r = MAX(0, MIN(255, UINT8((r + (((fadeptr - r) * fadepsr) / 255)))));
+				{
+					INT32 db = (fadeptb - b) * fadepsb;
+					INT32 dg = (fadeptg - g) * fadepsg;
+					INT32 dr = (fadeptr - r) * fadepsr;
+					b = MAX(0, MIN(255, UINT8(b + ((db >= 0) ? ((db + 1 + (db >> 8)) >> 8) : -((-db + 1 + ((-db) >> 8)) >> 8)))));
+					g = MAX(0, MIN(255, UINT8(g + ((dg >= 0) ? ((dg + 1 + (dg >> 8)) >> 8) : -((-dg + 1 + ((-dg) >> 8)) >> 8)))));
+					r = MAX(0, MIN(255, UINT8(r + ((dr >= 0) ? ((dr + 1 + (dr >> 8)) >> 8) : -((-dr + 1 + ((-dr) >> 8)) >> 8)))));
 					break;
+				}
 				case 0x1000: // additive fade, correct?
 					b = MIN(b + fadepsb, 0xff);
 					g = MIN(g + fadepsg, 0xff);
@@ -2560,7 +2585,11 @@ static void draw_sprites_common(UINT16 *bitmap, UINT8* ram, UINT8 *gfx, INT32 co
 						ypos = y + mult * multi;
 						if ((ypos < nScreenHeight) && (ypos>=0-16))
 						{
+							const bool main_vis = (x < nScreenWidth && x > -16);
+							const INT32 x2 = !flipscreen ? x-16 : x+16;
+							const bool wide_vis = (w && x2 < nScreenWidth && x2 > -16);
 							{
+								if (main_vis)
 								{
 									if (m_pri_cb)
 										deco16_draw_prio_sprite(bitmap, gfx, (sprite - multi * inc)&0xffff, (colour<<m_raw_shift)+colbase, x,ypos, fx, fy, pri);
@@ -2581,22 +2610,22 @@ static void draw_sprites_common(UINT16 *bitmap, UINT8* ram, UINT8 *gfx, INT32 co
 								}
 
 								// double wing uses this flag
-								if (w)
+								if (wide_vis)
 								{
 									if (m_pri_cb)
-										deco16_draw_prio_sprite(bitmap, gfx, ((sprite - multi * inc)-mult2)&0xffff, (colour<<m_raw_shift)+colbase, !flipscreen ? x-16 : x+16,ypos, fx, fy, pri);
+										deco16_draw_prio_sprite(bitmap, gfx, ((sprite - multi * inc)-mult2)&0xffff, (colour<<m_raw_shift)+colbase, x2,ypos, fx, fy, pri);
 									else
 										if (fy) {
 											if (fx) {
-												Render16x16Tile_Mask_FlipXY_Clip(bitmap, ((sprite - multi * inc)-mult2)&0xffff, !flipscreen ? x-16 : x+16,ypos, colour, m_raw_shift, 0, colbase, gfx);
+												Render16x16Tile_Mask_FlipXY_Clip(bitmap, ((sprite - multi * inc)-mult2)&0xffff, x2,ypos, colour, m_raw_shift, 0, colbase, gfx);
 											} else {
-												Render16x16Tile_Mask_FlipY_Clip(bitmap, ((sprite - multi * inc)-mult2)&0xffff, !flipscreen ? x-16 : x+16,ypos, colour, m_raw_shift, 0, colbase, gfx);
+												Render16x16Tile_Mask_FlipY_Clip(bitmap, ((sprite - multi * inc)-mult2)&0xffff, x2,ypos, colour, m_raw_shift, 0, colbase, gfx);
 											}
 										} else{
 											if (fx) {
-												Render16x16Tile_Mask_FlipX_Clip(bitmap, ((sprite - multi * inc)-mult2)&0xffff, !flipscreen ? x-16 : x+16,ypos, colour, m_raw_shift, 0, colbase, gfx);
+												Render16x16Tile_Mask_FlipX_Clip(bitmap, ((sprite - multi * inc)-mult2)&0xffff, x2,ypos, colour, m_raw_shift, 0, colbase, gfx);
 											} else {
-												Render16x16Tile_Mask_Clip(bitmap, ((sprite - multi * inc)-mult2)&0xffff, !flipscreen ? x-16 : x+16,ypos, colour, m_raw_shift, 0, colbase, gfx);
+												Render16x16Tile_Mask_Clip(bitmap, ((sprite - multi * inc)-mult2)&0xffff, x2,ypos, colour, m_raw_shift, 0, colbase, gfx);
 											}
 										}
 								}
@@ -2971,6 +3000,88 @@ static void mixDualAlphaSprites(INT32 mixAlphaTilemap, INT32 drawAlphaTilemap)
 		break;
 	}
 
+	UINT8 alpha_tbl[32];
+	for (INT32 i = 0; i < 32; i++) alpha_tbl[i] = ace_get_alpha(i);
+	const bool do_alpha_tm = (mixAlphaTilemap && drawAlphaTilemap);
+	const UINT16 coloffs_base = ((global_priority & 4) == 0) ? 0x800 : 0;
+
+	/* Fast specialized path for RGB565 (non-tattass) */
+	if (depth == 16 && game_select != 3) {
+		const INT32 gpri1 = global_priority & 1;
+		for (INT32 y=0; y<nScreenHeight; y++) {
+			UINT16* alphaTilemap = pTempDraw[2] + y * nScreenWidth;
+			UINT8* tilemapPri = deco16_prio_map + (y * 512);
+			UINT16* sprite0 = pTempDraw[0] + (y * nScreenWidth);
+			UINT16* sprite1 = pTempDraw[1] + (y * nScreenWidth);
+			UINT16* destLine16 = (UINT16*)pBurnDraw + y * nScreenWidth;
+
+			for (INT32 x=0; x<nScreenWidth; x++) {
+				UINT8 tm_pri = tilemapPri[x];
+				if (tm_pri == 8) continue;
+
+				UINT16 p0 = sprite0[x];
+				UINT16 p1 = sprite1[x];
+				UINT32 has0 = p0 & 0xff;
+				UINT32 has1 = p1 & 0xff;
+				if (!(has0 | has1) && !do_alpha_tm) continue;
+
+				UINT16 pri0 = (p0 & 0x6000) >> 13;
+				UINT16 pri1 = (p1 & 0x6000) >> 13;
+				bool sprite1_drawn = false;
+
+				if (has0) {
+					UINT16 col0 = (p0 & 0x1f00) >> 8;
+					if (pri0 <= 1 || (pri0 == 2 && (mixAlphaTilemap || tm_pri < 4)) || (pri0 == 3 && tm_pri < 2)) {
+						destLine16[x] = (UINT16)pal0[coloffs_base | (has0 + (col0 << 5))];
+						sprite1_drawn = true;
+					}
+				}
+
+				UINT16 coloffs = sprite1_drawn ? coloffs_base : 0;
+				bool alpha1 = (p1 & 0x8000) != 0;
+
+				if (has1) {
+					UINT16 col1 = (p1 & 0x0f00) >> 8;
+					bool draw1 = false;
+					if (alpha1) {
+						if (pri1 == 0 && (!has0 || pri0 == 3)) {
+							if (!gpri1 || tm_pri < 4 || (mixAlphaTilemap && ((alphaTilemap[x] & 0xf) == 0)))
+								draw1 = true;
+						} else if (pri1 >= 2 || (pri1 == 1 && (!gpri1 || tm_pri < 4) && (!has0 || (pri0 >= 2 && (!gpri1 || pri0 != 2))))) {
+							draw1 = true;
+						}
+					} else {
+						if (pri1 >= 1 || !has0 || pri0 != 0)
+							draw1 = true;
+					}
+					if (draw1) {
+						UINT8 alpha = (!alpha1 || !(p1 & 0x1000)) ? alpha_tbl[(col1 & 0x8) ? (0x4 + ((col1 & 0x3) >> 1)) : ((col1 & 0x7) >> 1)] : 0xff;
+						UINT16 src = (UINT16)pal1[coloffs | (has1 + (col1 << 4))];
+						if (alpha == 0xff)
+							destLine16[x] = src;
+						else if (alpha != 0)
+							destLine16[x] = (UINT16)alphablend16(destLine16[x], src, alpha);
+					}
+				}
+
+				if (do_alpha_tm) {
+					UINT16 p = alphaTilemap[x];
+					if (p & 0xf) {
+						if ((!has0 || pri0 >= 2) && (!has1 || pri1 >= 2 || alpha1)) {
+							UINT8 alpha_ = alpha_tbl[(0x17 + (((p & 0xf0) >> 4) >> 1)) & 0x1f];
+							UINT16 src = (UINT16)pal2[coloffs | p];
+							if (alpha_ == 0xff)
+								destLine16[x] = src;
+							else if (alpha_ != 0)
+								destLine16[x] = (UINT16)alphablend16(destLine16[x], src, alpha_);
+						}
+					}
+				}
+			}
+		}
+		return;
+	}
+
 	/* Mix sprites into main bitmap, based on priority & alpha */
 	for (INT32 y=0; y<nScreenHeight; y++) {
 		UINT16* alphaTilemap=pTempDraw[2] + y * nScreenWidth;
@@ -2989,6 +3100,9 @@ static void mixDualAlphaSprites(INT32 mixAlphaTilemap, INT32 drawAlphaTilemap)
 
 			UINT16 priColAlphaPal0=sprite0[x];
 			UINT16 priColAlphaPal1=sprite1[x];
+			if (((priColAlphaPal0 | priColAlphaPal1) & 0xff) == 0 && !(mixAlphaTilemap && drawAlphaTilemap)) {
+				continue;
+			}
 			UINT16 pri0=(priColAlphaPal0&0x6000)>>13;
 			UINT16 pri1=(priColAlphaPal1&0x6000)>>13;
 			UINT16 col0=((priColAlphaPal0&0x1f00)>>8);
@@ -3036,16 +3150,15 @@ static void mixDualAlphaSprites(INT32 mixAlphaTilemap, INT32 drawAlphaTilemap)
 			}
 
 			coloffs = (((global_priority & 4) == 0) && sprite1_drawn) ? 0x800 : 0;
-			int alpha = ((!alpha1) || alpha2) ? ace_get_alpha((col1 & 0x8) ? (0x4 + ((col1 & 0x3) / 2)) : ((col1 & 0x7) / 2)) : 0xff;
-
-			if (game_select == 3) {
-				alpha = ace_get_alpha(col1 / 8);
-				col1 &= 0xf;
-			}
 
 			// Apply sprite bitmap 1 according to priority rules
 			if (priColAlphaPal1&0xff)
 			{
+				int alpha = ((!alpha1) || alpha2) ? ace_get_alpha((col1 & 0x8) ? (0x4 + ((col1 & 0x3) / 2)) : ((col1 & 0x7) / 2)) : 0xff;
+				if (game_select == 3) {
+					alpha = ace_get_alpha(col1 / 8);
+					col1 &= 0xf;
+				}
 				if (alpha1)
 				{
 					if (pri1==0 && (((priColAlphaPal0&0xff)==0 || ((pri0&0x3)!=0 && (pri0&0x3)!=1 && (pri0&0x3)!=2))))
@@ -3126,7 +3239,7 @@ static INT32 NslasherDraw()
 
 	UINT32 *ace = (UINT32*)DrvAceRAM;
 
-	INT32 has_alpha = (ace[0x17] && global_priority&3) ? 1 : 0;
+	INT32 has_alpha = (BURN_ENDIAN_SWAP_INT32(ace[0x17]) && global_priority&3) ? 1 : 0;
 
 	if (global_priority & 2)
 	{

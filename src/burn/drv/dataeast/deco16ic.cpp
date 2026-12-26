@@ -356,19 +356,38 @@ void deco16_draw_layer_by_line(INT32 draw_start, INT32 draw_end, INT32 tmap, UIN
 	INT32 shift	= (wmask & 0x100) ? 6 : 5;
 	INT32 smask	= size - 1;
 
+	const INT32 nWidth = nScreenWidth;
+	const INT32 sshift = (size == 16) ? 4 : 3;
+	const INT32 nRowDiv = deco16_scroll_rows[tmap];
+	const INT32 nColDiv = deco16_scroll_cols[tmap];
+	INT32 nRowShift = -1, nColShift = -1;
+	if (nRowDiv > 0 && (nRowDiv & (nRowDiv - 1)) == 0) { nRowShift = 0; while ((1 << nRowShift) < nRowDiv) nRowShift++; }
+	if (nColDiv > 0 && (nColDiv & (nColDiv - 1)) == 0) { nColShift = 0; while ((1 << nColShift) < nColDiv) nColShift++; }
+	const UINT16 *pScrollX = deco16_scroll_x[tmap];
+	const UINT16 *pScrollY = deco16_scroll_y[tmap];
+	const INT32 nYBase = deco16_yscroll[tmap] + deco16_global_y_offset;
+	const INT32 nFlipCtrl = control & 0x03;
+
 	for (INT32 y = draw_start; y < draw_end; y++)
 	{
-		INT32 xoff = deco16_scroll_x[tmap][((y + deco16_yscroll[tmap] + deco16_global_y_offset)&hmask)/deco16_scroll_rows[tmap]] & wmask;
+		INT32 nRowIdx = (y + nYBase) & hmask;
+		nRowIdx = (nRowShift >= 0) ? (nRowIdx >> nRowShift) : (nRowIdx / nRowDiv);
+		INT32 xoff = pScrollX[nRowIdx] & wmask;
 
-		for (INT32 x = 0; x < nScreenWidth + size; x+=size)
+		UINT16 *pDestLine = dest + (y * nWidth);
+		UINT8 *pPrioLine = deco16_prio_map + (y * 512);
+
+		for (INT32 x = 0; x < nWidth + size; x+=size)
 		{
-			INT32 yoff = deco16_scroll_y[tmap][((x + xoff) & wmask)/deco16_scroll_cols[tmap]] & hmask;
-
-			INT32 yy = (y + yoff) & hmask;
 			INT32 xx = (x + xoff) & wmask;
 
-			INT32 col = xx / size;
-			INT32 row = yy / size;
+			INT32 nColIdx = (nColShift >= 0) ? (xx >> nColShift) : (xx / nColDiv);
+			INT32 yoff = pScrollY[nColIdx] & hmask;
+
+			INT32 yy = (y + yoff) & hmask;
+
+			INT32 col = xx >> sshift;
+			INT32 row = yy >> sshift;
 
 			INT32 ofst;
 			if (size == 8) {
@@ -379,11 +398,11 @@ void deco16_draw_layer_by_line(INT32 draw_start, INT32 draw_end, INT32 tmap, UIN
 
 			INT32 code  = BURN_ENDIAN_SWAP_INT16(vram[ofst]);
 			INT32 color = code >> 12;
-	
+
 			INT32 flipx = 0;
 			INT32 flipy = 0;
-	
-			if ((color & 0x0008) && (control & 0x03)) {
+
+			if ((color & 0x0008) && nFlipCtrl) {
 				flipx = control & 0x01;
 				flipy = control & 0x02;
 				color &= 0x07;
@@ -403,28 +422,30 @@ void deco16_draw_layer_by_line(INT32 draw_start, INT32 draw_end, INT32 tmap, UIN
 				}
 			}
 
-			{
-				color <<= bpp;
+			color <<= bpp;
 
-				INT32 sx = x - (xx & smask);
+			INT32 sx = x - (xx & smask);
 
-				INT32 sy = yy & smask;
-				if (flipy) sy ^= smask;
+			INT32 sy = yy & smask;
+			if (flipy) sy ^= smask;
 
-				UINT8 *src = gfx + (code * size * size) + (sy * size);
+			const UINT8 *src = gfx + (code << (sshift * 2)) + (sy << sshift);
 
-				if (flipx) flipx = smask;
+			if (flipx) flipx = smask;
 
-				for (INT32 xxx = 0; xxx < size; xxx++) {
-					if ((xxx + sx) < 0 || (xxx + sx) >= nScreenWidth) continue;
+			INT32 x0 = (sx < 0) ? -sx : 0;
+			INT32 x1 = (sx + size > nWidth) ? (nWidth - sx) : size;
 
-					INT32 pxl = src[xxx^flipx];
+			UINT16 *d = pDestLine + sx;
+			UINT8 *pr = pPrioLine + sx;
 
-					if (tmask[pxl]) continue;
+			for (INT32 xxx = x0; xxx < x1; xxx++) {
+				INT32 pxl = src[xxx^flipx];
 
-					dest[y * nScreenWidth + xxx + sx] = pxl + color;
-					deco16_prio_map[y * 512 + xxx + sx] = priority;
-				}
+				if (tmask[pxl]) continue;
+
+				d[xxx] = pxl + color;
+				pr[xxx] = priority;
 			}
 		}
 	}

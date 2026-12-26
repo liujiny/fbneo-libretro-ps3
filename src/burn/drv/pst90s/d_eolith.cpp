@@ -358,7 +358,11 @@ STDINPUTINFO(Hidctch3)
 
 static struct BurnDIPInfo SpeedhackDIPList[]=
 {
+#if defined(__PSL1GHT__)
+	{0x01, 0xff, 0xff, 0x01, NULL						},
+#else
 	{0x01, 0xff, 0xff, 0x00, NULL						},
+#endif
 
 	{0   , 0xfe, 0   ,    2, "Speed Hacks (needs restart)"},
 	{0x01, 0x01, 0x01, 0x00, "Off"						},

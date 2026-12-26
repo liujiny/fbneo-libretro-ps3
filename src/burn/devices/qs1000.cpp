@@ -268,46 +268,50 @@ static void sound_stream_update(INT16 *outputL, INT16 *outputR, int samples)
 
 		if (chan.m_flags & QS1000_PLAYING)
 		{
+			const INT32 gain_base = (INT32)vol;
+			const INT32 gainL_a = 8 * (INT32)lvol * gain_base;
+			const INT32 gainR_a = 8 * (INT32)rvol * gain_base;
+			const INT32 gainL_p = 3 * (INT32)lvol * gain_base;
+			const INT32 gainR_p = 3 * (INT32)rvol * gain_base;
+			const INT32 silent = (gain_base == 0) || (lvol == 0 && rvol == 0);
 			if (chan.m_flags & QS1000_ADPCM)
 			{
 				for (int samp = 0; samp < samples; samp++)
 				{
 					if (chan.m_addr >= chan.m_loop_end)
 					{
-#if 0 // Looping disabled until envelopes work
-						if (chan.m_flags & QS1000_KEYON)
-						{
-							chan.m_addr = chan.m_loop_start;
-						}
-						else
-#endif
-						{
-							chan.m_flags &= ~QS1000_PLAYING;
-							break;
-						}
+						chan.m_flags &= ~QS1000_PLAYING;
+						break;
 					}
 
-					// Not too keen on this but it'll do for now
+					UINT32 guard = 0;
 					while (chan.m_start + chan.m_adpcm_addr != chan.m_addr)
 					{
+						if (++guard > 4096) {
+							chan.m_adpcm_addr = chan.m_addr - chan.m_start;
+							break;
+						}
 						chan.m_adpcm_addr++;
 
-						if (chan.m_start + chan.m_adpcm_addr >=  chan.m_loop_end) {
+						if (chan.m_start + chan.m_adpcm_addr >= chan.m_loop_end) {
 							chan.m_adpcm_addr = chan.m_loop_start - chan.m_start;
 						}
 
-						UINT8 data = read_byte(chan.m_start + (chan.m_adpcm_addr >> 1));
+						UINT32 idx = chan.m_start + (chan.m_adpcm_addr >> 1);
+						UINT8 data = (idx <= sample_len) ? sample_rom[idx] : 0;
 						UINT8 nibble = (chan.m_adpcm_addr & 1 ? data : data >> 4) & 0xf;
 						chan.m_adpcm_signal = chan.m_adpcm.okiadpcmclock(nibble);
 					}
 
-					INT16 result = chan.m_adpcm_signal / 16;
 					chan.m_acc += chan.m_freq;
 					chan.m_addr = (chan.m_addr + (chan.m_acc >> 18)) & QS1000_ADDRESS_MASK;
 					chan.m_acc &= ((1 << 18) - 1);
 
-					outputL[samp] = BURN_SND_CLIP(outputL[samp] + ((result * 8 * lvol * vol) >> 12));
-					outputR[samp] = BURN_SND_CLIP(outputR[samp] + ((result * 8 * rvol * vol) >> 12));
+					if (!silent) {
+						INT32 result = chan.m_adpcm_signal >> 4;
+						outputL[samp] = BURN_SND_CLIP(outputL[samp] + ((result * gainL_a) >> 12));
+						outputR[samp] = BURN_SND_CLIP(outputR[samp] + ((result * gainR_a) >> 12));
+					}
 				}
 			}
 			else
@@ -316,27 +320,20 @@ static void sound_stream_update(INT16 *outputL, INT16 *outputR, int samples)
 				{
 					if (chan.m_addr >= chan.m_loop_end)
 					{
-#if 0 // Looping disabled until envelopes work
-						if (chan.m_flags & QS1000_KEYON)
-						{
-							chan.m_addr = chan.m_loop_start;
-						}
-						else
-#endif
-						{
-							chan.m_flags &= ~QS1000_PLAYING;
-							break;
-						}
+						chan.m_flags &= ~QS1000_PLAYING;
+						break;
 					}
 
-					INT8 result = read_byte(chan.m_addr) - 128;
+					INT32 result = (chan.m_addr <= sample_len) ? ((INT32)sample_rom[chan.m_addr] - 128) : -128;
 
 					chan.m_acc += chan.m_freq;
 					chan.m_addr = (chan.m_addr + (chan.m_acc >> 18)) & QS1000_ADDRESS_MASK;
 					chan.m_acc &= ((1 << 18) - 1);
 
-					outputL[samp] = BURN_SND_CLIP(outputL[samp] + ((result * 3 * lvol * vol) >> 12));
-					outputR[samp] = BURN_SND_CLIP(outputR[samp] + ((result * 3 * rvol * vol) >> 12));
+					if (!silent) {
+						outputL[samp] = BURN_SND_CLIP(outputL[samp] + ((result * gainL_p) >> 12));
+						outputR[samp] = BURN_SND_CLIP(outputR[samp] + ((result * gainR_p) >> 12));
+					}
 				}
 			}
 		}

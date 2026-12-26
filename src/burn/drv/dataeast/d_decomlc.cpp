@@ -12,9 +12,14 @@
 #if defined(__PSL1GHT__) && !defined(DECOMLC_PERF_LOG)
 #define DECOMLC_PERF_LOG 0
 #endif
+static INT32 s_mlc_sh2_wait_lo = -1;
+static INT32 s_mlc_sh2_wait_hi = -1;
+static UINT32 s_mlc_sh2_wait_flag = 0;
+
 #if defined(__PSL1GHT__) && DECOMLC_PERF_LOG
 static UINT32 s_mlc_vblank_polls = 0;
 static UINT32 s_mlc_scanline_polls = 0;
+static UINT64 s_mlc_sh2_skipped_slices = 0;
 #endif
 
 static UINT8 *AllMem;
@@ -277,6 +282,10 @@ static void decomlc_write_long(UINT32 address, UINT32 data)
 
 static UINT8 decomlc_read_byte(UINT32 address)
 {
+	if ((address & 0xff8000) == 0x300000) {
+		return DrvPalRAM[address & 0x7fff];
+	}
+
 	if ((address & 0xffff80) == 0x200080) {
 		return DrvClipRAM[address & 0x7f];
 	}
@@ -331,6 +340,10 @@ static UINT8 decomlc_read_byte(UINT32 address)
 
 static UINT32 decomlc_read_long(UINT32 address)
 {
+	if ((address & 0xff8000) == 0x300000) {
+		return BURN_ENDIAN_SWAP_INT32(*((UINT32*)(DrvPalRAM + (address & 0x7ffc))));
+	}
+
 	if ((address & 0xffff80) == 0x200080) {
 		return BURN_ENDIAN_SWAP_INT32(*((UINT32*)(DrvClipRAM + (address & 0x7c))));
 	}
@@ -704,6 +717,17 @@ static INT32 CommonArmInit(INT32 game)
 
 				if (BurnLoadRom(DrvEEPROM  + 0x0000000, 18, 1)) return 1;
 
+#ifdef WORDS_BIGENDIAN
+				for (INT32 i = 0; i < 0x100000; i += 4) {
+					UINT8 t0 = DrvPrgROM[i + 0];
+					UINT8 t1 = DrvPrgROM[i + 1];
+					DrvPrgROM[i + 0] = DrvPrgROM[i + 3];
+					DrvPrgROM[i + 1] = DrvPrgROM[i + 2];
+					DrvPrgROM[i + 2] = t1;
+					DrvPrgROM[i + 3] = t0;
+				}
+#endif
+
 				set_sprite_config(0x1800000, 4);
 			}
 			break;
@@ -721,7 +745,9 @@ static INT32 CommonArmInit(INT32 game)
 			Sh2MapMemory(DrvPrgROM,		0x000000+(i<<20), 0x0fffff+(i<<20), MAP_ROM);
 			Sh2MapMemory(DrvPrgRAM,		0x100000+(i<<20), 0x11ffff+(i<<20), MAP_RAM);
 			Sh2MapMemory(DrvVRAM,		0x280000+(i<<20), 0x29ffff+(i<<20), MAP_RAM);
+#ifndef WORDS_BIGENDIAN
 			Sh2MapMemory(DrvPalRAM,		0x300000+(i<<20), 0x307fff+(i<<20), MAP_ROM);
+#endif
 		}
 
 		Sh2SetReadByteHandler (0,	mlcsh2_read_byte);
@@ -730,6 +756,31 @@ static INT32 CommonArmInit(INT32 game)
 		Sh2SetWriteByteHandler(0,	mlcsh2_write_byte);
 		Sh2SetWriteWordHandler(0,	mlcsh2_write_word);
 		Sh2SetWriteLongHandler(0,	mlcsh2_write_long);
+
+		/* Auto-detect SH-2 VBLANK flag wait loop:
+		 *   MOV.L @(disp,PC), R2; MOV.B @R2, R0; TST R0, R0; BF -5 (0x032da in avengrgs) */
+		s_mlc_sh2_wait_lo = -1;
+		s_mlc_sh2_wait_hi = -1;
+		s_mlc_sh2_wait_flag = 0;
+		for (UINT32 off = 0; off + 8 <= 0x100000u; off += 2) {
+			UINT16 w0 = ((UINT16)DrvPrgROM[off + 0] << 8) | DrvPrgROM[off + 1];
+			UINT16 w1 = ((UINT16)DrvPrgROM[off + 2] << 8) | DrvPrgROM[off + 3];
+			UINT16 w2 = ((UINT16)DrvPrgROM[off + 4] << 8) | DrvPrgROM[off + 5];
+			UINT16 w3 = ((UINT16)DrvPrgROM[off + 6] << 8) | DrvPrgROM[off + 7];
+			if ((w0 & 0xff00u) == 0xd200u && w1 == 0x6020u && w2 == 0x2008u && w3 == 0x8bfbu) {
+				UINT32 la = (off & ~3u) + 4u + ((UINT32)(w0 & 0xffu) * 4u);
+				if (la + 4u <= 0x100000u) {
+					UINT32 faddr = ((UINT32)DrvPrgROM[la] << 24) | ((UINT32)DrvPrgROM[la + 1] << 16) |
+					               ((UINT32)DrvPrgROM[la + 2] << 8) | (UINT32)DrvPrgROM[la + 3];
+					if (faddr >= 0x100000u && faddr < 0x120000u) {
+						s_mlc_sh2_wait_lo = (INT32)off;
+						s_mlc_sh2_wait_hi = (INT32)(off + 6u);
+						s_mlc_sh2_wait_flag = faddr - 0x100000u;
+						break;
+					}
+				}
+			}
+		}
 	}
 	else
 	{
@@ -822,6 +873,7 @@ static INT32 DrvExit()
 			fclose(pf);
 		}
 	}
+	s_mlc_sh2_skipped_slices = 0;
 	s_mlc_frames = s_mlc_cpu_us = s_mlc_draw_us = s_mlc_snd_us = s_mlc_xfer_us = 0;
 	s_mlc_active_spr_sum = s_mlc_spr_calls = s_mlc_tile_calls = 0;
 	s_mlc_tile_skipped = s_mlc_lines_filled = 0;
@@ -1035,6 +1087,15 @@ struct MlcDecodedSprite {
 static MlcDecodedSprite s_mlc_sprites[384];
 static INT32 s_mlc_sprite_count = 0;
 
+static inline UINT32 mlc_vram_rd32(const UINT32 *p)
+{
+#ifdef WORDS_BIGENDIAN
+	return use_sh2 ? *p : BURN_ENDIAN_SWAP_INT32(*p);
+#else
+	return *p;
+#endif
+}
+
 static void build_sprite_list()
 {
 	UINT8 *rom = DrvGfxROM1 + 0x20000, *index_ptr8;
@@ -1114,10 +1175,10 @@ static void build_sprite_list()
 		{
 			indx &= 0x1fff;
 			UINT32 *index_ptr = m_mlc_vram + indx * 4;
-			UINT32 ip0 = BURN_ENDIAN_SWAP_INT32(index_ptr[0]);
-			UINT32 ip1 = BURN_ENDIAN_SWAP_INT32(index_ptr[1]);
-			UINT32 ip2 = BURN_ENDIAN_SWAP_INT32(index_ptr[2]);
-			UINT32 ip3 = BURN_ENDIAN_SWAP_INT32(index_ptr[3]);
+			UINT32 ip0 = mlc_vram_rd32(&index_ptr[0]);
+			UINT32 ip1 = mlc_vram_rd32(&index_ptr[1]);
+			UINT32 ip2 = mlc_vram_rd32(&index_ptr[2]);
+			UINT32 ip3 = mlc_vram_rd32(&index_ptr[3]);
 
 			if ((ip2 & 0x0100) && (nCurrentFrame & 1))
 				continue;
@@ -1150,8 +1211,8 @@ static void build_sprite_list()
 			{
 				indx2 &= 0x1fff;
 				UINT32 *index_ptr = m_mlc_vram + indx2 * 4;
-				UINT32 ip2_2 = BURN_ENDIAN_SWAP_INT32(index_ptr[2]);
-				UINT32 ip3_2 = BURN_ENDIAN_SWAP_INT32(index_ptr[3]);
+				UINT32 ip2_2 = mlc_vram_rd32(&index_ptr[2]);
+				UINT32 ip3_2 = mlc_vram_rd32(&index_ptr[3]);
 				sprite2 = ((ip2_2 & 0x3) << 16) | (ip3_2 & 0xffff);
 			}
 		}
@@ -1295,10 +1356,10 @@ static void draw_sprites(INT32 scanline)
 		if (sp->ram_indexed)
 		{
 			UINT32 *index_ptr = m_mlc_vram + sp->indx_ram * 4;
-			UINT32 ip0 = BURN_ENDIAN_SWAP_INT32(index_ptr[0]);
-			UINT32 ip1 = BURN_ENDIAN_SWAP_INT32(index_ptr[1]);
-			UINT32 ip2 = BURN_ENDIAN_SWAP_INT32(index_ptr[2]);
-			UINT32 ip3 = BURN_ENDIAN_SWAP_INT32(index_ptr[3]);
+			UINT32 ip0 = mlc_vram_rd32(&index_ptr[0]);
+			UINT32 ip1 = mlc_vram_rd32(&index_ptr[1]);
+			UINT32 ip2 = mlc_vram_rd32(&index_ptr[2]);
+			UINT32 ip3 = mlc_vram_rd32(&index_ptr[3]);
 			if ((ip2 & 0x0100) && (nCurrentFrame & 1))
 				continue;
 			h = (ip0 >> 8) & 0xf;
@@ -1317,8 +1378,8 @@ static void draw_sprites(INT32 scanline)
 			if (sp->indx2_ram >= 0)
 			{
 				UINT32 *ip_b = m_mlc_vram + sp->indx2_ram * 4;
-				sprite2 = ((BURN_ENDIAN_SWAP_INT32(ip_b[2]) & 0x3) << 16) |
-					(BURN_ENDIAN_SWAP_INT32(ip_b[3]) & 0xffff);
+				sprite2 = ((mlc_vram_rd32(&ip_b[2]) & 0x3) << 16) |
+					(mlc_vram_rd32(&ip_b[3]) & 0xffff);
 			}
 		}
 
@@ -1478,7 +1539,7 @@ static void draw_sprites(INT32 scanline)
 				}
 				else
 				{
-					tile = BURN_ENDIAN_SWAP_INT32(m_mlc_vram[tile & 0x7fff]) & 0xffff;
+					tile = mlc_vram_rd32(&m_mlc_vram[tile & 0x7fff]) & 0xffff;
 					if (tileFormat)
 					{
 						colorOffset = (tile & 0xf000) >> 12;
@@ -1558,9 +1619,12 @@ static INT32 DrvFrame()
 	s_mlc_active_spr_sum += (uint64_t)s_mlc_sprite_count;
 #endif
 
+	const INT32 slice_cycles = nCyclesTotal / nInterleave;
+
 	for (INT32 i = 0; i < nInterleave; i++)
 	{
 		global_scanline = ((i > 0) ? i - 1 : 0);
+		INT32 irq_fired = 0;
 
 		if (global_scanline == scanline_timer) {
 			if (use_sh2) {
@@ -1569,12 +1633,30 @@ static INT32 DrvFrame()
 				ArmSetIRQLine(ARM_IRQ_LINE, CPU_IRQSTATUS_ACK);
 			}
 			scanline_timer = ~0;
+			irq_fired = 1;
 		}
 
 #if defined(__PSL1GHT__) && DECOMLC_PERF_LOG
 		uint64_t t0 = mlc_now_us();
 #endif
-		nCyclesDone += (use_sh2) ? Sh2Run(nCyclesTotal / nInterleave) : ArmRun(nCyclesTotal / nInterleave);
+		if (use_sh2) {
+			INT32 skipped = 0;
+			if (!irq_fired && s_mlc_sh2_wait_lo >= 0 && DrvPrgRAM[s_mlc_sh2_wait_flag] != 0) {
+				UINT32 spc = Sh2GetPC(0) & 0x000fffffu;
+				if ((INT32)spc >= s_mlc_sh2_wait_lo && (INT32)spc <= s_mlc_sh2_wait_hi) {
+					nCyclesDone += slice_cycles;
+					skipped = 1;
+#if defined(__PSL1GHT__) && DECOMLC_PERF_LOG
+					s_mlc_sh2_skipped_slices++;
+#endif
+				}
+			}
+			if (!skipped) {
+				nCyclesDone += Sh2Run(slice_cycles);
+			}
+		} else {
+			nCyclesDone += ArmRun(slice_cycles);
+		}
 #if defined(__PSL1GHT__) && DECOMLC_PERF_LOG
 		uint64_t t1 = mlc_now_us();
 		t_cpu += (t1 - t0);
