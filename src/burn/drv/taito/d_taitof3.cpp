@@ -11,7 +11,11 @@
 	  note: this was a 68ec020 cpu-core interface bug in handling odd 32bit reads/writes
 */
 
+#if defined(__PSL1GHT__)
+#define USE_CPU_SPEEDHACKS
+#else
 //#define USE_CPU_SPEEDHACKS
+#endif
 
 #include "tiles_generic.h"
 #include "m68000_intf.h"
@@ -523,13 +527,16 @@ static void __fastcall f3_VRAM_write_long(UINT32 a, UINT32 d)
 {
 	if ((a & 0xffe000) == 0x61c000) {
 		*((UINT32*)(TaitoVideoRam + (a & 0x1fff))) = BURN_ENDIAN_SWAP_INT32((d << 16) | (d >> 16));
-		dirty_tile_count[9] = 1;
+		dirty_tile_count[8] |= 1;
+		dirty_tile_count[9] |= 1;
 		return;
 	}
 
 	if ((a & 0xffe000) == 0x61e000) {
 		*((UINT32*)(DrvVRAMRAM + (a & 0x1fff))) = BURN_ENDIAN_SWAP_INT32((d << 16) | (d >> 16));
 		DrvVRAMExpand(a);
+		vram_char_dirty[(a & 0x1fff) >> 5] = 1;
+		dirty_tile_count[8] |= 2;
 		return;
 	}
 }
@@ -538,13 +545,16 @@ static void __fastcall f3_VRAM_write_word(UINT32 a, UINT16 d)
 {
 	if ((a & 0xffe000) == 0x61c000) {
 		*((UINT16*)(TaitoVideoRam + (a & 0x1fff))) = BURN_ENDIAN_SWAP_INT16(d);
-		dirty_tile_count[9] = 1;
+		dirty_tile_count[8] |= 1;
+		dirty_tile_count[9] |= 1;
 		return;
 	}
 
 	if ((a & 0xffe000) == 0x61e000) {
 		*((UINT16*)(DrvVRAMRAM + (a & 0x1fff))) = BURN_ENDIAN_SWAP_INT16(d);
 		DrvVRAMExpand(a);
+		vram_char_dirty[(a & 0x1fff) >> 5] = 1;
+		dirty_tile_count[8] |= 2;
 		return;
 	}
 }
@@ -553,13 +563,16 @@ static void __fastcall f3_VRAM_write_byte(UINT32 a, UINT8 d)
 {
 	if ((a & 0xffe000) == 0x61c000) {
 		TaitoVideoRam[(a & 0x1fff) ^ 1] = d;
-		dirty_tile_count[9] = 1;
+		dirty_tile_count[8] |= 1;
+		dirty_tile_count[9] |= 1;
 		return;
 	}
 
 	if ((a & 0xffe000) == 0x61e000) {
 		DrvVRAMRAM[(a & 0x1fff) ^ 1] = d;
 		DrvVRAMExpand(a);
+		vram_char_dirty[(a & 0x1fff) >> 5] = 1;
+		dirty_tile_count[8] |= 2;
 		return;
 	}
 }
@@ -569,7 +582,8 @@ static void __fastcall f3_pivot_write_long(UINT32 a, UINT32 d)
 	if ((a & 0xff0000) == 0x630000) {
 		*((UINT32*)(DrvPivotRAM + (a & 0xffff))) = BURN_ENDIAN_SWAP_INT32((d << 16) | (d >> 16));
 		DrvPivotExpand(a);
-		dirty_tile_count[9] = 1;
+		pivot_char_dirty[(a & 0xffff) >> 5] = 1;
+		dirty_tile_count[9] |= 2;
 		return;
 	}
 }
@@ -579,7 +593,8 @@ static void __fastcall f3_pivot_write_word(UINT32 a, UINT16 d)
 	if ((a & 0xff0000) == 0x630000) {
 		*((UINT16*)(DrvPivotRAM + (a & 0xffff))) = BURN_ENDIAN_SWAP_INT16(d);
 		DrvPivotExpand(a);
-		dirty_tile_count[9] = 1;
+		pivot_char_dirty[(a & 0xffff) >> 5] = 1;
+		dirty_tile_count[9] |= 2;
 		return;
 	}
 }
@@ -589,7 +604,8 @@ static void __fastcall f3_pivot_write_byte(UINT32 a, UINT8 d)
 	if ((a & 0xff0000) == 0x630000) {
 		DrvPivotRAM[(a & 0xffff) ^ 1] = d;
 		DrvPivotExpand(a);
-		dirty_tile_count[9] = 1;
+		pivot_char_dirty[(a & 0xffff) >> 5] = 1;
+		dirty_tile_count[9] |= 2;
 		return;
 	}
 }
@@ -693,6 +709,9 @@ static void f3_reset_dirtybuffer()
 {
 	memset (dirty_tiles, 1, 0x8000/4);
 	memset (dirty_tile_count, 1, 10);
+	dirty_tile_count[8] = 3;
+	dirty_tile_count[9] = 3;
+	TaitoF3MarkVramDirty();
 }
 
 static void calc_brightness_gamma_lut()
@@ -1411,7 +1430,7 @@ static void f3_12bit_palette_update(UINT16 offset)
 	UINT8 g = ((x >> 24) & 0x0f) * 0x0f;
 	UINT8 b = ((x >> 20) & 0x0f) * 0x0f;
 
-	TaitoPalette[offset/4] = BURN_ENDIAN_SWAP_INT32(r*0x10000+g*0x100+b); //BurnHighCol(r,g,b, 0);
+	TaitoPalette[offset/4] = ((UINT32)r << 16) | ((UINT32)g << 8) | (UINT32)b;
 }
 
 static void f3_21bit_typeA_palette_update(UINT16 offset)
@@ -1428,7 +1447,7 @@ static void f3_21bit_typeA_palette_update(UINT16 offset)
 		b <<= 1;
 	}
 
-	TaitoPalette[offset/4] = BURN_ENDIAN_SWAP_INT32(r*0x10000+g*0x100+b);
+	TaitoPalette[offset/4] = ((UINT32)r << 16) | ((UINT32)g << 8) | (UINT32)b;
 }
 
 static void f3_21bit_typeB_palette_update(UINT16 offset)
@@ -1445,7 +1464,7 @@ static void f3_21bit_typeB_palette_update(UINT16 offset)
 		b <<= 1;
 	}
 
-	TaitoPalette[offset/4] = BURN_ENDIAN_SWAP_INT32(r*0x10000+g*0x100+b); //BurnHighCol(r,g,b, 0);
+	TaitoPalette[offset/4] = ((UINT32)r << 16) | ((UINT32)g << 8) | (UINT32)b;
 }
 
 static void f3_24bit_palette_update(UINT16 offset)
@@ -1456,7 +1475,7 @@ static void f3_24bit_palette_update(UINT16 offset)
 	UINT8 g = Brightness_LUT[(x >> 24) & 0xff];
 	UINT8 b = Brightness_LUT[(x >> 16) & 0xff];
 
-	TaitoPalette[offset/4] = BURN_ENDIAN_SWAP_INT32(r*0x10000+g*0x100+b); //BurnHighCol(r,g,b, 0);
+	TaitoPalette[offset/4] = ((UINT32)r << 16) | ((UINT32)g << 8) | (UINT32)b;
 }
 
 static INT32 DrvDraw224A_Flipped() // 224A, w/ flipscreen
@@ -1553,7 +1572,7 @@ static INT32 DrvFrame()
 		previous_coin = cur_coin;
 	}
 
-	INT32 nInterleave = 256;
+	INT32 nInterleave = 64;
 	INT32 nCyclesTotal[1] = { (double)16000000 * 100 / nBurnFPS };
 	INT32 nCyclesDone[1] = { nCyclesExtra };
 
@@ -1562,8 +1581,8 @@ static INT32 DrvFrame()
 	for (INT32 i = 0; i < nInterleave; i++) {
 		SekOpen(0);
 		CPU_RUN(0, Sek);
-		if (i == 255) SekSetIRQLine(2, CPU_IRQSTATUS_AUTO);
-		if (i == 7) SekSetIRQLine(3, CPU_IRQSTATUS_AUTO);
+		if (i == 63) SekSetIRQLine(2, CPU_IRQSTATUS_AUTO);
+		if (i == 2) SekSetIRQLine(3, CPU_IRQSTATUS_AUTO);
 		SekClose();
 
 		if (DebugSnd_MSM6295Initted == 0) {

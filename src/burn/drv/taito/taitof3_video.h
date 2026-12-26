@@ -20,6 +20,9 @@ extern UINT8 *tile_opaque_sp;
 extern UINT8 *tile_opaque_pf[8];
 extern UINT8 *dirty_tiles;
 extern UINT8 dirty_tile_count[10];
+extern UINT8 vram_char_dirty[256];
+extern UINT8 pivot_char_dirty[2048];
+extern void TaitoF3MarkVramDirty();
 
 extern void (*pPaletteUpdateCallback)(UINT16);
 extern UINT8 TaitoF3PalRecalc;

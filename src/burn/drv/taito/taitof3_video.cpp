@@ -14,7 +14,7 @@ UINT8 *TaitoF3LineRAM;
 void (*pPaletteUpdateCallback)(UINT16) = NULL;
 UINT8 TaitoF3PalRecalc;
 
-static UINT16 *pal16 = NULL; // fast palette for 16bpp video emulation
+static INT32 s_rgb565_fast = 0;
 
 UINT16 *bitmap_layer[10];
 UINT8 *bitmap_flags[10];
@@ -25,6 +25,22 @@ UINT8 *tile_opaque_sp;
 UINT8 *tile_opaque_pf[8];
 UINT8 *dirty_tiles;
 UINT8 dirty_tile_count[10];
+UINT8 vram_char_dirty[256];
+UINT8 pivot_char_dirty[2048];
+static UINT16 s_vram_prev[4096];
+static INT32 s_vram_last_flip = -1;
+static UINT16 s_pix_prev[2048];
+static INT32 s_pix_last_flip = -1;
+static INT32 s_pix_last_yoffs = -1;
+
+void TaitoF3MarkVramDirty()
+{
+	memset(vram_char_dirty, 1, sizeof(vram_char_dirty));
+	memset(pivot_char_dirty, 1, sizeof(pivot_char_dirty));
+	s_vram_last_flip = -1;
+	s_pix_last_flip = -1;
+	s_pix_last_yoffs = -1;
+}
 
 static INT32 flipscreen = 0;
 // set each frame
@@ -67,65 +83,12 @@ static INT32 m_twidth_mask_bit=7;
 
 #define ORIENTATION_FLIP_Y	1
 
-
-static UINT16 *m_src0;
-static UINT16 *m_src_s0;
-static UINT16 *m_src_e0;
-static UINT16 m_clip_al0;
-static UINT16 m_clip_ar0;
-static UINT16 m_clip_bl0;
-static UINT16 m_clip_br0;
-static UINT8 *m_tsrc0;
-static UINT8 *m_tsrc_s0;
-static UINT32 m_x_count0;
-static UINT32 m_x_zoom0;
-static UINT16 *m_src1;
-static UINT16 *m_src_s1;
-static UINT16 *m_src_e1;
-static UINT16 m_clip_al1;
-static UINT16 m_clip_ar1;
-static UINT16 m_clip_bl1;
-static UINT16 m_clip_br1;
-static UINT8 *m_tsrc1;
-static UINT8 *m_tsrc_s1;
-static UINT32 m_x_count1;
-static UINT32 m_x_zoom1;
-static UINT16 *m_src2;
-static UINT16 *m_src_s2;
-static UINT16 *m_src_e2;
-static UINT16 m_clip_al2;
-static UINT16 m_clip_ar2;
-static UINT16 m_clip_bl2;
-static UINT16 m_clip_br2;
-static UINT8 *m_tsrc2;
-static UINT8 *m_tsrc_s2;
-static UINT32 m_x_count2;
-static UINT32 m_x_zoom2;
-static UINT16 *m_src3;
-static UINT16 *m_src_s3;
-static UINT16 *m_src_e3;
-static UINT16 m_clip_al3;
-static UINT16 m_clip_ar3;
-static UINT16 m_clip_bl3;
-static UINT16 m_clip_br3;
-static UINT8 *m_tsrc3;
-static UINT8 *m_tsrc_s3;
-static UINT32 m_x_count3;
-static UINT32 m_x_zoom3;
-static UINT16 *m_src4;
-static UINT16 *m_src_s4;
-static UINT16 *m_src_e4;
-static UINT16 m_clip_al4;
-static UINT16 m_clip_ar4;
-static UINT16 m_clip_bl4;
-static UINT16 m_clip_br4;
-static UINT8 *m_tsrc4;
-static UINT8 *m_tsrc_s4;
-static UINT32 m_x_count4;
-static UINT32 m_x_zoom4;
-static UINT16 m_pal_add[5];
-
-static UINT8 m_add_sat[256][256];
+struct F3AlphaOp {
+	INT16 alpha;
+	UINT8 op;     /* 0=ret0, 1=ret1, 2=copy+ret1, 3=blend_s, 4=blend_d */
+	UINT8 pdest;  /* 0 or 0x10/0x20/0x40/0x80 */
+};
+static F3AlphaOp m_alpha_op[6][16];
 
 static INT32 m_f3_alpha_level_2as;
 static INT32 m_f3_alpha_level_2ad;
@@ -292,16 +255,30 @@ static void draw_pf_layer(INT32 layer)
 
 static void draw_vram_layer()
 {
+	INT32 flip_changed = (flipscreen != s_vram_last_flip);
+	UINT8 flags = dirty_tile_count[8];
+	if (!flags && !flip_changed) {
+		return;
+	}
+	dirty_tile_count[8] = 0;
+	s_vram_last_flip = flipscreen;
+
 	UINT16 *ram = (UINT16*)TaitoVideoRam;
+	INT32 check_chars = (flags & 2) != 0;
 
 	for (INT32 offs = 0; offs < 64 * 64; offs++)
 	{
+		UINT16 raw = ram[offs];
+		INT32 tile = BURN_ENDIAN_SWAP_INT16(raw) & 0xffff;
+		INT32 code = tile & 0x00ff;
+
+		if (!flip_changed && !(check_chars && vram_char_dirty[code]) && raw == s_vram_prev[offs]) {
+			continue;
+		}
+		s_vram_prev[offs] = raw;
+
 		INT32 sx = (offs & 0x3f) * 8;
 		INT32 sy = (offs / 0x40) * 8;
-
-		INT32 tile = BURN_ENDIAN_SWAP_INT16(ram[offs]) & 0xffff;
-
-		INT32 code = tile & 0x00ff;
 
 		INT32 flipx = tile & 0x0100;
 		INT32 flipy = tile & 0x8000;
@@ -313,12 +290,10 @@ static void draw_vram_layer()
 			flipy ^= 0x8000;
 		}
 
-		INT32 color = (tile >> 9) & 0x3f;
+		INT32 color = ((tile >> 9) & 0x3f) * 16;
 
 		{
-			color *= 16;
 			UINT8 *gfx = TaitoCharsB + (code * 8 * 8);
-
 			INT32 flip = ((flipy ? 0x38 : 0) | (flipx ? 7 : 0));
 
 			UINT16 *dst = bitmap_layer[8] + (sy * 512) + sx;
@@ -326,16 +301,18 @@ static void draw_vram_layer()
 
 			for (INT32 y = 0; y < 8; y++)
 			{
-				for (INT32 x = 0; x < 8; x++)
-				{
-					INT32 pxl = gfx[((y*8)+x)^flip];
-
-					dst[x] = pxl + color;
-
-					if (pxl == 0) {
-						flagptr[x] = /*category | */ 0;
-					} else {
-						flagptr[x] = /*category | */0x10;
+				const UINT8 *g = gfx + ((y * 8) ^ (flip & 0x38));
+				if (flip & 7) {
+					for (INT32 x = 0; x < 8; x++) {
+						INT32 pxl = g[x ^ 7];
+						dst[x] = pxl + color;
+						flagptr[x] = pxl ? 0x10 : 0;
+					}
+				} else {
+					for (INT32 x = 0; x < 8; x++) {
+						INT32 pxl = g[x];
+						dst[x] = pxl + color;
+						flagptr[x] = pxl ? 0x10 : 0;
 					}
 				}
 
@@ -344,40 +321,51 @@ static void draw_vram_layer()
 			}
 		}
 	}
+
+	if (check_chars) {
+		memset(vram_char_dirty, 0, sizeof(vram_char_dirty));
+	}
 }
 
 static void draw_pixel_layer()
 {
-	// was this written? skip!
-	if (dirty_tile_count[9] == 0) {
-	//	bprintf (0, _T("Skip pixel layer!\n"));
-		return;
-	}
-	dirty_tile_count[9] = 0;
-
-	UINT16 *ram = (UINT16*)TaitoVideoRam;
-
 	UINT16 y_offs = BURN_ENDIAN_SWAP_INT16(*((UINT16*)(TaitoF3CtrlRAM + 0x1a))) & 0x1ff;
 	if (flipscreen) y_offs += 0x100;
 
+	INT32 full_dirty = (flipscreen != s_pix_last_flip) || ((INT32)y_offs != s_pix_last_yoffs);
+	UINT8 flags = dirty_tile_count[9];
+	if (!flags && !full_dirty) {
+		return;
+	}
+	dirty_tile_count[9] = 0;
+	s_pix_last_flip = flipscreen;
+	s_pix_last_yoffs = (INT32)y_offs;
+
+	UINT16 *ram = (UINT16*)TaitoVideoRam;
+	INT32 check_pivot = (flags & 2) != 0;
+
 	for (INT32 offs = 0; offs < 64 * 32; offs++)
 	{
-		INT32 sx = (offs / 0x20) * 8;
-		INT32 sy = (offs & 0x1f) * 8;
-
 		INT32 col_off = ((offs & 0x1f) * 0x40) + ((offs & 0xfe0) >> 5);
 
 		if ((((offs & 0x1f) * 8 + y_offs) & 0x1ff) > 0xff)
 			col_off += 0x800;
 
-		INT32 tile = BURN_ENDIAN_SWAP_INT16(ram[col_off]);
+		UINT16 raw = ram[col_off];
+		if (!full_dirty && !(check_pivot && pivot_char_dirty[offs]) && raw == s_pix_prev[offs]) {
+			continue;
+		}
+		s_pix_prev[offs] = raw;
 
+		INT32 sx = (offs / 0x20) * 8;
+		INT32 sy = (offs & 0x1f) * 8;
+
+		INT32 tile = BURN_ENDIAN_SWAP_INT16(raw);
 		INT32 code = offs;
 
 		INT32 flipx = tile & 0x0100;
 		INT32 flipy = tile & 0x8000;
-
-		INT32 color = (tile >> 9) & 0x3f;
+		INT32 color = ((tile >> 9) & 0x3f) * 16;
 
 		if (flipscreen)
 		{
@@ -388,9 +376,7 @@ static void draw_pixel_layer()
 		}
 
 		{
-			color *= 16;
 			UINT8 *gfx = TaitoCharsPivot + (code * 8 * 8);
-
 			INT32 flip = ((flipy ? 0x38 : 0) | (flipx ? 7 : 0));
 
 			UINT16 *dst = bitmap_layer[9] + (sy * 512) + sx;
@@ -398,16 +384,18 @@ static void draw_pixel_layer()
 
 			for (INT32 y = 0; y < 8; y++)
 			{
-				for (INT32 x = 0; x < 8; x++)
-				{
-					INT32 pxl = gfx[((y*8)+x)^flip];
-
-					dst[x] = pxl + color;
-
-					if (pxl == 0) {
-						flagptr[x] = /*category | */ 0;
-					} else {
-						flagptr[x] = /*category | */0x10;
+				const UINT8 *g = gfx + ((y * 8) ^ (flip & 0x38));
+				if (flip & 7) {
+					for (INT32 x = 0; x < 8; x++) {
+						INT32 pxl = g[x ^ 7];
+						dst[x] = pxl + color;
+						flagptr[x] = pxl ? 0x10 : 0;
+					}
+				} else {
+					for (INT32 x = 0; x < 8; x++) {
+						INT32 pxl = g[x];
+						dst[x] = pxl + color;
+						flagptr[x] = pxl ? 0x10 : 0;
 					}
 				}
 
@@ -415,6 +403,10 @@ static void draw_pixel_layer()
 				flagptr += 512;
 			}
 		}
+	}
+
+	if (check_pivot) {
+		memset(pivot_char_dirty, 0, sizeof(pivot_char_dirty));
 	}
 }
 
@@ -1036,6 +1028,8 @@ static void draw_sprites()
 	d = level+1;                        \
 }
 
+static INT32 m_alpha_1_lut[16];
+
 static inline void f3_alpha_set_level()
 {
 //  SET_ALPHA_LEVEL(m_alpha_s_1_1, m_f3_alpha_level_2ad)
@@ -1068,6 +1062,61 @@ static inline void f3_alpha_set_level()
 	SET_ALPHA_LEVEL(m_alpha_s_3b_0, m_f3_alpha_level_3bs)
 	SET_ALPHA_LEVEL(m_alpha_s_3b_1, m_f3_alpha_level_3bs*m_f3_alpha_level_2ad/255)
 	SET_ALPHA_LEVEL(m_alpha_s_3b_2, m_f3_alpha_level_3bs*m_f3_alpha_level_2bd/255)
+
+	m_alpha_1_lut[0]  = -1;
+	m_alpha_1_lut[1]  = m_alpha_s_1_1;
+	m_alpha_1_lut[2]  = m_alpha_s_1_2;
+	m_alpha_1_lut[3]  = -1;
+	m_alpha_1_lut[4]  = m_alpha_s_1_4;
+	m_alpha_1_lut[5]  = m_alpha_s_1_5;
+	m_alpha_1_lut[6]  = m_alpha_s_1_6;
+	m_alpha_1_lut[7]  = -1;
+	m_alpha_1_lut[8]  = m_alpha_s_1_8;
+	m_alpha_1_lut[9]  = m_alpha_s_1_9;
+	m_alpha_1_lut[10] = m_alpha_s_1_a;
+	m_alpha_1_lut[11] = -1;
+	m_alpha_1_lut[12] = -1;
+	m_alpha_1_lut[13] = -1;
+	m_alpha_1_lut[14] = -1;
+	m_alpha_1_lut[15] = -1;
+
+	m_pdest_2a = m_f3_alpha_level_2ad ? 0x10 : 0;
+	m_pdest_2b = m_f3_alpha_level_2bd ? 0x20 : 0;
+	m_tr_2a = (m_f3_alpha_level_2as == 0 && m_f3_alpha_level_2ad == 255) ? -1 : 0;
+	m_tr_2b = (m_f3_alpha_level_2bs == 0 && m_f3_alpha_level_2bd == 255) ? -1 : 1;
+	m_pdest_3a = m_f3_alpha_level_3ad ? 0x40 : 0;
+	m_pdest_3b = m_f3_alpha_level_3bd ? 0x80 : 0;
+	m_tr_3a = (m_f3_alpha_level_3as == 0 && m_f3_alpha_level_3ad == 255) ? -1 : 0;
+	m_tr_3b = (m_f3_alpha_level_3bs == 0 && m_f3_alpha_level_3bd == 255) ? -1 : 1;
+
+	memset(m_alpha_op, 0, sizeof(m_alpha_op));
+	for (INT32 p = 0; p < 16; p++) {
+		m_alpha_op[0][p].op = 2; /* copy + ret1 */
+		if (p == 0) {
+			m_alpha_op[1][p].op = 2;
+		} else if (m_alpha_1_lut[p] >= 0) {
+			m_alpha_op[1][p].alpha = (INT16)m_alpha_1_lut[p];
+			m_alpha_op[1][p].op = 4;
+		} else {
+			m_alpha_op[1][p].op = 1;
+		}
+	}
+	/* mode 2 = 2a */
+	m_alpha_op[2][0].alpha = (INT16)m_alpha_s_2a_0; m_alpha_op[2][0].op = 3; m_alpha_op[2][0].pdest = m_pdest_2a;
+	m_alpha_op[2][4].alpha = (INT16)m_alpha_s_2a_4; m_alpha_op[2][4].op = 4; m_alpha_op[2][4].pdest = m_pdest_2a;
+	m_alpha_op[2][8].alpha = (INT16)m_alpha_s_2a_8; m_alpha_op[2][8].op = 4; m_alpha_op[2][8].pdest = m_pdest_2a;
+	/* mode 4 = 2b */
+	m_alpha_op[4][0].alpha = (INT16)m_alpha_s_2b_0; m_alpha_op[4][0].op = 3; m_alpha_op[4][0].pdest = m_pdest_2b;
+	m_alpha_op[4][4].alpha = (INT16)m_alpha_s_2b_4; m_alpha_op[4][4].op = 4; m_alpha_op[4][4].pdest = m_pdest_2b;
+	m_alpha_op[4][8].alpha = (INT16)m_alpha_s_2b_8; m_alpha_op[4][8].op = 4; m_alpha_op[4][8].pdest = m_pdest_2b;
+	/* mode 3 = 3a */
+	m_alpha_op[3][0].alpha = (INT16)m_alpha_s_3a_0; m_alpha_op[3][0].op = 3; m_alpha_op[3][0].pdest = m_pdest_3a;
+	m_alpha_op[3][1].alpha = (INT16)m_alpha_s_3a_1; m_alpha_op[3][1].op = 4; m_alpha_op[3][1].pdest = m_pdest_3a;
+	m_alpha_op[3][2].alpha = (INT16)m_alpha_s_3a_2; m_alpha_op[3][2].op = 4; m_alpha_op[3][2].pdest = m_pdest_3a;
+	/* mode 5 = 3b */
+	m_alpha_op[5][0].alpha = (INT16)m_alpha_s_3b_0; m_alpha_op[5][0].op = 3; m_alpha_op[5][0].pdest = m_pdest_3b;
+	m_alpha_op[5][1].alpha = (INT16)m_alpha_s_3b_1; m_alpha_op[5][1].op = 4; m_alpha_op[5][1].pdest = m_pdest_3b;
+	m_alpha_op[5][2].alpha = (INT16)m_alpha_s_3b_2; m_alpha_op[5][2].op = 4; m_alpha_op[5][2].pdest = m_pdest_3b;
 }
 #undef SET_ALPHA_LEVEL
 
@@ -1077,20 +1126,22 @@ static inline void f3_alpha_set_level()
 
 static inline void f3_alpha_blend32_s(INT32 alphas, UINT32 s)
 {
-	UINT8 *sc = (UINT8 *)&s;
-	UINT8 *dc = (UINT8 *)&m_dval;
-	dc[COLOR1] = (alphas * sc[COLOR1]) >> 8;
-	dc[COLOR2] = (alphas * sc[COLOR2]) >> 8;
-	dc[COLOR3] = (alphas * sc[COLOR3]) >> 8;
+	UINT32 r = ((UINT32)(alphas * (INT32)((s >> 16) & 0xff)) >> 8) & 0xff;
+	UINT32 g = ((UINT32)(alphas * (INT32)((s >>  8) & 0xff)) >> 8) & 0xff;
+	UINT32 b = ((UINT32)(alphas * (INT32)( s        & 0xff)) >> 8) & 0xff;
+	m_dval = (r << 16) | (g << 8) | b;
 }
 
 static inline void f3_alpha_blend32_d(INT32 alphas, UINT32 s)
 {
-	UINT8 *sc = (UINT8 *)&s;
-	UINT8 *dc = (UINT8 *)&m_dval;
-	dc[COLOR1] = m_add_sat[dc[COLOR1]][(alphas * sc[COLOR1]) >> 8];
-	dc[COLOR2] = m_add_sat[dc[COLOR2]][(alphas * sc[COLOR2]) >> 8];
-	dc[COLOR3] = m_add_sat[dc[COLOR3]][(alphas * sc[COLOR3]) >> 8];
+	UINT32 d = m_dval;
+	UINT32 r = ((d >> 16) & 0xff) + (((UINT32)(alphas * (INT32)((s >> 16) & 0xff)) >> 8) & 0xff);
+	UINT32 g = ((d >>  8) & 0xff) + (((UINT32)(alphas * (INT32)((s >>  8) & 0xff)) >> 8) & 0xff);
+	UINT32 b = ( d        & 0xff) + (((UINT32)(alphas * (INT32)( s        & 0xff)) >> 8) & 0xff);
+	if (r > 255u) r = 255u;
+	if (g > 255u) g = 255u;
+	if (b > 255u) b = 255u;
+	m_dval = (r << 16) | (g << 8) | b;
 }
 
 /*============================================================================*/
@@ -1480,9 +1531,73 @@ static void init_alpha_blend_func()
 	m_dpix_n[7][0xe]=&dpix_ret0;
 	m_dpix_n[7][0xf]=&dpix_ret0;
 
-	for(INT32 i = 0; i < 256; i++)
-		for(INT32 j = 0; j < 256; j++)
-			m_add_sat[i][j] = (i + j < 256) ? i + j : 255;
+	f3_alpha_set_level();
+}
+
+static inline __attribute__((always_inline)) void f3_alpha_blend32_s_loc(INT32 alphas, UINT32 s, UINT32 &dval)
+{
+	UINT32 a = (UINT32)alphas;
+	UINT32 rb = (((s & 0x00ff00ffu) * a) >> 8) & 0x00ff00ffu;
+	UINT32 g  = (((s & 0x0000ff00u) * a) >> 8) & 0x0000ff00u;
+	dval = rb | g;
+}
+
+static inline __attribute__((always_inline)) void f3_alpha_blend32_d_loc(INT32 alphas, UINT32 s, UINT32 &dval)
+{
+	UINT32 a = (UINT32)alphas;
+	UINT32 d = dval;
+	UINT32 rb = (d & 0x00ff00ffu) + ((((s & 0x00ff00ffu) * a) >> 8) & 0x00ff00ffu);
+	UINT32 g  = (d & 0x0000ff00u) + ((((s & 0x0000ff00u) * a) >> 8) & 0x0000ff00u);
+	UINT32 sat_rb = ((rb & 0x01000100u) >> 8) * 0xffu;
+	UINT32 sat_g  = ((g  & 0x00010000u) >> 8) * 0xffu;
+	dval = ((rb | sat_rb) & 0x00ff00ffu) | ((g | sat_g) & 0x0000ff00u);
+}
+
+static inline __attribute__((always_inline)) void dpix_1_sprite_loc(UINT32 s_pix, UINT8 pval, UINT32 &dval)
+{
+	if (s_pix) {
+		INT32 a = m_alpha_1_lut[pval >> 4];
+		if (a >= 0) f3_alpha_blend32_d_loc(a, s_pix, dval);
+	}
+}
+
+static inline __attribute__((always_inline)) void dpix_bg_loc(UINT32 bgcolor, UINT8 pval, UINT32 &dval)
+{
+	UINT8 p = pval >> 4;
+	if (!p) dval = bgcolor;
+	else {
+		INT32 a = m_alpha_1_lut[p];
+		if (a >= 0) f3_alpha_blend32_d_loc(a, bgcolor, dval);
+	}
+}
+
+static inline __attribute__((always_inline)) INT32 f3_dpix_eval(UINT8 mode, UINT32 s_pix, UINT8 tval, UINT8 &pval, UINT32 &dval)
+{
+	if (mode >= 6) {
+		UINT8 tr2 = tval & 1;
+		if (mode == 6) {
+			if (tr2 == m_tr_2b) mode = 4;
+			else if (tr2 == m_tr_2a) mode = 2;
+			else return 0;
+		} else {
+			if (tr2 == m_tr_3b) mode = 5;
+			else if (tr2 == m_tr_3a) mode = 3;
+			else return 0;
+		}
+	}
+	const F3AlphaOp e = m_alpha_op[mode][pval >> 4];
+	if (e.op <= 2) {
+		if (e.op == 2) dval = s_pix;
+		return e.op != 0;
+	}
+	if (e.op == 3) {
+		if (s_pix) f3_alpha_blend32_s_loc(e.alpha, s_pix, dval);
+		else dval = 0;
+	} else {
+		if (s_pix) f3_alpha_blend32_d_loc(e.alpha, s_pix, dval);
+	}
+	if (e.pdest) { pval |= e.pdest; return 0; }
+	return 1;
 }
 
 /******************************************************************************/
@@ -1541,25 +1656,360 @@ if(cx>=clip_als && cx<clip_ars-1 && !(cx>=clip_bls && cx<clip_brs)) \
 	}
 
 
+struct F3UnitLayers {
+	const UINT16 *ss[5];
+	const UINT8  *tss[5];
+	UINT32 x0[5];
+	UINT32 xc0[5];
+	UINT32 xz[5];
+	UINT32 mk[5];
+	INT32  pa[5];
+	UINT8  lm[5];
+	INT32  sp[6];
+};
+
+static __attribute__((noinline)) void f3_span_opaque(
+	UINT32 *dsti, const UINT8 *dstp, const UINT32 *clut, UINT32 bgcolor,
+	INT32 xs, INT32 xe, INT32 n_layers, const F3UnitLayers *L)
+{
+#define F3_OP_STEP(k) \
+	if (pval & sp##k) continue; \
+	{ UINT32 idx = (x0_##k + (UINT32)cx) & mk_##k; \
+	  if (tss_##k[idx] & 0xf0) { dsti[cx] = clut[(ss_##k[idx] + pa_##k) & 0x1fff]; continue; } }
+
+	switch (n_layers) {
+		case 5: {
+			const UINT16 *ss_0 = L->ss[0], *ss_1 = L->ss[1], *ss_2 = L->ss[2], *ss_3 = L->ss[3], *ss_4 = L->ss[4];
+			const UINT8  *tss_0 = L->tss[0], *tss_1 = L->tss[1], *tss_2 = L->tss[2], *tss_3 = L->tss[3], *tss_4 = L->tss[4];
+			const UINT32 x0_0 = L->x0[0], x0_1 = L->x0[1], x0_2 = L->x0[2], x0_3 = L->x0[3], x0_4 = L->x0[4];
+			const UINT32 mk_0 = L->mk[0], mk_1 = L->mk[1], mk_2 = L->mk[2], mk_3 = L->mk[3], mk_4 = L->mk[4];
+			const INT32  pa_0 = L->pa[0], pa_1 = L->pa[1], pa_2 = L->pa[2], pa_3 = L->pa[3], pa_4 = L->pa[4];
+			const UINT8  sp0 = (UINT8)L->sp[0], sp1 = (UINT8)L->sp[1], sp2 = (UINT8)L->sp[2], sp3 = (UINT8)L->sp[3], sp4 = (UINT8)L->sp[4], sp5 = (UINT8)L->sp[5];
+			for (INT32 cx = xs; cx < xe; cx++) {
+				UINT8 pval = dstp[cx];
+				if (pval == 0xff) continue;
+				F3_OP_STEP(0) F3_OP_STEP(1) F3_OP_STEP(2) F3_OP_STEP(3) F3_OP_STEP(4)
+				if (!(pval & sp5)) dsti[cx] = bgcolor;
+			}
+			break;
+		}
+		case 4: {
+			const UINT16 *ss_0 = L->ss[0], *ss_1 = L->ss[1], *ss_2 = L->ss[2], *ss_3 = L->ss[3];
+			const UINT8  *tss_0 = L->tss[0], *tss_1 = L->tss[1], *tss_2 = L->tss[2], *tss_3 = L->tss[3];
+			const UINT32 x0_0 = L->x0[0], x0_1 = L->x0[1], x0_2 = L->x0[2], x0_3 = L->x0[3];
+			const UINT32 mk_0 = L->mk[0], mk_1 = L->mk[1], mk_2 = L->mk[2], mk_3 = L->mk[3];
+			const INT32  pa_0 = L->pa[0], pa_1 = L->pa[1], pa_2 = L->pa[2], pa_3 = L->pa[3];
+			const UINT8  sp0 = (UINT8)L->sp[0], sp1 = (UINT8)L->sp[1], sp2 = (UINT8)L->sp[2], sp3 = (UINT8)L->sp[3], sp4 = (UINT8)L->sp[4];
+			for (INT32 cx = xs; cx < xe; cx++) {
+				UINT8 pval = dstp[cx];
+				if (pval == 0xff) continue;
+				F3_OP_STEP(0) F3_OP_STEP(1) F3_OP_STEP(2) F3_OP_STEP(3)
+				if (!(pval & sp4)) dsti[cx] = bgcolor;
+			}
+			break;
+		}
+		case 3: {
+			const UINT16 *ss_0 = L->ss[0], *ss_1 = L->ss[1], *ss_2 = L->ss[2];
+			const UINT8  *tss_0 = L->tss[0], *tss_1 = L->tss[1], *tss_2 = L->tss[2];
+			const UINT32 x0_0 = L->x0[0], x0_1 = L->x0[1], x0_2 = L->x0[2];
+			const UINT32 mk_0 = L->mk[0], mk_1 = L->mk[1], mk_2 = L->mk[2];
+			const INT32  pa_0 = L->pa[0], pa_1 = L->pa[1], pa_2 = L->pa[2];
+			const UINT8  sp0 = (UINT8)L->sp[0], sp1 = (UINT8)L->sp[1], sp2 = (UINT8)L->sp[2], sp3 = (UINT8)L->sp[3];
+			for (INT32 cx = xs; cx < xe; cx++) {
+				UINT8 pval = dstp[cx];
+				if (pval == 0xff) continue;
+				F3_OP_STEP(0) F3_OP_STEP(1) F3_OP_STEP(2)
+				if (!(pval & sp3)) dsti[cx] = bgcolor;
+			}
+			break;
+		}
+		case 2: {
+			const UINT16 *ss_0 = L->ss[0], *ss_1 = L->ss[1];
+			const UINT8  *tss_0 = L->tss[0], *tss_1 = L->tss[1];
+			const UINT32 x0_0 = L->x0[0], x0_1 = L->x0[1];
+			const UINT32 mk_0 = L->mk[0], mk_1 = L->mk[1];
+			const INT32  pa_0 = L->pa[0], pa_1 = L->pa[1];
+			const UINT8  sp0 = (UINT8)L->sp[0], sp1 = (UINT8)L->sp[1], sp2 = (UINT8)L->sp[2];
+			for (INT32 cx = xs; cx < xe; cx++) {
+				UINT8 pval = dstp[cx];
+				if (pval == 0xff) continue;
+				F3_OP_STEP(0) F3_OP_STEP(1)
+				if (!(pval & sp2)) dsti[cx] = bgcolor;
+			}
+			break;
+		}
+		case 1: {
+			const UINT16 *ss_0 = L->ss[0];
+			const UINT8  *tss_0 = L->tss[0];
+			const UINT32 x0_0 = L->x0[0];
+			const UINT32 mk_0 = L->mk[0];
+			const INT32  pa_0 = L->pa[0];
+			const UINT8  sp0 = (UINT8)L->sp[0], sp1 = (UINT8)L->sp[1];
+			for (INT32 cx = xs; cx < xe; cx++) {
+				UINT8 pval = dstp[cx];
+				if (pval == 0xff) continue;
+				F3_OP_STEP(0)
+				if (!(pval & sp1)) dsti[cx] = bgcolor;
+			}
+			break;
+		}
+		default: {
+			const UINT8 sp0 = (UINT8)L->sp[0];
+			for (INT32 cx = xs; cx < xe; cx++) {
+				UINT8 pval = dstp[cx];
+				if (pval != 0xff && !(pval & sp0)) dsti[cx] = bgcolor;
+			}
+			break;
+		}
+	}
+#undef F3_OP_STEP
+}
+
+static __attribute__((noinline)) void f3_span_zoom_opaque(
+	UINT32 *dsti, const UINT8 *dstp, const UINT32 *clut, UINT32 bgcolor,
+	INT32 xs, INT32 xe, INT32 n_layers, const F3UnitLayers *L)
+{
+	const UINT8 sp_last = (UINT8)L->sp[n_layers];
+	for (INT32 cx = xs; cx < xe; cx++) {
+		UINT8 pval = dstp[cx];
+		if (pval == 0xff) continue;
+		INT32 done = 0;
+		for (INT32 k = 0; k < n_layers; k++) {
+			if (pval & (UINT8)L->sp[k]) { done = 1; break; }
+			UINT32 idx = (L->x0[k] + ((L->xc0[k] + (UINT32)cx * L->xz[k]) >> 16)) & L->mk[k];
+			if (L->tss[k][idx] & 0xf0) {
+				dsti[cx] = clut[(L->ss[k][idx] + L->pa[k]) & 0x1fff];
+				done = 1; break;
+			}
+		}
+		if (!done && !(pval & sp_last)) dsti[cx] = bgcolor;
+	}
+}
+
+static __attribute__((noinline)) void f3_span_alpha(
+	UINT32 *dsti, const UINT8 *dstp, const UINT32 *clut, UINT32 bgcolor,
+	INT32 xs, INT32 xe, INT32 n_layers, const F3UnitLayers *L, const UINT8 *sp_mode, INT32 unit_zoom)
+{
+	const INT32 sp_last = L->sp[n_layers];
+	if (unit_zoom) {
+		for (INT32 cx = xs; cx < xe; cx++)
+		{
+			UINT8 pval = dstp[cx];
+			if (pval == 0xff) continue;
+			const UINT8 sp_bits = pval & 0x0fu;
+			UINT32 dval = 0;
+			INT32 done = 0;
+
+			for (INT32 k = 0; k < n_layers; k++) {
+				if (sp_bits) {
+					INT32 spk = L->sp[k];
+					UINT8 sp_pri = (UINT8)(spk & sp_bits);
+					if (sp_pri) {
+						if (spk & 0x100) { done = 1; break; }
+						UINT8 sm = sp_mode[sp_pri];
+						if (sm == 0xff) {
+							if (!(pval & 0xf0)) { done = 1; break; }
+							dpix_1_sprite_loc(dsti[cx], pval, dval);
+							dsti[cx] = dval;
+							done = 1; break;
+						}
+						if (f3_dpix_eval(sm, dsti[cx], 0, pval, dval)) { dsti[cx] = dval; done = 1; break; }
+					}
+				}
+				UINT8 lm = L->lm[k];
+				if (lm != 0xff) {
+					UINT32 idx = (L->x0[k] + (UINT32)cx) & L->mk[k];
+					UINT8 tv = L->tss[k][idx];
+					if (tv & 0xf0) {
+						UINT32 spix = clut[(L->ss[k][idx] + L->pa[k]) & 0x1fff];
+						if (lm == 0 || (lm == 1 && !(pval & 0xf0))) { dsti[cx] = spix; done = 1; break; }
+						if (f3_dpix_eval(lm, spix, tv, pval, dval)) { dsti[cx] = dval; done = 1; break; }
+					}
+				}
+			}
+
+			if (!done) {
+				if (sp_bits) {
+					UINT8 sp_pri = (UINT8)(sp_last & sp_bits);
+					if (sp_pri) {
+						if (sp_last & 0x100) continue;
+						UINT8 sm = sp_mode[sp_pri];
+						if (sm == 0xff) {
+							if (!(pval & 0xf0)) continue;
+							dpix_1_sprite_loc(dsti[cx], pval, dval);
+							dsti[cx] = dval;
+							continue;
+						}
+						if (f3_dpix_eval(sm, dsti[cx], 0, pval, dval)) { dsti[cx] = dval; continue; }
+					}
+				}
+				if (!bgcolor) {
+					if (!(pval & 0xf0)) { dsti[cx] = 0; continue; }
+				} else {
+					dpix_bg_loc(bgcolor, pval, dval);
+				}
+				dsti[cx] = dval;
+			}
+		}
+	} else {
+		for (INT32 cx = xs; cx < xe; cx++)
+		{
+			UINT8 pval = dstp[cx];
+			if (pval == 0xff) continue;
+			const UINT8 sp_bits = pval & 0x0fu;
+			UINT32 dval = 0;
+			INT32 done = 0;
+
+			for (INT32 k = 0; k < n_layers; k++) {
+				if (sp_bits) {
+					INT32 spk = L->sp[k];
+					UINT8 sp_pri = (UINT8)(spk & sp_bits);
+					if (sp_pri) {
+						if (spk & 0x100) { done = 1; break; }
+						UINT8 sm = sp_mode[sp_pri];
+						if (sm == 0xff) {
+							if (!(pval & 0xf0)) { done = 1; break; }
+							dpix_1_sprite_loc(dsti[cx], pval, dval);
+							dsti[cx] = dval;
+							done = 1; break;
+						}
+						if (f3_dpix_eval(sm, dsti[cx], 0, pval, dval)) { dsti[cx] = dval; done = 1; break; }
+					}
+				}
+				UINT8 lm = L->lm[k];
+				if (lm != 0xff) {
+					UINT32 idx = (L->x0[k] + ((L->xc0[k] + (UINT32)cx * L->xz[k]) >> 16)) & L->mk[k];
+					UINT8 tv = L->tss[k][idx];
+					if (tv & 0xf0) {
+						UINT32 spix = clut[(L->ss[k][idx] + L->pa[k]) & 0x1fff];
+						if (lm == 0 || (lm == 1 && !(pval & 0xf0))) { dsti[cx] = spix; done = 1; break; }
+						if (f3_dpix_eval(lm, spix, tv, pval, dval)) { dsti[cx] = dval; done = 1; break; }
+					}
+				}
+			}
+
+			if (!done) {
+				if (sp_bits) {
+					UINT8 sp_pri = (UINT8)(sp_last & sp_bits);
+					if (sp_pri) {
+						if (sp_last & 0x100) continue;
+						UINT8 sm = sp_mode[sp_pri];
+						if (sm == 0xff) {
+							if (!(pval & 0xf0)) continue;
+							dpix_1_sprite_loc(dsti[cx], pval, dval);
+							dsti[cx] = dval;
+							continue;
+						}
+						if (f3_dpix_eval(sm, dsti[cx], 0, pval, dval)) { dsti[cx] = dval; continue; }
+					}
+				}
+				if (!bgcolor) {
+					if (!(pval & 0xf0)) { dsti[cx] = 0; continue; }
+				} else {
+					dpix_bg_loc(bgcolor, pval, dval);
+				}
+				dsti[cx] = dval;
+			}
+		}
+	}
+}
+
+static inline void f3_add_edge(INT32 *edges, INT32 &ne, INT32 v, INT32 xsize)
+{
+	if (v <= 0 || v >= xsize) return;
+	for (INT32 i = 0; i < ne; i++) {
+		if (edges[i] == v) return;
+	}
+	edges[ne++] = v;
+}
+
+static __attribute__((noinline)) void f3_line_clipped_span(
+	UINT32 *dsti, const UINT8 *dstp, const UINT32 *clut, UINT32 bgcolor,
+	INT32 xsize, INT32 n_layers, INT32 alpha, INT32 unit_zoom, const F3UnitLayers *L, const UINT8 *sp_mode,
+	UINT16 clip_als, UINT16 clip_ars, UINT16 clip_bls, UINT16 clip_brs,
+	const UINT16 *cal, const UINT16 *car, const UINT16 *cbl, const UINT16 *cbr)
+{
+	if (n_layers < 0 || n_layers > 5) return;
+	INT32 edges[32];
+	INT32 ne = 0;
+	edges[ne++] = 0;
+	edges[ne++] = xsize;
+	f3_add_edge(edges, ne, (INT32)clip_als, xsize);
+	f3_add_edge(edges, ne, (INT32)clip_ars - 1, xsize);
+	f3_add_edge(edges, ne, (INT32)clip_bls, xsize);
+	f3_add_edge(edges, ne, (INT32)clip_brs, xsize);
+	for (INT32 k = 0; k < n_layers; k++) {
+		f3_add_edge(edges, ne, (INT32)cal[k], xsize);
+		f3_add_edge(edges, ne, (INT32)car[k] - 1, xsize);
+		f3_add_edge(edges, ne, (INT32)cbl[k], xsize);
+		f3_add_edge(edges, ne, (INT32)cbr[k], xsize);
+	}
+	for (INT32 i = 1; i < ne; i++) {
+		INT32 key = edges[i], j = i - 1;
+		while (j >= 0 && edges[j] > key) { edges[j + 1] = edges[j]; j--; }
+		edges[j + 1] = key;
+	}
+
+	for (INT32 e = 0; e < ne - 1; e++) {
+		INT32 xs = edges[e], xe = edges[e + 1];
+		INT32 sp_ok = (xs >= (INT32)clip_als && xs < (INT32)clip_ars - 1 && !(xs >= (INT32)clip_bls && xs < (INT32)clip_brs));
+
+		if (!alpha) {
+			F3UnitLayers S;
+			INT32 out = 0;
+			INT32 span_unit = 1;
+			S.sp[0] = sp_ok ? L->sp[0] : 0;
+			for (INT32 k = 0; k < n_layers; k++) {
+				INT32 vis = (xs >= (INT32)cal[k] && xs < (INT32)car[k] - 1 && !(xs >= (INT32)cbl[k] && xs < (INT32)cbr[k]));
+				if (vis) {
+					S.ss[out]  = L->ss[k];
+					S.tss[out] = L->tss[k];
+					S.x0[out]  = L->x0[k];
+					S.xc0[out] = L->xc0[k];
+					S.xz[out]  = L->xz[k];
+					S.mk[out]  = L->mk[k];
+					S.pa[out]  = L->pa[k];
+					if (S.xz[out] != 0x10000u) span_unit = 0;
+					out++;
+					S.sp[out] = sp_ok ? L->sp[k + 1] : 0;
+				} else {
+					if (sp_ok) S.sp[out] |= L->sp[k + 1];
+				}
+			}
+			if (span_unit) f3_span_opaque(dsti, dstp, clut, bgcolor, xs, xe, out, &S);
+			else           f3_span_zoom_opaque(dsti, dstp, clut, bgcolor, xs, xe, out, &S);
+		} else {
+			F3UnitLayers S = *L;
+			INT32 span_unit = unit_zoom;
+			if (!sp_ok) {
+				for (INT32 k = 0; k <= n_layers; k++) S.sp[k] = 0;
+			}
+			for (INT32 k = 0; k < n_layers; k++) {
+				INT32 vis = (xs >= (INT32)cal[k] && xs < (INT32)car[k] - 1 && !(xs >= (INT32)cbl[k] && xs < (INT32)cbr[k]));
+				if (!vis) S.lm[k] = 0xff;
+			}
+			f3_span_alpha(dsti, dstp, clut, bgcolor, xs, xe, n_layers, &S, sp_mode, span_unit);
+		}
+	}
+}
+
 static void draw_scanlines(INT32 xsize,INT16 *draw_line_num,
 							const struct f3_playfield_line_inf **line_t,
 							const INT32 *sprite,
 							UINT32 orient,
-							INT32 skip_layer_num)
+							INT32 skip_layer_num,
+							INT32 alpha,
+							const UINT8 lp_mode[5],
+							const UINT8 sp_mode[16])
 {
-	UINT32 *clut = TaitoPalette;
-	UINT32 bgcolor=clut[0];
-	INT32 length;
-
-	const INT32 x=46;
-
-	UINT16 clip_als=0, clip_ars=0, clip_bls=0, clip_brs=0;
-
-	UINT8 *dstp0,*dstp;
+	const UINT32 *clut = TaitoPalette;
+	const UINT32 bgcolor = clut[0];
+	const INT32 x = 46;
+	const INT32 n_layers = 5 - skip_layer_num;
 
 	INT32 yadv = 512;
 	INT32 yadvp = 1024;
-	INT32 i=0,y=draw_line_num[0];
+	INT32 i = 0, y = draw_line_num[0];
 	INT32 ty = y;
 
 #if 1
@@ -1571,92 +2021,77 @@ static void draw_scanlines(INT32 xsize,INT16 *draw_line_num,
 	}
 #endif
 
-	dstp0 = TaitoPriorityMap + (ty * 1024) + x;
+	UINT8 *dstp0 = TaitoPriorityMap + (ty * 1024) + x;
+	UINT32 *dsti0 = output_bitmap + (ty * 512) + x;
 
-	m_pdest_2a = m_f3_alpha_level_2ad ? 0x10 : 0;
-	m_pdest_2b = m_f3_alpha_level_2bd ? 0x20 : 0;
-	m_tr_2a =(m_f3_alpha_level_2as==0 && m_f3_alpha_level_2ad==255) ? -1 : 0;
-	m_tr_2b =(m_f3_alpha_level_2bs==0 && m_f3_alpha_level_2bd==255) ? -1 : 1;
-	m_pdest_3a = m_f3_alpha_level_3ad ? 0x40 : 0;
-	m_pdest_3b = m_f3_alpha_level_3bd ? 0x80 : 0;
-	m_tr_3a =(m_f3_alpha_level_3as==0 && m_f3_alpha_level_3ad==255) ? -1 : 0;
-	m_tr_3b =(m_f3_alpha_level_3bs==0 && m_f3_alpha_level_3bd==255) ? -1 : 1;
-
+	while (1)
 	{
-		UINT32 *dsti0,*dsti;
-		dsti0 = output_bitmap + (ty * 512) + x;
-		while(1)
+		UINT16 clip_als = m_sa_line_inf[0].sprite_clip_in[y] & 0xffff;
+		UINT16 clip_ars = m_sa_line_inf[0].sprite_clip_in[y] >> 16;
+		UINT16 clip_bls = m_sa_line_inf[0].sprite_clip_ex[y] & 0xffff;
+		UINT16 clip_brs = m_sa_line_inf[0].sprite_clip_ex[y] >> 16;
+
+		INT32 no_clip = (clip_als == 0 && (INT32)clip_ars > xsize && (clip_bls >= clip_brs || (INT32)clip_bls >= xsize));
+		INT32 unit_zoom = 1;
+
+		F3UnitLayers L;
+		UINT16 cal[5] = {0}, car[5] = {0}, cbl[5] = {0}, cbr[5] = {0};
+
+		for (INT32 k = 0; k < n_layers; k++) {
+			INT32 src_k = skip_layer_num + k;
+			const struct f3_playfield_line_inf *lt = line_t[src_k];
+			UINT16 *s_k  = lt->src[y];
+			UINT16 *ss_k = lt->src_s[y];
+			UINT16 *se_k = lt->src_e[y];
+			cal[k] = lt->clip_in[y] & 0xffff;
+			car[k] = lt->clip_in[y] >> 16;
+			cbl[k] = lt->clip_ex[y] & 0xffff;
+			cbr[k] = lt->clip_ex[y] >> 16;
+
+			UINT32 span = (UINT32)(se_k - ss_k);
+			L.ss[k]  = ss_k;
+			L.tss[k] = lt->tsrc_s[y];
+			L.x0[k]  = (UINT32)(s_k - ss_k);
+			L.xc0[k] = lt->x_count[y] & 0xffffu;
+			L.xz[k]  = lt->x_zoom[y];
+			L.mk[k]  = span - 1u;
+			L.pa[k]  = lt->pal_add[y];
+			L.lm[k]  = lp_mode[src_k];
+			L.sp[k]  = sprite[src_k];
+
+			if (L.xz[k] != 0x10000u) unit_zoom = 0;
+			if (cal[k] != 0 || (INT32)car[k] <= xsize || (cbl[k] < cbr[k] && (INT32)cbl[k] < xsize)) no_clip = 0;
+		}
+		L.sp[n_layers] = sprite[5];
+
+		if (no_clip) {
+			if (!alpha) {
+				if (unit_zoom) {
+					f3_span_opaque(dsti0, dstp0, clut, bgcolor, 0, xsize, n_layers, &L);
+				} else {
+					f3_span_zoom_opaque(dsti0, dstp0, clut, bgcolor, 0, xsize, n_layers, &L);
+				}
+			} else {
+				f3_span_alpha(dsti0, dstp0, clut, bgcolor, 0, xsize, n_layers, &L, sp_mode, unit_zoom);
+			}
+		} else {
+			f3_line_clipped_span(dsti0, dstp0, clut, bgcolor, xsize, n_layers, alpha, unit_zoom, &L, sp_mode,
+				clip_als, clip_ars, clip_bls, clip_brs, cal, car, cbl, cbr);
+		}
+
+		i++;
+		if (draw_line_num[i] < 0) break;
+		if (draw_line_num[i] == y + 1)
 		{
-			INT32 cx=0;
-
-			clip_als=m_sa_line_inf[0].sprite_clip_in[y]&0xffff;
-			clip_ars=m_sa_line_inf[0].sprite_clip_in[y]>>16;
-			clip_bls=m_sa_line_inf[0].sprite_clip_ex[y]&0xffff;
-			clip_brs=m_sa_line_inf[0].sprite_clip_ex[y]>>16;
-
-			length=xsize;
-			dsti = dsti0;
-			dstp = dstp0;
-
-			switch(skip_layer_num)
-			{
-				case 0: GET_PIXMAP_POINTER(0)
-				case 1: GET_PIXMAP_POINTER(1)
-				case 2: GET_PIXMAP_POINTER(2)
-				case 3: GET_PIXMAP_POINTER(3)
-				case 4: GET_PIXMAP_POINTER(4)
-			}
-
-			while (1)
-			{
-				m_pval=*dstp;
-				if (m_pval!=0xff)
-				{
-					UINT8 sprite_pri;
-					switch(skip_layer_num)
-					{
-						case 0: UPDATE_PIXMAP_SP(0) UPDATE_PIXMAP_LP(0)
-						case 1: UPDATE_PIXMAP_SP(1) UPDATE_PIXMAP_LP(1)
-						case 2: UPDATE_PIXMAP_SP(2) UPDATE_PIXMAP_LP(2)
-						case 3: UPDATE_PIXMAP_SP(3) UPDATE_PIXMAP_LP(3)
-						case 4: UPDATE_PIXMAP_SP(4) UPDATE_PIXMAP_LP(4)
-						case 5: UPDATE_PIXMAP_SP(5)
-								if(!bgcolor) {if(!(m_pval&0xf0)) {*dsti=0;break;}}
-								else dpix_bg(bgcolor);
-								*dsti=m_dval;
-					}
-				}
-
-				if(!(--length)) break;
-				dsti++;
-				dstp++;
-				cx++;
-
-				switch(skip_layer_num)
-				{
-					case 0: CULC_PIXMAP_POINTER(0)
-					case 1: CULC_PIXMAP_POINTER(1)
-					case 2: CULC_PIXMAP_POINTER(2)
-					case 3: CULC_PIXMAP_POINTER(3)
-					case 4: CULC_PIXMAP_POINTER(4)
-				}
-			}
-
-			i++;
-			if(draw_line_num[i]<0) break;
-			if(draw_line_num[i]==y+1)
-			{
-				dsti0 += yadv;
-				dstp0 += yadvp;
-				y++;
-				continue;
-			}
-			else
-			{
-				dsti0 += (draw_line_num[i]-y)*yadv;
-				dstp0 += (draw_line_num[i]-y)*yadvp;
-				y=draw_line_num[i];
-			}
+			dsti0 += yadv;
+			dstp0 += yadvp;
+			y++;
+		}
+		else
+		{
+			dsti0 += (draw_line_num[i] - y) * yadv;
+			dstp0 += (draw_line_num[i] - y) * yadvp;
+			y = draw_line_num[i];
 		}
 	}
 }
@@ -1703,7 +2138,9 @@ static void visible_tile_check(
 			trans_all=0;
 			if(opaque_all)
 			{
-				if(tile_opaque_pf[extra_planes][(tile&0xffff)%total_elements]!=1) opaque_all=0;
+				UINT32 tcode = tile & 0xffffu;
+				if (tcode >= (UINT32)total_elements) tcode %= (UINT32)total_elements;
+				if(tile_opaque_pf[extra_planes][tcode]!=1) opaque_all=0;
 			}
 
 			if(alpha_mode==1)
@@ -1886,8 +2323,8 @@ static void get_line_ram_info(INT32 which_map, INT32 sx, INT32 sy, INT32 pos, UI
 			if (pos>=2 && BURN_ENDIAN_SWAP_INT16(m_f3_line_ram[0x000+(y)])&bit_select)
 				colscroll=(BURN_ENDIAN_SWAP_INT16(m_f3_line_ram[col_base/2])>> 0)&0x3ff;
 
-			if (m_f3_line_ram[0x500 + y] & bit_select)
-				pal_add = (m_f3_line_ram[pal_add_base / 2] & 0x1ff) * 16;
+			if (BURN_ENDIAN_SWAP_INT16(m_f3_line_ram[0x500 + y]) & bit_select)
+				pal_add = (BURN_ENDIAN_SWAP_INT16(m_f3_line_ram[pal_add_base / 2]) & 0x1ff) * 16;
 		}
 
 		if (!pri || (!flipscreen && y<24) || (flipscreen && y>231) ||
@@ -1947,6 +2384,10 @@ static void get_line_ram_info(INT32 which_map, INT32 sx, INT32 sy, INT32 pos, UI
 	UINT16 * tmap = bitmap_layer[which_map];
 	INT32 map_width = bitmap_width[which_map];
 
+	UINT32 vtc_prev_row = 0xffffffffu, vtc_prev_x = 0, vtc_prev_z = 0;
+	UINT16 *vtc_prev_pf = NULL;
+	UINT8 vtc_prev_in = 0, vtc_prev_out = 0;
+
 	y=y_start;
 	while(y!=y_end)
 	{
@@ -1999,8 +2440,23 @@ static void get_line_ram_info(INT32 which_map, INT32 sx, INT32 sy, INT32 pos, UI
 			x_index_fx = (sx+_x_offset[y]-(10*0x10000)+(10*line_t->x_zoom[y]))&((m_width_mask<<16)|0xffff);
 			y_index = ((y_index_fx>>16)+_colscroll[y])&0x1ff;
 
-			/* check tile status */
-			visible_tile_check(line_t,y,x_index_fx,y_index,f3_pf_data_n);
+			/* check tile status (memoized across consecutive scanlines in the same 16-px tile row) */
+			{
+				UINT32 trow = y_index >> 4;
+				UINT8 in_am = line_t->alpha_mode[y];
+				if (trow == vtc_prev_row && x_index_fx == vtc_prev_x && line_t->x_zoom[y] == vtc_prev_z &&
+				    f3_pf_data_n == vtc_prev_pf && in_am == vtc_prev_in) {
+					line_t->alpha_mode[y] = vtc_prev_out;
+				} else {
+					visible_tile_check(line_t,y,x_index_fx,y_index,f3_pf_data_n);
+					vtc_prev_row = trow;
+					vtc_prev_x = x_index_fx;
+					vtc_prev_z = line_t->x_zoom[y];
+					vtc_prev_pf = f3_pf_data_n;
+					vtc_prev_in = in_am;
+					vtc_prev_out = line_t->alpha_mode[y];
+				}
+			}
 
 			if ((pos == 1) && ((((BURN_ENDIAN_SWAP_INT16(m_f3_line_ram[(0x6200/2) + (y)])) >> 4) & 0xf) > 0xb)  && (f3_game==EACTION2)) line_t->alpha_mode[y] = 0x22;  //from shmupmame
 
@@ -2517,6 +2973,15 @@ static void scanline_draw()
 
 
 		/* draw scanlines */
+		UINT8 lp_mode[5] = { 0, 0, 0, 0, 0 };
+		UINT8 sp_mode[16];
+		memset(sp_mode, 0xff, sizeof(sp_mode));
+		for (INT32 sbit = 1; sbit <= 8; sbit <<= 1) {
+			if (m_dpix_sp[sbit] == m_dpix_n[2]) sp_mode[sbit] = 2;
+			else if (m_dpix_sp[sbit] == m_dpix_n[3]) sp_mode[sbit] = 3;
+			else if (m_dpix_sp[sbit] == m_dpix_n[5]) sp_mode[sbit] = 5;
+		}
+
 		alpha=0;
 		for(i=count_skip_layer;i<5;i++)
 		{
@@ -2529,19 +2994,21 @@ static void scanline_draw()
 			if(alpha_mode[pos]>1)
 			{
 				INT32 alpha_type=(((alpha_mode_flag[pos]>>4)&3)-1)*2;
-				m_dpix_lp[i]=m_dpix_n[alpha_mode[pos]+alpha_type];
+				UINT8 mode = (UINT8)(alpha_mode[pos]+alpha_type);
+				m_dpix_lp[i]=m_dpix_n[mode];
+				lp_mode[i]=mode;
 				alpha=1;
 			}
 			else
 			{
-				if(alpha) m_dpix_lp[i]=m_dpix_n[1];
-				else      m_dpix_lp[i]=m_dpix_n[0];
+				if(alpha) { m_dpix_lp[i]=m_dpix_n[1]; lp_mode[i]=1; }
+				else      { m_dpix_lp[i]=m_dpix_n[0]; lp_mode[i]=0; }
 			}
 		}
 		if(sprite[5]&sprite_alpha_check) alpha=1;
 		else if(!alpha) sprite[5]|=0x100;
 
-		draw_scanlines(320,draw_line_num,line_t,sprite,rot,count_skip_layer);
+		draw_scanlines(320,draw_line_num,line_t,sprite,rot,count_skip_layer,alpha,lp_mode,sp_mode);
 		if(y_start<0) break;
 	}
 }
@@ -2690,23 +3157,15 @@ void TaitoF3VideoInit()
 
 static void pal16_check_init()
 {
-	if (nBurnBpp < 3 && !pal16) {
-		pal16 = (UINT16 *)BurnMalloc((1 << 24) * sizeof (UINT16));
-
-		for (INT32 i = 0; i < (1 << 24); i++) {
-			pal16[i] = BurnHighCol(i / 0x10000, (i / 0x100) & 0xff, i & 0xff, 0);
-		}
-	}
+	s_rgb565_fast = (nBurnBpp == 2 &&
+		BurnHighCol(0xff, 0, 0, 0) == 0xf800u &&
+		BurnHighCol(0, 0xff, 0, 0) == 0x07e0u &&
+		BurnHighCol(0, 0, 0xff, 0) == 0x001fu);
 }
 
 void TaitoF3VideoExit()
 {
 	BurnFree (m_spritelist);
-
-	if (pal16) {
-		BurnFree(pal16);
-		pal16 = NULL;
-	}
 }
 
 void TaitoF3DrawCommon(INT32 scanline_start)
@@ -2758,13 +3217,23 @@ void TaitoF3DrawCommon(INT32 scanline_start)
 		sy_fix[4]=-sy_fix[4];
 	}
 
-	memset (TaitoPriorityMap, 0, 1024 * 512);
-	memset (output_bitmap, 0, 512 * 512 * sizeof(UINT32));
+	{
+		INT32 y_lo = flipscreen ? 0 : 24;
+		INT32 y_hi = flipscreen ? 232 : 256;
+		min_x = 46;
+		max_x = 46 + nScreenWidth - 1;
+		min_y = y_lo;
+		max_y = y_hi - 1;
+		for (INT32 y = y_lo; y < y_hi; y++) {
+			memset(TaitoPriorityMap + y * 1024 + 46, 0, (size_t)nScreenWidth);
+			memset(output_bitmap + y * 512 + 46, 0, (size_t)nScreenWidth * sizeof(UINT32));
+		}
+	}
 
 	switch (sprite_lag) {
 		case 2: get_sprite_info((UINT16*)TaitoSpriteRamDelayed2); break;
 		case 1: get_sprite_info((UINT16*)TaitoSpriteRamDelayed); break;
-    		default: get_sprite_info((UINT16*)TaitoSpriteRam); 	break;
+		default: get_sprite_info((UINT16*)TaitoSpriteRam); break;
 	}
 
 	if (nSpriteEnable & 1) draw_sprites();
@@ -2780,88 +3249,74 @@ void TaitoF3DrawCommon(INT32 scanline_start)
 
 	{
 		get_line_ram_info(0,sx_fix[0],sy_fix[0],0,(UINT16*)(TaitoF3PfRAM + (extended_layers ? 0x0000 : 0x0000)));
-
 		get_line_ram_info(1,sx_fix[1],sy_fix[1],1,(UINT16*)(TaitoF3PfRAM + (extended_layers ? 0x2000 : 0x1000)));
-
 		get_line_ram_info(2,sx_fix[2],sy_fix[2],2,(UINT16*)(TaitoF3PfRAM + (extended_layers ? 0x4000 : 0x2000)));
-
 		get_line_ram_info(3,sx_fix[3],sy_fix[3],3,(UINT16*)(TaitoF3PfRAM + (extended_layers ? 0x6000 : 0x3000)));
-
 		get_vram_info(sx_fix[4],sy_fix[4]);
-
 		if (nBurnLayer & 8) scanline_draw();
 	}
 
 	// copy video to draw surface
 	{
-		if (flipscreen)
-		{
+		INT32 src_step = flipscreen ? -512 : 512;
+		UINT32 *src;
+		if (flipscreen) {
 			scanline_start = (scanline_start == 0x1234) ? 1 : 0; // super-kludge for gunlock. -dink
+			src = output_bitmap + ((nScreenHeight + scanline_start - 1) * 512) + 46;
+		} else {
+			src = output_bitmap + (scanline_start * 512) + 46;
+		}
+		UINT8 *dst = pBurnDraw;
 
-			UINT32 *src = output_bitmap + ((nScreenHeight + scanline_start - 1) * 512) + 46;
-			UINT8 *dst = pBurnDraw;
-
-			for (INT32 y = 0, i = 0; y < nScreenHeight; y++)
-			{
-				if (nBurnBpp == 2) { // 16bpp
-					for (INT32 x = 0; x < nScreenWidth; x++, i++, dst += nBurnBpp)
-					{
-						PutPix(dst, pal16[src[x]&((1<<24)-1)]);
+		if (nBurnBpp == 2) {
+			if (s_rgb565_fast) {
+				for (INT32 y = 0; y < nScreenHeight; y++) {
+					UINT16 *dst16 = (UINT16 *)dst;
+					INT32 x = 0;
+					for (; x <= nScreenWidth - 4; x += 4) {
+						UINT32 c0 = src[x + 0];
+						UINT32 c1 = src[x + 1];
+						UINT32 c2 = src[x + 2];
+						UINT32 c3 = src[x + 3];
+						dst16[x + 0] = (UINT16)(((c0 >> 8) & 0xf800u) | ((c0 >> 5) & 0x07e0u) | ((c0 >> 3) & 0x001fu));
+						dst16[x + 1] = (UINT16)(((c1 >> 8) & 0xf800u) | ((c1 >> 5) & 0x07e0u) | ((c1 >> 3) & 0x001fu));
+						dst16[x + 2] = (UINT16)(((c2 >> 8) & 0xf800u) | ((c2 >> 5) & 0x07e0u) | ((c2 >> 3) & 0x001fu));
+						dst16[x + 3] = (UINT16)(((c3 >> 8) & 0xf800u) | ((c3 >> 5) & 0x07e0u) | ((c3 >> 3) & 0x001fu));
 					}
-
-					src -= 512;
-				} else if (nBurnBpp == 4) { // quad block-32bit (fast)
-					for (INT32 x = 0; x < nScreenWidth; x+=4, i++, dst += (nBurnBpp*4))
-					{
-						*((UINT32*)(dst + 0)) = BURN_ENDIAN_SWAP_INT32(src[x + 0]);
-						*((UINT32*)(dst + 4)) = BURN_ENDIAN_SWAP_INT32(src[x + 1]);
-						*((UINT32*)(dst + 8)) = BURN_ENDIAN_SWAP_INT32(src[x + 2]);
-						*((UINT32*)(dst + 12))= BURN_ENDIAN_SWAP_INT32(src[x + 3]);
+					for (; x < nScreenWidth; x++) {
+						UINT32 c0 = src[x];
+						dst16[x] = (UINT16)(((c0 >> 8) & 0xf800u) | ((c0 >> 5) & 0x07e0u) | ((c0 >> 3) & 0x001fu));
 					}
-
-					src -= 512;
-				} else { // 24bit
-					for (INT32 x = 0; x < nScreenWidth; x++, i++, dst += nBurnBpp)
-					{
-						PutPix(dst, src[x]);
+					dst += nScreenWidth * 2;
+					src += src_step;
+				}
+			} else {
+				for (INT32 y = 0; y < nScreenHeight; y++) {
+					for (INT32 x = 0; x < nScreenWidth; x++, dst += 2) {
+						UINT32 c = src[x];
+						PutPix(dst, BurnHighCol((c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff, 0));
 					}
-
-					src -= 512;
+					src += src_step;
 				}
 			}
-		}
-		else
-		{
-			UINT32 *src = output_bitmap + (scanline_start * 512) + 46;
-			UINT8 *dst = pBurnDraw;
-
-			for (INT32 y = 0, i = 0; y < nScreenHeight; y++)
-			{	
-				if (nBurnBpp == 2) { // 16bpp
-					for (INT32 x = 0; x < nScreenWidth; x++, i++, dst += nBurnBpp)
-					{
-						PutPix(dst, pal16[src[x]&((1<<24)-1)]);
-					}
-
-					src += 512;
-				} else if (nBurnBpp == 4) { // quad block-32bit (fast)
-					for (INT32 x = 0; x < nScreenWidth; x+=4, i++, dst += (nBurnBpp*4))
-					{
-						*((UINT32*)(dst + 0)) = BURN_ENDIAN_SWAP_INT32(src[x + 0]);
-						*((UINT32*)(dst + 4)) = BURN_ENDIAN_SWAP_INT32(src[x + 1]);
-						*((UINT32*)(dst + 8)) = BURN_ENDIAN_SWAP_INT32(src[x + 2]);
-						*((UINT32*)(dst + 12))= BURN_ENDIAN_SWAP_INT32(src[x + 3]);
-					}
-
-					src += 512;
-				} else { // 24bpp
-					for (INT32 x = 0; x < nScreenWidth; x++, i++, dst += nBurnBpp)
-					{
-						PutPix(dst, src[x]);
-					}
-
-					src += 512;
+		} else if (nBurnBpp == 4) {
+			for (INT32 y = 0; y < nScreenHeight; y++) {
+				UINT32 *dst32 = (UINT32 *)dst;
+				for (INT32 x = 0; x < nScreenWidth; x += 4) {
+					dst32[x + 0] = src[x + 0];
+					dst32[x + 1] = src[x + 1];
+					dst32[x + 2] = src[x + 2];
+					dst32[x + 3] = src[x + 3];
 				}
+				dst += nScreenWidth * 4;
+				src += src_step;
+			}
+		} else {
+			for (INT32 y = 0; y < nScreenHeight; y++) {
+				for (INT32 x = 0; x < nScreenWidth; x++, dst += nBurnBpp) {
+					PutPix(dst, src[x]);
+				}
+				src += src_step;
 			}
 		}
 	}
