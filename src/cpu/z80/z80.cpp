@@ -3779,20 +3779,33 @@ static void z80_batch_status_poll(UINT16 port)
 		m_raster_cb != raster_dummy_callback) return;
 	if (PCD < 4 || PRVPC != PCD - 2) return;
 	UINT32 pc = PCD - 4;
-	if (pc < cfg->first || pc > cfg->last || cfg->last - pc < 7 ||
-		(pc & 0xff) > 0xf8) return;
+	if (pc < cfg->first || pc > cfg->last || cfg->last - pc < 6 ||
+		(pc & 0xff) > 0xf9) return;
 	const UINT8 *code = cfg->op_map[pc >> 8];
 	if (!code || code != cfg->arg_map[pc >> 8]) return;
 	code += pc & 0xff;
 	if (code[0] != 0x3e || code[1] != (port >> 8) || code[2] != 0xdb ||
-		code[3] != (port & 0xff) || code[4] != 0x1f || code[5] != 0xd2 ||
-		code[6] != (pc & 0xff) || code[7] != (pc >> 8)) return;
+		code[3] != (port & 0xff) || code[4] != 0x1f) return;
 	if (cc[Z80_TABLE_op][0x3e] != 7 || cc[Z80_TABLE_op][0xdb] != 11 ||
-		cc[Z80_TABLE_op][0x1f] != 4 || cc[Z80_TABLE_op][0xd2] != 10) return;
-	INT32 loops = Z80.ICount / 32;
+		cc[Z80_TABLE_op][0x1f] != 4) return;
+	INT32 loop_cycles = 0;
+	if (code[5] == 0x30 && code[6] == 0xf9) {
+		/* LD A,hi; IN A,(lo); RRA; JR NC,-7  (7+11+4+12 = 34 T-states) */
+		if (cc[Z80_TABLE_op][0x30] != 7 || cc[Z80_TABLE_ex][0x30] != 5) return;
+		loop_cycles = 34;
+	} else if (cfg->last - pc >= 7 && (pc & 0xff) <= 0xf8 &&
+		code[5] == 0xd2 && code[6] == (pc & 0xff) && code[7] == (pc >> 8)) {
+		/* LD A,hi; IN A,(lo); RRA; JP NC,pc  (7+11+4+10 = 32 T-states) */
+		if (cc[Z80_TABLE_op][0xd2] != 10) return;
+		loop_cycles = 32;
+	} else {
+		return;
+	}
+	INT32 loops = Z80.ICount / loop_cycles;
+	if (loops <= 0) return;
 	F &= SF | ZF | PF;
 	R += loops * 4;
-	eat_cycles(CYCLES_EXEC, loops * 32);
+	eat_cycles(CYCLES_EXEC, loops * loop_cycles);
 }
 #endif
 

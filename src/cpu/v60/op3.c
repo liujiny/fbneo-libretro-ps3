@@ -503,6 +503,89 @@ static UINT32 opPUSHM(void)
 	return amLength1 + 1;
 }
 
+#if defined(__PS3__) || defined(__PSL1GHT__)
+static int v60SkipTestWaitLoop(void)
+{
+	if (modM != 0 || v60_ICount < 16 || v60.end_run || v60.irq_line != CLEAR_LINE)
+		return 0;
+	if ((address_mask & page_mask) != page_mask)
+		return 0;
+	const UINT32 pc = PC & address_mask;
+	const UINT32 offset = pc & page_mask;
+	const UINT32 page = pc >> page_shift;
+	const UINT8 *code = mem[0][page];
+	const UINT32 next_off = 1u + amLength1;
+	if (!code || code != mem[2][page] || offset + next_off + 2u > page_mask)
+		return 0;
+	code += offset;
+
+	/* Following instruction must be a 2-byte Bcond8 jumping directly back to PC. */
+	const UINT8 bop = code[next_off];
+	if ((bop & 0xf0u) != 0x60u)
+		return 0;
+	if ((INT8)code[next_off + 1u] != -(INT8)next_off)
+		return 0;
+
+	/* TESTB/H/W always clears _CY and _OV; verify the branch is actually taken. */
+	int taken = 0;
+	switch (bop) {
+		case 0x64: taken = (_Z != 0); break;             /* BE8  */
+		case 0x65: taken = (_Z == 0); break;             /* BNE8 */
+		case 0x66: taken = (_Z != 0); break;             /* BNH8 (_CY==0) */
+		case 0x67: taken = (_Z == 0); break;             /* BH8  (_CY==0) */
+		case 0x68: taken = (_S != 0); break;             /* BN8  */
+		case 0x69: taken = (_S == 0); break;             /* BP8  */
+		case 0x6c: taken = (_S != 0); break;             /* BLT8 (_OV==0) */
+		case 0x6d: taken = (_S == 0); break;             /* BGE8 (_OV==0) */
+		case 0x6e: taken = ((_S | _Z) != 0); break;      /* BLE8 (_OV==0) */
+		case 0x6f: taken = ((_S | _Z) == 0); break;      /* BGT8 (_OV==0) */
+		default: return 0;
+	}
+	if (!taken)
+		return 0;
+
+	/* Recompute operand address for pure read-only modM==0 addressing modes. */
+	UINT32 addr = 0;
+	const UINT8 mv = code[1];
+	switch (mv >> 5) {
+		case 0: /* disp8[reg] */
+			if (amLength1 != 2u) return 0;
+			addr = v60.reg[mv & 31u] + (INT32)(INT8)code[2];
+			break;
+		case 1: /* disp16[reg] */
+			if (amLength1 != 3u) return 0;
+			addr = v60.reg[mv & 31u] + (INT32)(INT16)((UINT16)code[2] | ((UINT16)code[3] << 8));
+			break;
+		case 2: /* disp32[reg] */
+			if (amLength1 != 5u) return 0;
+			addr = v60.reg[mv & 31u] + ((UINT32)code[2] | ((UINT32)code[3] << 8) | ((UINT32)code[4] << 16) | ((UINT32)code[5] << 24));
+			break;
+		case 3: /* [reg] */
+			if (amLength1 != 1u) return 0;
+			addr = v60.reg[mv & 31u];
+			break;
+		case 7:
+			if (mv == 0xf3 && amLength1 == 5u) { /* Direct Address [abs32] */
+				addr = (UINT32)code[2] | ((UINT32)code[3] << 8) | ((UINT32)code[4] << 16) | ((UINT32)code[5] << 24);
+				break;
+			}
+			return 0;
+		default:
+			return 0;
+	}
+
+	const UINT32 sz = (1u << modDim) - 1u;
+	addr &= address_mask;
+	if (addr < idle_loop_start || addr > idle_loop_end ||
+		idle_loop_end - addr < sz || (addr & page_mask) > page_mask - sz ||
+		!mem[0][addr >> page_shift])
+		return 0;
+
+	v60_ICount -= v60_ICount & ~15;
+	return 1;
+}
+#endif
+
 static UINT32 opTESTB(void) /* TRUSTED */
 {
 	modAdd=PC+1;
@@ -515,6 +598,11 @@ static UINT32 opTESTB(void) /* TRUSTED */
 	_S = ((amOut & 0x80) != 0);
 	_CY = 0;
 	_OV = 0;
+
+#if defined(__PS3__) || defined(__PSL1GHT__)
+	if (idle_loop_start <= idle_loop_end)
+		v60SkipTestWaitLoop();
+#endif
 
 	return amLength1 + 1;
 }
@@ -531,6 +619,11 @@ static UINT32 opTESTH(void) /* TRUSTED */
 	_S = ((amOut & 0x8000) != 0);
 	_CY = 0;
 	_OV = 0;
+
+#if defined(__PS3__) || defined(__PSL1GHT__)
+	if (idle_loop_start <= idle_loop_end)
+		v60SkipTestWaitLoop();
+#endif
 
 	return amLength1 + 1;
 }
@@ -601,8 +694,10 @@ static UINT32 opTESTW(void) /* TRUSTED */
 	_OV = 0;
 
 #if defined(__PS3__) || defined(__PSL1GHT__)
-	if (!_Z && idle_loop_start <= idle_loop_end)
-		v60SkipIncTestWaitLoop();
+	if (idle_loop_start <= idle_loop_end) {
+		if (!v60SkipTestWaitLoop() && !_Z)
+			v60SkipIncTestWaitLoop();
+	}
 #endif
 
 	return amLength1 + 1;

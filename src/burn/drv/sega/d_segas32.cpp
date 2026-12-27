@@ -1323,6 +1323,53 @@ inline UINT16 xBGRBBBBGGGGRRRR_to_xBBBBBGGGGGRRRRR(UINT16 value)
 	return (value & 0x8000) | (b << 10) | (g << 5) | (r << 0);
 }
 
+static UINT16 s32_pal_rgb[2][0x4000];
+static UINT16 s32_pal_rgb565[2][0x4000];
+static UINT16 s32_clamp_r565[128], s32_clamp_g565[128], s32_clamp_b565[128];
+static UINT16 s32_clamp_r555[128], s32_clamp_g555[128], s32_clamp_b555[128];
+static INT32  s32_clamp_initted = 0;
+
+static inline UINT16 s32_bgr555_to_rgb555(UINT16 v)
+{
+	return (UINT16)(((v & 0x001fu) << 10) | (v & 0x03e0u) | ((v >> 10) & 0x001fu));
+}
+
+static inline UINT16 s32_rgb555_to_rgb565(UINT16 c)
+{
+	return (UINT16)(((c & 0x7fe0u) << 1) | ((c & 0x0200u) >> 4) | (c & 0x001fu));
+}
+
+static void s32_init_clamp_luts()
+{
+	if (s32_clamp_initted) return;
+	for (INT32 i = 0; i < 128; i++) {
+		INT32 v = i - 32;
+		if (v < 0) v = 0;
+		else if (v > 31) v = 31;
+		s32_clamp_r555[i] = (UINT16)(v << 10);
+		s32_clamp_g555[i] = (UINT16)(v << 5);
+		s32_clamp_b555[i] = (UINT16)v;
+		s32_clamp_r565[i] = (UINT16)(v << 11);
+		s32_clamp_g565[i] = (UINT16)((v << 6) | ((v & 0x10) << 1));
+		s32_clamp_b565[i] = (UINT16)v;
+	}
+	s32_clamp_initted = 1;
+}
+
+static void s32_rebuild_pal_rgb()
+{
+	s32_init_clamp_luts();
+	for (INT32 w = 0; w < 2; w++) {
+		if (!DrvPalRAM[w]) continue;
+		const UINT16 *ram = (const UINT16 *)DrvPalRAM[w];
+		for (INT32 i = 0; i < 0x4000; i++) {
+			UINT16 rgb = s32_bgr555_to_rgb555(BURN_ENDIAN_SWAP_INT16(ram[i]));
+			s32_pal_rgb[w][i] = rgb;
+			s32_pal_rgb565[w][i] = s32_rgb555_to_rgb565(rgb);
+		}
+	}
+}
+
 static void paletteram_write(INT32 which, UINT32 offset, UINT16 data, UINT16 mem_mask)
 {
 	INT32 convert = (offset & 0x4000);
@@ -1335,6 +1382,9 @@ static void paletteram_write(INT32 which, UINT32 offset, UINT16 data, UINT16 mem
 	value = (value & ~mem_mask) | (data & mem_mask);
 	if (convert) value = xBGRBBBBGGGGRRRR_to_xBBBBBGGGGGRRRRR(value);
 	ram[offset] = BURN_ENDIAN_SWAP_INT16(value);
+	UINT16 rgb = s32_bgr555_to_rgb555(value);
+	s32_pal_rgb[which][offset] = rgb;
+	s32_pal_rgb565[which][offset] = s32_rgb555_to_rgb565(rgb);
 
 	if (mixer_control[which][0x4e/2] & 0x0880)
 	{
@@ -1344,6 +1394,9 @@ static void paletteram_write(INT32 which, UINT32 offset, UINT16 data, UINT16 mem
 		value = (value & ~mem_mask) | (data & mem_mask);
 		if (convert) value = xBGRBBBBGGGGRRRR_to_xBBBBBGGGGGRRRRR(value);
 		ram[offset] = BURN_ENDIAN_SWAP_INT16(value);
+		rgb = s32_bgr555_to_rgb555(value);
+		s32_pal_rgb[which][offset] = rgb;
+		s32_pal_rgb565[which][offset] = s32_rgb555_to_rgb565(rgb);
 	}
 }
 
@@ -2018,6 +2071,9 @@ inline static void DrvFMIRQHandler(INT32 chip, INT32 state)
 static INT32 DrvDoReset()
 {
 	memset (AllRam, 0, RamEnd - AllRam);
+	memset (s32_pal_rgb, 0, sizeof(s32_pal_rgb));
+	memset (s32_pal_rgb565, 0, sizeof(s32_pal_rgb565));
+	s32_init_clamp_luts();
 
 	v60Open(0);
 	v60_irq_vector = 0;
@@ -2887,13 +2943,15 @@ static inline UINT16 s32_ld16le(const UINT16 *p)
 	__asm__("lhbrx %0, 0, %1" : "=r"(v) : "b"(p), "m"(*(const char (*)[2])p));
 	return v;
 }
-static inline void s32_st16le(UINT16 *p, UINT16 v)
+static inline UINT32 s32_ld32le(const UINT32 *p)
 {
-	__asm__("sthbrx %1, 0, %2" : "=m"(*(char (*)[2])p) : "r"(v), "b"(p));
+	UINT32 v;
+	__asm__("lwbrx %0, 0, %1" : "=r"(v) : "b"(p), "m"(*(const char (*)[4])p));
+	return v;
 }
 #else
 static inline UINT16 s32_ld16le(const UINT16 *p) { return BURN_ENDIAN_SWAP_INT16(*p); }
-static inline void s32_st16le(UINT16 *p, UINT16 v) { *p = BURN_ENDIAN_SWAP_INT16(v); }
+static inline UINT32 s32_ld32le(const UINT32 *p) { return BURN_ENDIAN_SWAP_INT32(*p); }
 #endif
 
 /* set on an NBG layer pixel for an opaque pen 0 ($31FF8E bits 8-11)
@@ -2916,7 +2974,7 @@ static INT32 system32_copy_tile_chunk(UINT16 *dst, const UINT16 *src, INT32 coun
 				transparent++;
 			}
 		}
-		s32_st16le(&dst[x], pix);
+		dst[x] = pix;
 	}
 	return transparent;
 }
@@ -3055,7 +3113,7 @@ static void update_tilemap_zoom(clip_struct cliprect, UINT16 *ram, INT32 destbmp
 								else
 									pix = 0, transparent++;
 							}
-							s32_st16le(&dst[x], pix);
+							dst[x] = pix;
 						}
 					}
 				}
@@ -3239,50 +3297,50 @@ static void update_tilemap_text(clip_struct cliprect, UINT16 *ram, INT32 destbmp
 				/* loop over rows */
 				for (INT32 iy = 0; iy < 8; iy++)
 				{
-					INT32 pixels = BURN_ENDIAN_SWAP_INT16(*src++);
+					INT32 pixels = s32_ld16le(src++);
 					INT32 pix;
 
 					pix = (pixels >> 4) & 0x0f;
 					if (pix)
 						pix |= color;
-					dst[0] = BURN_ENDIAN_SWAP_INT16(pix);
+					dst[0] = (UINT16)pix;
 
 					pix = (pixels >> 0) & 0x0f;
 					if (pix)
 						pix |= color;
-					dst[1] = BURN_ENDIAN_SWAP_INT16(pix);
+					dst[1] = (UINT16)pix;
 
 					pix = (pixels >> 12) & 0x0f;
 					if (pix)
 						pix |= color;
-					dst[2] = BURN_ENDIAN_SWAP_INT16(pix);
+					dst[2] = (UINT16)pix;
 
 					pix = (pixels >> 8) & 0x0f;
 					if (pix)
 						pix |= color;
-					dst[3] = BURN_ENDIAN_SWAP_INT16(pix);
+					dst[3] = (UINT16)pix;
 
-					pixels = BURN_ENDIAN_SWAP_INT16(*src++);
+					pixels = s32_ld16le(src++);
 
 					pix = (pixels >> 4) & 0x0f;
 					if (pix)
 						pix |= color;
-					dst[4] = BURN_ENDIAN_SWAP_INT16(pix);
+					dst[4] = (UINT16)pix;
 
 					pix = (pixels >> 0) & 0x0f;
 					if (pix)
 						pix |= color;
-					dst[5] = BURN_ENDIAN_SWAP_INT16(pix);
+					dst[5] = (UINT16)pix;
 
 					pix = (pixels >> 12) & 0x0f;
 					if (pix)
 						pix |= color;
-					dst[6] = BURN_ENDIAN_SWAP_INT16(pix);
+					dst[6] = (UINT16)pix;
 
 					pix = (pixels >> 8) & 0x0f;
 					if (pix)
 						pix |= color;
-					dst[7] = BURN_ENDIAN_SWAP_INT16(pix);
+					dst[7] = (UINT16)pix;
 
 					dst += width;
 				}
@@ -3298,50 +3356,50 @@ static void update_tilemap_text(clip_struct cliprect, UINT16 *ram, INT32 destbmp
 				/* loop over rows */
 				for (INT32 iy = 0; iy < 8; iy++)
 				{
-					INT32 pixels = BURN_ENDIAN_SWAP_INT16(*src++);
+					INT32 pixels = s32_ld16le(src++);
 					INT32 pix;
 
 					pix = (pixels >> 4) & 0x0f;
 					if (pix)
 						pix |= color;
-					dst[0] = BURN_ENDIAN_SWAP_INT16(pix);
+					dst[0] = (UINT16)pix;
 
 					pix = (pixels >> 0) & 0x0f;
 					if (pix)
 						pix |= color;
-					dst[-1] = BURN_ENDIAN_SWAP_INT16(pix);
+					dst[-1] = (UINT16)pix;
 
 					pix = (pixels >> 12) & 0x0f;
 					if (pix)
 						pix |= color;
-					dst[-2] = BURN_ENDIAN_SWAP_INT16(pix);
+					dst[-2] = (UINT16)pix;
 
 					pix = (pixels >> 8) & 0x0f;
 					if (pix)
 						pix |= color;
-					dst[-3] = BURN_ENDIAN_SWAP_INT16(pix);
+					dst[-3] = (UINT16)pix;
 
-					pixels = BURN_ENDIAN_SWAP_INT16(*src++);
+					pixels = s32_ld16le(src++);
 
 					pix = (pixels >> 4) & 0x0f;
 					if (pix)
 						pix |= color;
-					dst[-4] = BURN_ENDIAN_SWAP_INT16(pix);
+					dst[-4] = (UINT16)pix;
 
 					pix = (pixels >> 0) & 0x0f;
 					if (pix)
 						pix |= color;
-					dst[-5] = BURN_ENDIAN_SWAP_INT16(pix);
+					dst[-5] = (UINT16)pix;
 
 					pix = (pixels >> 12) & 0x0f;
 					if (pix)
 						pix |= color;
-					dst[-6] = BURN_ENDIAN_SWAP_INT16(pix);
+					dst[-6] = (UINT16)pix;
 
 					pix = (pixels >> 8) & 0x0f;
 					if (pix)
 						pix |= color;
-					dst[-7] = BURN_ENDIAN_SWAP_INT16(pix);
+					dst[-7] = (UINT16)pix;
 
 					dst -= width;
 				}
@@ -3370,7 +3428,7 @@ static void update_background(clip_struct cliprect, UINT16 *ram, INT32 destbmp)
 		if ((m_bgcolor_line[y & 0x1ff] != color) || (m_prev_bgstartx[y & 0x1ff] != cliprect.nMinx) || (m_prev_bgendx[y & 0x1ff] != cliprect.nMaxx))
 		{
 			for (INT32 x = cliprect.nMinx; x <= cliprect.nMaxx; x++)
-				dst[x] = BURN_ENDIAN_SWAP_INT16(color);
+				dst[x] = (UINT16)color;
 
 			m_prev_bgstartx[y & 0x1ff] = cliprect.nMinx;
 			m_prev_bgendx[y & 0x1ff] = cliprect.nMaxx;
@@ -3422,7 +3480,7 @@ static void update_bitmap(clip_struct cliprect, UINT16 *ram, INT32 destbmp)
 							INT32 pix = src[effx] + color;
 							if ((pix & 0xff) == 0)
 								pix = 0, transparent++;
-							dst[x] = BURN_ENDIAN_SWAP_INT16(pix);
+							dst[x] = (UINT16)pix;
 						}
 					}
 
@@ -3433,10 +3491,10 @@ static void update_bitmap(clip_struct cliprect, UINT16 *ram, INT32 destbmp)
 						for (INT32 x = extents[0]; x < extents[1]; x++)
 						{
 							INT32 effx = (x + xscroll) & 0x1ff;
-							INT32 pix = ((BURN_ENDIAN_SWAP_INT16(src[effx / 4]) >> (4 * (effx & 3))) & 0x0f) + color;
+							INT32 pix = ((s32_ld16le(&src[effx / 4]) >> (4 * (effx & 3))) & 0x0f) + color;
 							if ((pix & 0x0f) == 0)
 								pix = 0, transparent++;
-							dst[x] = BURN_ENDIAN_SWAP_INT16(pix);
+							dst[x] = (UINT16)pix;
 						}
 					}
 				}
@@ -3494,6 +3552,30 @@ static void sprite_erase_buffer()
 	if (is_multi32) BurnBitmapFill(MIXER_LAYER_MULTISPR+5, 0xffff);
 }
 
+static inline void s32_swap_u16_buf(UINT16 *src, UINT16 *dst, INT32 count)
+{
+	INT32 i = 0;
+	if ((((uintptr_t)src | (uintptr_t)dst) & 7u) == 0)
+	{
+		UINT64 *src64 = (UINT64 *)src;
+		UINT64 *dst64 = (UINT64 *)dst;
+		INT32 n64 = count >> 2;
+		for (INT32 k = 0; k < n64; k++)
+		{
+			UINT64 t = dst64[k];
+			dst64[k] = src64[k];
+			src64[k] = t;
+		}
+		i = n64 << 2;
+	}
+	for (; i < count; i++)
+	{
+		UINT16 t = dst[i];
+		dst[i] = src[i];
+		src[i] = t;
+	}
+}
+
 static void sprite_swap_buffers()
 {
 	clip_struct *clip = BurnBitmapClipDims(MIXER_LAYER_SPRITES+5);
@@ -3501,12 +3583,7 @@ static void sprite_swap_buffers()
 	UINT16 *src = BurnBitmapGetPosition(MIXER_LAYER_SPRITES+5, 0, 0);
 	UINT16 *dst = BurnBitmapGetPosition(MIXER_LAYER_SPRITES_2+5, 0, 0);
 
-	for (INT32 i = 0; i < clip->nMaxx * clip->nMaxy; i++)
-	{
-		INT32 t = dst[i];
-		dst[i] = src[i];
-		src[i] = t;
-	}
+	s32_swap_u16_buf(src, dst, clip->nMaxx * clip->nMaxy);
 
 	if (is_multi32)
 	{
@@ -3514,12 +3591,7 @@ static void sprite_swap_buffers()
 		src = BurnBitmapGetPosition(MIXER_LAYER_MULTISPR+5, 0, 0);
 		dst = BurnBitmapGetPosition(MIXER_LAYER_MULTISPR_2+5, 0, 0);
 
-		for (INT32 i = 0; i < clip->nMaxx * clip->nMaxy; i++)
-		{
-			INT32 t = dst[i];
-			dst[i] = src[i];
-			src[i] = t;
-		}
+		s32_swap_u16_buf(src, dst, clip->nMaxx * clip->nMaxy);
 	}
 
 	memcpy(sprite_control_latched, sprite_control, sizeof(sprite_control_latched));
@@ -3594,34 +3666,43 @@ static INT32 draw_one_sprite(UINT16 const *data, INT32 xoffs, INT32 yoffs, const
 	};
 
 	UINT16 *m_spriteram = (UINT16*)DrvSprRAM;
-	INT32 select = (!is_multi32 || !(BURN_ENDIAN_SWAP_INT16(data[3]) & 0x0800)) ? MIXER_LAYER_SPRITES_2 : MIXER_LAYER_MULTISPR_2;
+	const UINT16 d0 = s32_ld16le(&data[0]);
+	const UINT16 d1 = s32_ld16le(&data[1]);
+	const UINT16 d2 = s32_ld16le(&data[2]);
+	const UINT16 d3 = s32_ld16le(&data[3]);
+	const UINT16 d4 = s32_ld16le(&data[4]);
+	const UINT16 d5 = s32_ld16le(&data[5]);
+	const UINT16 d6 = s32_ld16le(&data[6]);
+	const UINT16 d7 = s32_ld16le(&data[7]);
+
+	INT32 select = (!is_multi32 || !(d3 & 0x0800)) ? MIXER_LAYER_SPRITES_2 : MIXER_LAYER_MULTISPR_2;
 
 	UINT16 *bitmap = BurnBitmapGetPosition(5 + select, 0, 0);
 	UINT8 numbanks = (graphics_length[1] / 4) >> 20; // size in 32bit dwords, not bytes! -dink
 
-	INT32 indirect = BURN_ENDIAN_SWAP_INT16(data[0]) & 0x2000;
-	INT32 indlocal = BURN_ENDIAN_SWAP_INT16(data[0]) & 0x1000;
-	INT32 shadow   = (BURN_ENDIAN_SWAP_INT16(data[0]) & 0x0800) && (sprite_control_latched[0x0a/2] & 1);
-	INT32 fromram  = BURN_ENDIAN_SWAP_INT16(data[0]) & 0x0400;
-	INT32 bpp8     = BURN_ENDIAN_SWAP_INT16(data[0]) & 0x0200;
-	INT32 transp   = (BURN_ENDIAN_SWAP_INT16(data[0]) & 0x0100) ? 0 : (bpp8 ? 0xff : 0x0f);
-	INT32 flipy    = BURN_ENDIAN_SWAP_INT16(data[0]) & 0x0080;
-	INT32 flipx    = BURN_ENDIAN_SWAP_INT16(data[0]) & 0x0040;
-	INT32 offsety  = BURN_ENDIAN_SWAP_INT16(data[0]) & 0x0020;
-	INT32 offsetx  = BURN_ENDIAN_SWAP_INT16(data[0]) & 0x0010;
-	INT32 adjusty  = (BURN_ENDIAN_SWAP_INT16(data[0]) >> 2) & 3;
-	INT32 adjustx  = (BURN_ENDIAN_SWAP_INT16(data[0]) >> 0) & 3;
-	INT32 srch     = (BURN_ENDIAN_SWAP_INT16(data[1]) >> 8);
-	INT32 srcw     = bpp8 ? (BURN_ENDIAN_SWAP_INT16(data[1]) & 0x3f) : ((BURN_ENDIAN_SWAP_INT16(data[1]) >> 1) & 0x3f);
+	INT32 indirect = d0 & 0x2000;
+	INT32 indlocal = d0 & 0x1000;
+	INT32 shadow   = (d0 & 0x0800) && (sprite_control_latched[0x0a/2] & 1);
+	INT32 fromram  = d0 & 0x0400;
+	INT32 bpp8     = d0 & 0x0200;
+	INT32 transp   = (d0 & 0x0100) ? 0 : (bpp8 ? 0xff : 0x0f);
+	INT32 flipy    = d0 & 0x0080;
+	INT32 flipx    = d0 & 0x0040;
+	INT32 offsety  = d0 & 0x0020;
+	INT32 offsetx  = d0 & 0x0010;
+	INT32 adjusty  = (d0 >> 2) & 3;
+	INT32 adjustx  = (d0 >> 0) & 3;
+	INT32 srch     = (d1 >> 8);
+	INT32 srcw     = bpp8 ? (d1 & 0x3f) : ((d1 >> 1) & 0x3f);
 	INT32 bank     = is_multi32 ?
-					((BURN_ENDIAN_SWAP_INT16(data[3]) & 0x2000) >> 13) | ((BURN_ENDIAN_SWAP_INT16(data[3]) & 0x8000) >> 14) :
-					((BURN_ENDIAN_SWAP_INT16(data[3]) & 0x0800) >> 11) | ((BURN_ENDIAN_SWAP_INT16(data[3]) & 0x4000) >> 13);
-	INT32 dsth     = BURN_ENDIAN_SWAP_INT16(data[2]) & 0x3ff;
-	INT32 dstw     = BURN_ENDIAN_SWAP_INT16(data[3]) & 0x3ff;
-	INT32 ypos     = (INT16)(BURN_ENDIAN_SWAP_INT16(data[4]) << 4) >> 4;
-	INT32 xpos     = (INT16)(BURN_ENDIAN_SWAP_INT16(data[5]) << 4) >> 4;
-	UINT32 addr  = BURN_ENDIAN_SWAP_INT16(data[6]) | ((BURN_ENDIAN_SWAP_INT16(data[2]) & 0xf000) << 4);
-	INT32 color    = BURN_ENDIAN_SWAP_INT16(data[7]) & (bpp8 ? 0x7f00 : 0x7ff0);
+					((d3 & 0x2000) >> 13) | ((d3 & 0x8000) >> 14) :
+					((d3 & 0x0800) >> 11) | ((d3 & 0x4000) >> 13);
+	INT32 dsth     = d2 & 0x3ff;
+	INT32 dstw     = d3 & 0x3ff;
+	INT32 ypos     = (INT16)(d4 << 4) >> 4;
+	INT32 xpos     = (INT16)(d5 << 4) >> 4;
+	UINT32 addr    = d6 | ((d2 & 0xf000) << 4);
+	INT32 color    = d7 & (bpp8 ? 0x7f00 : 0x7ff0);
 	INT32 hzoom, vzoom;
 	INT32 xdelta = 1, ydelta = 1;
 	INT32 xtarget, ytarget, yacc = 0, pix, transmask;
@@ -3634,8 +3715,8 @@ static INT32 draw_one_sprite(UINT16 const *data, INT32 xoffs, INT32 yoffs, const
 		goto bail;
 
 	// sprite group modes 0-3 take the top group bit from palette bit 15, the other modes use pixel bit 15 for shadows
-	if ((mixer_control[(is_multi32 && BIT(BURN_ENDIAN_SWAP_INT16(data[3]), 11))][0x4c/2] & 0x0c) == 0)
-		color |= BURN_ENDIAN_SWAP_INT16(data[7]) & 0x8000;
+	if ((mixer_control[(is_multi32 && BIT(d3, 11))][0x4c/2] & 0x0c) == 0)
+		color |= d7 & 0x8000;
 	else
 		color |= 0x8000;
 
@@ -3647,9 +3728,9 @@ static INT32 draw_one_sprite(UINT16 const *data, INT32 xoffs, INT32 yoffs, const
 	/* create the local palette for the indirect case */
 	if (indirect)
 	{
-		UINT16 const *src = indlocal ? &data[8] : &m_spriteram[8 * (BURN_ENDIAN_SWAP_INT16(data[7]) & 0x1fff)];
+		UINT16 const *src = indlocal ? &data[8] : &m_spriteram[8 * (d7 & 0x1fff)];
 		for (INT32 x = 0; x < 16; x++)
-			indtable[x] = (BURN_ENDIAN_SWAP_INT16(src[x]) & (bpp8 ? 0xfff0 : 0xffff)) | ((sprite_control_latched[0x0a/2] & 1) ? 0x8000 : 0x0000);
+			indtable[x] = (s32_ld16le(&src[x]) & (bpp8 ? 0xfff0 : 0xffff)) | ((sprite_control_latched[0x0a/2] & 1) ? 0x8000 : 0x0000);
 	}
 
 	/* clamp to within the memory region size */
@@ -3723,6 +3804,41 @@ static INT32 draw_one_sprite(UINT16 const *data, INT32 xoffs, INT32 yoffs, const
 			goto bail;
 	}
 
+	/* adjust target y for clipping */
+	if (ydelta > 0)
+	{
+		if (ypos > clipin.nMaxy || ytarget <= clipin.nMiny)
+			goto bail;
+		if (ytarget > clipin.nMaxy + 1)
+			ytarget = clipin.nMaxy + 1;
+	}
+	else
+	{
+		if (ypos < clipin.nMiny || ytarget >= clipin.nMaxy)
+			goto bail;
+		if (ytarget < clipin.nMiny - 1)
+			ytarget = clipin.nMiny - 1;
+	}
+
+	{
+	const bool x_in_bounds = (xdelta > 0) ? (xpos >= clipin.nMinx) : (xpos <= clipin.nMaxx);
+	const bool fast_base = (!indirect && !shadow && x_in_bounds);
+
+#define S32_1X_PIX_FAST(p, tr) do { \
+	if ((p) != 0 && (p) != (tr)) dest[x] = (UINT16)(color | (p)); \
+	x += xdelta; \
+} while (0)
+
+#define S32_ZOOM_PIX_FAST(p, tr) do { \
+	if ((p) != 0 && (p) != (tr)) { \
+		const UINT16 _out = (UINT16)(color | (p)); \
+		while (xacc < 0x10000 && x != xtarget) { dest[x] = _out; x += xdelta; xacc += hzoom; } \
+	} else { \
+		while (xacc < 0x10000 && x != xtarget) { x += xdelta; xacc += hzoom; } \
+	} \
+	xacc -= 0x10000; \
+} while (0)
+
 	/* loop from top to bottom */
 	for (INT32 y = ypos; y != ytarget; y += ydelta)
 	{
@@ -3738,11 +3854,51 @@ static INT32 draw_one_sprite(UINT16 const *data, INT32 xoffs, INT32 yoffs, const
 			{
 				/* start at the word before because we preincrement below */
 				UINT32 curaddr = addr - 1;
-				if (hzoom == 0x10000)
+				if (fast_base && !do_clipout)
+				{
+					if (hzoom == 0x10000)
+					{
+						for (INT32 x = xpos; x != xtarget; )
+						{
+							UINT32 pixels = s32_ld32le(&spritedata[++curaddr & addrmask]);
+							if (pixels == 0) {
+								INT32 rem = (xdelta > 0) ? (xtarget - x) : (x - xtarget);
+								if (rem >= 8) { x += xdelta * 8; continue; }
+								break;
+							}
+							pix = (pixels >> 28) & 0xf; S32_1X_PIX_FAST(pix, transp); if (x == xtarget) break;
+							pix = (pixels >> 24) & 0xf; if (pix) dest[x] = (UINT16)(color | pix); x += xdelta; if (x == xtarget) break;
+							pix = (pixels >> 20) & 0xf; if (pix) dest[x] = (UINT16)(color | pix); x += xdelta; if (x == xtarget) break;
+							pix = (pixels >> 16) & 0xf; if (pix) dest[x] = (UINT16)(color | pix); x += xdelta; if (x == xtarget) break;
+							pix = (pixels >> 12) & 0xf; if (pix) dest[x] = (UINT16)(color | pix); x += xdelta; if (x == xtarget) break;
+							pix = (pixels >>  8) & 0xf; if (pix) dest[x] = (UINT16)(color | pix); x += xdelta; if (x == xtarget) break;
+							pix = (pixels >>  4) & 0xf; if (pix) dest[x] = (UINT16)(color | pix); x += xdelta; if (x == xtarget) break;
+							pix = (pixels >>  0) & 0xf; S32_1X_PIX_FAST(pix, transp);
+							if (transp != 0 && pix == 0x0f) break;
+						}
+					}
+					else
+					{
+						for (INT32 x = xpos; x != xtarget; )
+						{
+							UINT32 pixels = s32_ld32le(&spritedata[++curaddr & addrmask]);
+							pix = (pixels >> 28) & 0xf; S32_ZOOM_PIX_FAST(pix, transp);
+							pix = (pixels >> 24) & 0xf; S32_ZOOM_PIX_FAST(pix, 0);
+							pix = (pixels >> 20) & 0xf; S32_ZOOM_PIX_FAST(pix, 0);
+							pix = (pixels >> 16) & 0xf; S32_ZOOM_PIX_FAST(pix, 0);
+							pix = (pixels >> 12) & 0xf; S32_ZOOM_PIX_FAST(pix, 0);
+							pix = (pixels >>  8) & 0xf; S32_ZOOM_PIX_FAST(pix, 0);
+							pix = (pixels >>  4) & 0xf; S32_ZOOM_PIX_FAST(pix, 0);
+							pix = (pixels >>  0) & 0xf; S32_ZOOM_PIX_FAST(pix, transp);
+							if (transp != 0 && pix == 0x0f) break;
+						}
+					}
+				}
+				else if (hzoom == 0x10000)
 				{
 					for (INT32 x = xpos; x != xtarget; )
 					{
-						UINT32 pixels = BURN_ENDIAN_SWAP_INT32(spritedata[++curaddr & addrmask]);
+						UINT32 pixels = s32_ld32le(&spritedata[++curaddr & addrmask]);
 						pix = (pixels >> 28) & 0xf; sprite_draw_pixel_16(transp)  x += xdelta; if (x == xtarget) break;
 						pix = (pixels >> 24) & 0xf; sprite_draw_pixel_16(0);      x += xdelta; if (x == xtarget) break;
 						pix = (pixels >> 20) & 0xf; sprite_draw_pixel_16(0);      x += xdelta; if (x == xtarget) break;
@@ -3758,9 +3914,9 @@ static INT32 draw_one_sprite(UINT16 const *data, INT32 xoffs, INT32 yoffs, const
 				{
 					for (INT32 x = xpos; x != xtarget; )
 					{
-						UINT32 pixels = BURN_ENDIAN_SWAP_INT32(spritedata[++curaddr & addrmask]);
+						UINT32 pixels = s32_ld32le(&spritedata[++curaddr & addrmask]);
 
-						/* draw four pixels */
+						/* draw eight pixels */
 						pix = (pixels >> 28) & 0xf; while (xacc < 0x10000 && x != xtarget) { sprite_draw_pixel_16(transp)  x += xdelta; xacc += hzoom; } xacc -= 0x10000;
 						pix = (pixels >> 24) & 0xf; while (xacc < 0x10000 && x != xtarget) { sprite_draw_pixel_16(0);      x += xdelta; xacc += hzoom; } xacc -= 0x10000;
 						pix = (pixels >> 20) & 0xf; while (xacc < 0x10000 && x != xtarget) { sprite_draw_pixel_16(0);      x += xdelta; xacc += hzoom; } xacc -= 0x10000;
@@ -3782,11 +3938,43 @@ static INT32 draw_one_sprite(UINT16 const *data, INT32 xoffs, INT32 yoffs, const
 			{
 				/* start at the word before because we preincrement below */
 				UINT32 curaddr = addr - 1;
-				if (hzoom == 0x10000)
+				if (fast_base && !do_clipout)
+				{
+					if (hzoom == 0x10000)
+					{
+						for (INT32 x = xpos; x != xtarget; )
+						{
+							UINT32 pixels = s32_ld32le(&spritedata[++curaddr & addrmask]);
+							if (pixels == 0) {
+								INT32 rem = (xdelta > 0) ? (xtarget - x) : (x - xtarget);
+								if (rem >= 4) { x += xdelta * 4; continue; }
+								break;
+							}
+							pix = (pixels >> 24) & 0xff; S32_1X_PIX_FAST(pix, transp); if (x == xtarget) break;
+							pix = (pixels >> 16) & 0xff; if (pix) dest[x] = (UINT16)(color | pix); x += xdelta; if (x == xtarget) break;
+							pix = (pixels >>  8) & 0xff; if (pix) dest[x] = (UINT16)(color | pix); x += xdelta; if (x == xtarget) break;
+							pix = (pixels >>  0) & 0xff; S32_1X_PIX_FAST(pix, transp);
+							if (transp != 0 && pix == 0xff) break;
+						}
+					}
+					else
+					{
+						for (INT32 x = xpos; x != xtarget; )
+						{
+							UINT32 pixels = s32_ld32le(&spritedata[++curaddr & addrmask]);
+							pix = (pixels >> 24) & 0xff; S32_ZOOM_PIX_FAST(pix, transp);
+							pix = (pixels >> 16) & 0xff; S32_ZOOM_PIX_FAST(pix, 0);
+							pix = (pixels >>  8) & 0xff; S32_ZOOM_PIX_FAST(pix, 0);
+							pix = (pixels >>  0) & 0xff; S32_ZOOM_PIX_FAST(pix, transp);
+							if (transp != 0 && pix == 0xff) break;
+						}
+					}
+				}
+				else if (hzoom == 0x10000)
 				{
 					for (INT32 x = xpos; x != xtarget; )
 					{
-						UINT32 pixels = BURN_ENDIAN_SWAP_INT32(spritedata[++curaddr & addrmask]);
+						UINT32 pixels = s32_ld32le(&spritedata[++curaddr & addrmask]);
 						pix = (pixels >> 24) & 0xff; sprite_draw_pixel_256(transp); x += xdelta; if (x == xtarget) break;
 						pix = (pixels >> 16) & 0xff; sprite_draw_pixel_256(0);      x += xdelta; if (x == xtarget) break;
 						pix = (pixels >>  8) & 0xff; sprite_draw_pixel_256(0);      x += xdelta; if (x == xtarget) break;
@@ -3798,7 +3986,7 @@ static INT32 draw_one_sprite(UINT16 const *data, INT32 xoffs, INT32 yoffs, const
 				{
 					for (INT32 x = xpos; x != xtarget; )
 					{
-						UINT32 pixels = BURN_ENDIAN_SWAP_INT32(spritedata[++curaddr & addrmask]);
+						UINT32 pixels = s32_ld32le(&spritedata[++curaddr & addrmask]);
 
 						/* draw four pixels */
 						pix = (pixels >> 24) & 0xff; while (xacc < 0x10000 && x != xtarget) { sprite_draw_pixel_256(transp); x += xdelta; xacc += hzoom; } xacc -= 0x10000;
@@ -3818,6 +4006,9 @@ static INT32 draw_one_sprite(UINT16 const *data, INT32 xoffs, INT32 yoffs, const
 		yacc += vzoom;
 		addr += srcw * (yacc >> 16);
 		yacc &= 0xffff;
+	}
+#undef S32_1X_PIX_FAST
+#undef S32_ZOOM_PIX_FAST
 	}
 
 bail:
@@ -3977,13 +4168,14 @@ static inline UINT16 *get_layer_scanline(INT32 layer, INT32 scanline)
 	return BurnBitmapGetPosition(5 + layer, 0, scanline);
 }
 
-static void mix_all_layers(INT32 which, INT32 xoffs, const clip_struct cliprect, UINT8 enablemask)
+static void mix_all_layers(INT32 which, INT32 xoffs, const clip_struct cliprect, UINT8 enablemask,
+	UINT16 *out_base, INT32 out_stride_u16, bool out_rgb565)
 {
-	UINT16 *m_paletteram = (UINT16*)DrvPalRAM[which];
 	INT32 blendenable = mixer_control[which][0x4e/2] & 0x0800;
 	INT32 blendfactor = (mixer_control[which][0x4e/2] >> 8) & 7;
 	struct mixer_layer_info
 	{
+		const UINT16 *row;              /* current scanline pointer for this layer */
 		UINT16      palbase;            /* palette base from control reg */
 		UINT16      sprblendmask;       /* mask of sprite priorities this layer blends with */
 		UINT8       blendmask;          /* mask of layers this layer blends with */
@@ -4136,16 +4328,24 @@ static void mix_all_layers(INT32 which, INT32 xoffs, const clip_struct cliprect,
 		sprdy = 1;
 	}
 
+	const UINT16 *pal_rgb = s32_pal_rgb[which];
+	const UINT16 *pal_out = out_rgb565 ? s32_pal_rgb565[which] : s32_pal_rgb[which];
+	const UINT16 *clamp_r = out_rgb565 ? s32_clamp_r565 : s32_clamp_r555;
+	const UINT16 *clamp_g = out_rgb565 ? s32_clamp_g565 : s32_clamp_g555;
+	const UINT16 *clamp_b = out_rgb565 ? s32_clamp_b565 : s32_clamp_b555;
 	const INT32 all_rgb_zero = !(rgboffs[0][0] | rgboffs[0][1] | rgboffs[0][2] | rgboffs[1][0] | rgboffs[1][1] | rgboffs[1][2]);
 
 	if (!blendenable && all_rgb_zero)
 	{
-		/* Fast path: no alpha blending and no RGB offsets (with empty-row layer compaction) */
+		/* Fast path: no alpha blending and no RGB offsets (embedded row ptrs + direct RGB565 LUT + no-sprite compact table) */
 		mixer_layer_info compact[16][8];
+		mixer_layer_info compact_nospr[8];
+		INT32 compact_ns_len = 0;
+		INT32 compact_len[16];
 		UINT32 previous_active = ~0U;
 		for (INT32 y = cliprect.nMiny; y <= cliprect.nMaxy; y++, spry += sprdy)
 		{
-			UINT16 *dest = pTransDraw + (y * nScreenWidth) + xoffs;
+			UINT16 *dest = out_base + (y * out_stride_u16) + xoffs;
 			UINT16 *layerbase[8];
 			layerbase[MIXER_LAYER_TEXT] = get_layer_scanline(MIXER_LAYER_TEXT, y);
 			layerbase[MIXER_LAYER_NBG0] = get_layer_scanline(MIXER_LAYER_NBG0, y);
@@ -4160,6 +4360,14 @@ static void mix_all_layers(INT32 which, INT32 xoffs, const clip_struct cliprect,
 			for (INT32 layer = MIXER_LAYER_TEXT; layer <= MIXER_LAYER_BITMAP; layer++)
 				if (layerbase[layer] != solid_0000) active |= 1U << layer;
 			if (active != previous_active) {
+				INT32 out_ns = 0;
+				for (INT32 i = 0; i < 8; i++) {
+					const mixer_layer_info &src = layerorder[0][i];
+					if (src.index != MIXER_LAYER_SPRITES && (active & (1U << src.index)))
+						compact_nospr[out_ns++] = src;
+					if (src.index == MIXER_LAYER_BACKGROUND) break;
+				}
+				compact_ns_len = out_ns;
 				for (INT32 group = 0; group <= sprgroup_mask; group++) {
 					INT32 out = 0;
 					for (INT32 i = 0; i < 8; i++) {
@@ -4167,15 +4375,60 @@ static void mix_all_layers(INT32 which, INT32 xoffs, const clip_struct cliprect,
 						if (active & (1U << src.index)) compact[group][out++] = src;
 						if (src.index == MIXER_LAYER_BACKGROUND) break;
 					}
+					compact_len[group] = out;
 				}
 				previous_active = active;
 			}
+			for (INT32 i = 0; i < compact_ns_len; i++)
+				compact_nospr[i].row = layerbase[compact_nospr[i].index];
 
 			const UINT16 *sprline = layerbase[MIXER_LAYER_SPRITES];
+			if (sprline == solid_ffff) {
+				for (INT32 x = cliprect.nMinx; x <= cliprect.nMaxx; x++)
+				{
+					mixer_layer_info const *first = &compact_nospr[0];
+					INT32 firstpix = 0;
+					for (;; first++)
+					{
+						firstpix = first->row[x];
+						if (firstpix != 0 || first->index == MIXER_LAYER_BACKGROUND)
+						{
+							firstpix &= 0x1fff;
+							break;
+						}
+					}
+					dest[x] = pal_out[(first->palbase + ((firstpix >> first->mixshift) & 0xfff0) + (firstpix & 0x0f)) & 0x3fff];
+				}
+				continue;
+			}
+
+			UINT32 group_rows_ready = 0;
 			for (INT32 x = cliprect.nMinx, sprx = sprx_start; x <= cliprect.nMaxx; x++, sprx += sprdx)
 			{
 				INT32 sprpix = sprline[sprx];
+				if (sprpix == 0xffff)
+				{
+					mixer_layer_info const *first = &compact_nospr[0];
+					INT32 firstpix = 0;
+					for (;; first++)
+					{
+						firstpix = first->row[x];
+						if (firstpix != 0 || first->index == MIXER_LAYER_BACKGROUND)
+						{
+							firstpix &= 0x1fff;
+							break;
+						}
+					}
+					dest[x] = pal_out[(first->palbase + ((firstpix >> first->mixshift) & 0xfff0) + (firstpix & 0x0f)) & 0x3fff];
+					continue;
+				}
 				INT32 sprgroup = (sprpix >> sprgroup_shift) & sprgroup_mask;
+				if (__builtin_expect(!(group_rows_ready & (1u << sprgroup)), 0)) {
+					const INT32 glen = compact_len[sprgroup];
+					for (INT32 k = 0; k < glen; k++)
+						compact[sprgroup][k].row = layerbase[compact[sprgroup][k].index];
+					group_rows_ready |= (1u << sprgroup);
+				}
 				mixer_layer_info const *first = &compact[sprgroup][0];
 				INT32 firstpix = 0;
 				INT32 shadow = 0;
@@ -4184,8 +4437,8 @@ static void mix_all_layers(INT32 which, INT32 xoffs, const clip_struct cliprect,
 					INT32 laynum = first->index;
 					if (laynum != MIXER_LAYER_SPRITES)
 					{
-						firstpix = s32_ld16le(&layerbase[laynum][x]);
-						if ((firstpix & 0x1fff) != 0 || laynum == MIXER_LAYER_BACKGROUND || (firstpix & OPAQUE_PEN0_FLAG))
+						firstpix = first->row[x];
+						if (firstpix != 0 || laynum == MIXER_LAYER_BACKGROUND)
 						{
 							firstpix &= 0x1fff;
 							break;
@@ -4204,23 +4457,47 @@ static void mix_all_layers(INT32 which, INT32 xoffs, const clip_struct cliprect,
 						}
 					}
 				}
-				UINT16 p = s32_ld16le(&m_paletteram[(first->palbase + ((firstpix >> first->mixshift) & 0xfff0) + (firstpix & 0x0f)) & 0x3fff]);
-				UINT16 out = (UINT16)(((p & 0x001f) << 10) | (p & 0x03e0) | ((p >> 10) & 0x001f));
-				if (shadow) out = (UINT16)((out >> 1) & 0x3def);
-				dest[x] = out;
+				UINT32 pidx = (first->palbase + ((firstpix >> first->mixshift) & 0xfff0) + (firstpix & 0x0f)) & 0x3fff;
+				if (__builtin_expect(shadow != 0, 0)) {
+					UINT16 sh555 = (UINT16)((pal_rgb[pidx] >> 1) & 0x3defu);
+					dest[x] = out_rgb565 ? s32_rgb555_to_rgb565(sh555) : sh555;
+				} else {
+					dest[x] = pal_out[pidx];
+				}
 			}
 		}
 		return;
+	}
+
+	/* Build compact RGB offset + shadow LUTs (pre-shifted to output format, 0 clamp branches) */
+	UINT16 r_lut[2][3][32], g_lut[2][3][32], b_lut[2][3][32];
+	if (!all_rgb_zero) {
+		for (INT32 co = 0; co < 3; co++) {
+			for (INT32 v = 0; v < 32; v++) {
+				INT32 rv = v + rgboffs[co][0];
+				INT32 gv = v + rgboffs[co][1];
+				INT32 bv = v + rgboffs[co][2];
+				r_lut[0][co][v] = clamp_r[rv + 32];
+				g_lut[0][co][v] = clamp_g[gv + 32];
+				b_lut[0][co][v] = clamp_b[bv + 32];
+				r_lut[1][co][v] = clamp_r[(rv >> 1) + 32];
+				g_lut[1][co][v] = clamp_g[(gv >> 1) + 32];
+				b_lut[1][co][v] = clamp_b[(bv >> 1) + 32];
+			}
+		}
 	}
 
 	if (!blendenable)
 	{
-		/* Fast path: no alpha blending (RGB offsets only, with empty-row layer compaction) */
+		/* Fast path: no alpha blending (RGB offsets only, LUT clamp + embedded row ptrs + direct RGB565) */
 		mixer_layer_info compact[16][8];
+		mixer_layer_info compact_nospr[8];
+		INT32 compact_ns_len = 0;
+		INT32 compact_len[16];
 		UINT32 previous_active = ~0U;
 		for (INT32 y = cliprect.nMiny; y <= cliprect.nMaxy; y++, spry += sprdy)
 		{
-			UINT16 *dest = pTransDraw + (y * nScreenWidth) + xoffs;
+			UINT16 *dest = out_base + (y * out_stride_u16) + xoffs;
 			UINT16 *layerbase[8];
 			layerbase[MIXER_LAYER_TEXT] = get_layer_scanline(MIXER_LAYER_TEXT, y);
 			layerbase[MIXER_LAYER_NBG0] = get_layer_scanline(MIXER_LAYER_NBG0, y);
@@ -4235,6 +4512,14 @@ static void mix_all_layers(INT32 which, INT32 xoffs, const clip_struct cliprect,
 			for (INT32 layer = MIXER_LAYER_TEXT; layer <= MIXER_LAYER_BITMAP; layer++)
 				if (layerbase[layer] != solid_0000) active |= 1U << layer;
 			if (active != previous_active) {
+				INT32 out_ns = 0;
+				for (INT32 i = 0; i < 8; i++) {
+					const mixer_layer_info &src = layerorder[0][i];
+					if (src.index != MIXER_LAYER_SPRITES && (active & (1U << src.index)))
+						compact_nospr[out_ns++] = src;
+					if (src.index == MIXER_LAYER_BACKGROUND) break;
+				}
+				compact_ns_len = out_ns;
 				for (INT32 group = 0; group <= sprgroup_mask; group++) {
 					INT32 out = 0;
 					for (INT32 i = 0; i < 8; i++) {
@@ -4242,187 +4527,327 @@ static void mix_all_layers(INT32 which, INT32 xoffs, const clip_struct cliprect,
 						if (active & (1U << src.index)) compact[group][out++] = src;
 						if (src.index == MIXER_LAYER_BACKGROUND) break;
 					}
+					compact_len[group] = out;
 				}
 				previous_active = active;
 			}
+			for (INT32 i = 0; i < compact_ns_len; i++)
+				compact_nospr[i].row = layerbase[compact_nospr[i].index];
 
 			const UINT16 *sprline = layerbase[MIXER_LAYER_SPRITES];
-			for (INT32 x = cliprect.nMinx, sprx = sprx_start; x <= cliprect.nMaxx; x++, sprx += sprdx)
-			{
-				INT32 sprpix = sprline[sprx];
-				INT32 sprgroup = (sprpix >> sprgroup_shift) & sprgroup_mask;
-				mixer_layer_info const *first = &compact[sprgroup][0];
-				INT32 firstpix = 0;
-				INT32 shadow = 0;
-				for (;; first++)
+			if (sprline == solid_ffff) {
+				for (INT32 x = cliprect.nMinx; x <= cliprect.nMaxx; x++)
 				{
-					INT32 laynum = first->index;
-					if (laynum != MIXER_LAYER_SPRITES)
+					mixer_layer_info const *first = &compact_nospr[0];
+					INT32 firstpix = 0;
+					for (;; first++)
 					{
-						firstpix = s32_ld16le(&layerbase[laynum][x]);
-						if ((firstpix & 0x1fff) != 0 || laynum == MIXER_LAYER_BACKGROUND || (firstpix & OPAQUE_PEN0_FLAG))
+						firstpix = first->row[x];
+						if (firstpix != 0 || first->index == MIXER_LAYER_BACKGROUND)
 						{
 							firstpix &= 0x1fff;
 							break;
 						}
 					}
-					else
+					UINT32 c1 = pal_rgb[(first->palbase + ((firstpix >> first->mixshift) & 0xfff0) + (firstpix & 0x0f)) & 0x3fff];
+					INT32 co = first->coloroffs;
+					dest[x] = r_lut[0][co][(c1 >> 10) & 0x1f] | g_lut[0][co][(c1 >> 5) & 0x1f] | b_lut[0][co][c1 & 0x1f];
+				}
+				continue;
+			}
+
+			UINT32 group_rows_ready = 0;
+			for (INT32 x = cliprect.nMinx, sprx = sprx_start; x <= cliprect.nMaxx; x++, sprx += sprdx)
+			{
+				INT32 sprpix = sprline[sprx];
+				mixer_layer_info const *first;
+				INT32 firstpix = 0;
+				INT32 shadow = 0;
+				if (sprpix == 0xffff)
+				{
+					for (first = &compact_nospr[0]; ; first++)
 					{
-						firstpix = sprpix;
-						shadow = ~firstpix & sprshadowmask;
-						if ((firstpix & 0x7fff) != 0x7fff)
+						firstpix = first->row[x];
+						if (firstpix != 0 || first->index == MIXER_LAYER_BACKGROUND)
 						{
-							firstpix &= sprpixmask;
-							if ((firstpix & 0x7ffe) != sprshadow)
-								break;
-							shadow = 1;
+							firstpix &= 0x1fff;
+							break;
 						}
 					}
 				}
-				firstpix = s32_ld16le(&m_paletteram[(first->palbase + ((firstpix >> first->mixshift) & 0xfff0) + (firstpix & 0x0f)) & 0x3fff]);
-				INT32 const *rgbdelta = &rgboffs[first->coloroffs][0];
-				INT32 r = ((firstpix >>  0) & 0x1f) + rgbdelta[0];
-				INT32 g = ((firstpix >>  5) & 0x1f) + rgbdelta[1];
-				INT32 b = ((firstpix >> 10) & 0x1f) + rgbdelta[2];
-				if (shadow) { r >>= 1; g >>= 1; b >>= 1; }
-				if (r < 0) r = 0; else if (r > 31) r = 31;
-				if (g < 0) g = 0; else if (g > 31) g = 31;
-				if (b < 0) b = 0; else if (b > 31) b = 31;
-				dest[x] = (UINT16)((r << 10) | (g << 5) | b);
+				else
+				{
+					INT32 sprgroup = (sprpix >> sprgroup_shift) & sprgroup_mask;
+					if (__builtin_expect(!(group_rows_ready & (1u << sprgroup)), 0)) {
+						const INT32 glen = compact_len[sprgroup];
+						for (INT32 k = 0; k < glen; k++)
+							compact[sprgroup][k].row = layerbase[compact[sprgroup][k].index];
+						group_rows_ready |= (1u << sprgroup);
+					}
+					for (first = &compact[sprgroup][0]; ; first++)
+					{
+						INT32 laynum = first->index;
+						if (laynum != MIXER_LAYER_SPRITES)
+						{
+							firstpix = first->row[x];
+							if (firstpix != 0 || laynum == MIXER_LAYER_BACKGROUND)
+							{
+								firstpix &= 0x1fff;
+								break;
+							}
+						}
+						else
+						{
+							firstpix = sprpix;
+							shadow = ~firstpix & sprshadowmask;
+							if ((firstpix & 0x7fff) != 0x7fff)
+							{
+								firstpix &= sprpixmask;
+								if ((firstpix & 0x7ffe) != sprshadow)
+									break;
+								shadow = 1;
+							}
+						}
+					}
+				}
+				UINT32 c1 = pal_rgb[(first->palbase + ((firstpix >> first->mixshift) & 0xfff0) + (firstpix & 0x0f)) & 0x3fff];
+				INT32 co = first->coloroffs;
+				INT32 sh = (shadow != 0) ? 1 : 0;
+				dest[x] = r_lut[sh][co][(c1 >> 10) & 0x1f] | g_lut[sh][co][(c1 >> 5) & 0x1f] | b_lut[sh][co][c1 & 0x1f];
 			}
 		}
 		return;
 	}
 
-	/* loop over rows */
+	/* Alpha-blended path */
 	mixer_layer_info compact[16][8];
+	mixer_layer_info compact_nospr[8];
+	INT32 compact_ns_len = 0;
+	INT32 compact_len[16];
 	UINT32 previous_active = ~0U;
-	const INT32 m1 = 7 - blendfactor;
-	const INT32 m2 = blendfactor + 1;
-	for (INT32 y = cliprect.nMiny; y <= cliprect.nMaxy; y++, spry += sprdy)
+	const UINT32 m1 = (UINT32)(7 - blendfactor);
+	const UINT32 m2 = (UINT32)(blendfactor + 1);
+
+	if (all_rgb_zero)
 	{
-		UINT16 *dest = pTransDraw + (y * nScreenWidth) + xoffs;
-		UINT16 *layerbase[8];
+		/* SWAR fast path: alpha blending with zero RGB offsets (embedded row ptrs + whole-line no-sprite + direct RGB565) */
+		for (INT32 y = cliprect.nMiny; y <= cliprect.nMaxy; y++, spry += sprdy)
+		{
+			UINT16 *dest = out_base + (y * out_stride_u16) + xoffs;
+			UINT16 *layerbase[8];
+			layerbase[MIXER_LAYER_TEXT] = get_layer_scanline(MIXER_LAYER_TEXT, y);
+			layerbase[MIXER_LAYER_NBG0] = get_layer_scanline(MIXER_LAYER_NBG0, y);
+			layerbase[MIXER_LAYER_NBG1] = get_layer_scanline(MIXER_LAYER_NBG1, y);
+			layerbase[MIXER_LAYER_NBG2] = get_layer_scanline(MIXER_LAYER_NBG2, y);
+			layerbase[MIXER_LAYER_NBG3] = get_layer_scanline(MIXER_LAYER_NBG3, y);
+			layerbase[MIXER_LAYER_BITMAP] = get_layer_scanline(MIXER_LAYER_BITMAP, y);
+			layerbase[MIXER_LAYER_SPRITES] = get_layer_scanline(which ? MIXER_LAYER_MULTISPR : MIXER_LAYER_SPRITES, spry);
+			layerbase[MIXER_LAYER_BACKGROUND] = get_layer_scanline(MIXER_LAYER_BACKGROUND, y);
 
-		/* get the starting address for each layer */
-		layerbase[MIXER_LAYER_TEXT] = get_layer_scanline(MIXER_LAYER_TEXT, y);
-		layerbase[MIXER_LAYER_NBG0] = get_layer_scanline(MIXER_LAYER_NBG0, y);
-		layerbase[MIXER_LAYER_NBG1] = get_layer_scanline(MIXER_LAYER_NBG1, y);
-		layerbase[MIXER_LAYER_NBG2] = get_layer_scanline(MIXER_LAYER_NBG2, y);
-		layerbase[MIXER_LAYER_NBG3] = get_layer_scanline(MIXER_LAYER_NBG3, y);
-		layerbase[MIXER_LAYER_BITMAP] = get_layer_scanline(MIXER_LAYER_BITMAP, y);
-		layerbase[MIXER_LAYER_SPRITES] = get_layer_scanline(which ? MIXER_LAYER_MULTISPR : MIXER_LAYER_SPRITES, spry); // works ok instead of swap?
-		layerbase[MIXER_LAYER_BACKGROUND] = get_layer_scanline(MIXER_LAYER_BACKGROUND, y);
-
-		/* Remove transparent zero-row layers & clear dead blendmasks before pixel loop */
-		UINT32 active = (1U << MIXER_LAYER_SPRITES) | (1U << MIXER_LAYER_BACKGROUND);
-		for (INT32 layer = MIXER_LAYER_TEXT; layer <= MIXER_LAYER_BITMAP; layer++)
-			if (layerbase[layer] != solid_0000) active |= 1U << layer;
-		if (active != previous_active) {
-			for (INT32 group = 0; group <= sprgroup_mask; group++) {
-				INT32 out = 0;
+			UINT32 active = (1U << MIXER_LAYER_SPRITES) | (1U << MIXER_LAYER_BACKGROUND);
+			for (INT32 layer = MIXER_LAYER_TEXT; layer <= MIXER_LAYER_BITMAP; layer++)
+				if (layerbase[layer] != solid_0000) active |= 1U << layer;
+			if (active != previous_active) {
+				INT32 out_ns = 0;
 				for (INT32 i = 0; i < 8; i++) {
-					const mixer_layer_info &src = layerorder[group][i];
-					if (active & (1U << src.index)) compact[group][out++] = src;
+					const mixer_layer_info &src = layerorder[0][i];
+					if (src.index != MIXER_LAYER_SPRITES && (active & (1U << src.index)))
+						compact_nospr[out_ns++] = src;
 					if (src.index == MIXER_LAYER_BACKGROUND) break;
 				}
-				UINT32 below = 0;
-				for (INT32 i = out - 1; i >= 0; i--) {
-					mixer_layer_info &l = compact[group][i];
-					l.blend_no_sprites = (below & l.blendmask & ~(1U << MIXER_LAYER_SPRITES)) != 0;
-					if (!(below & ((1U << MIXER_LAYER_SPRITES) | l.blendmask)))
-						l.blendmask = 0;
-					below |= 1U << l.index;
+				compact_ns_len = out_ns;
+				UINT32 below_ns = 0;
+				for (INT32 i = out_ns - 1; i >= 0; i--) {
+					mixer_layer_info &l = compact_nospr[i];
+					l.blendmask &= (UINT8)~(1U << MIXER_LAYER_SPRITES);
+					if (!(below_ns & l.blendmask)) l.blendmask = 0;
+					below_ns |= 1U << l.index;
 				}
-			}
-			previous_active = active;
-		}
-
-		const UINT16 *sprline = layerbase[MIXER_LAYER_SPRITES];
-
-		/* loop over columns */
-		for (INT32 x = cliprect.nMinx, sprx = sprx_start; x <= cliprect.nMaxx; x++, sprx += sprdx)
-		{
-			mixer_layer_info const *first;
-			INT32 laynum, firstpix;
-			INT32 shadow = 0;
-
-			/* first grab the current sprite pixel and determine the group */
-			INT32 sprpix = sprline[sprx];
-			INT32 sprgroup = (sprpix >> sprgroup_shift) & sprgroup_mask;
-
-			/* now scan the compacted layers to find the topmost non-transparent pixel */
-			for (first = &compact[sprgroup][0]; ; first++)
-			{
-				laynum = first->index;
-
-				/* non-sprite layers are treated similarly */
-				if (laynum != MIXER_LAYER_SPRITES)
-				{
-					firstpix = s32_ld16le(&layerbase[laynum][x]);
-					if ((firstpix & 0x1fff) != 0 || laynum == MIXER_LAYER_BACKGROUND || (firstpix & OPAQUE_PEN0_FLAG))
-					{
-						firstpix &= 0x1fff;
-						break;
+				for (INT32 group = 0; group <= sprgroup_mask; group++) {
+					INT32 out = 0;
+					for (INT32 i = 0; i < 8; i++) {
+						const mixer_layer_info &src = layerorder[group][i];
+						if (active & (1U << src.index)) compact[group][out++] = src;
+						if (src.index == MIXER_LAYER_BACKGROUND) break;
+					}
+					compact_len[group] = out;
+					UINT32 below = 0;
+					for (INT32 i = out - 1; i >= 0; i--) {
+						mixer_layer_info &l = compact[group][i];
+						l.blend_no_sprites = (below & l.blendmask & ~(1U << MIXER_LAYER_SPRITES)) != 0;
+						if (!(below & ((1U << MIXER_LAYER_SPRITES) | l.blendmask)))
+							l.blendmask = 0;
+						below |= 1U << l.index;
 					}
 				}
+				previous_active = active;
+			}
+			for (INT32 i = 0; i < compact_ns_len; i++)
+				compact_nospr[i].row = layerbase[compact_nospr[i].index];
 
-				/* sprite layers are special */
-				else
+			const UINT16 *sprline = layerbase[MIXER_LAYER_SPRITES];
+			if (sprline == solid_ffff) {
+				for (INT32 x = cliprect.nMinx; x <= cliprect.nMaxx; x++)
 				{
-					firstpix = sprpix;
-					shadow = ~firstpix & sprshadowmask;
-					if ((firstpix & 0x7fff) != 0x7fff)
+					mixer_layer_info const *first = &compact_nospr[0];
+					INT32 firstpix = 0;
+					for (;; first++)
 					{
-						firstpix &= sprpixmask;
-						if ((firstpix & 0x7ffe) != sprshadow)
+						firstpix = first->row[x];
+						if (firstpix != 0 || first->index == MIXER_LAYER_BACKGROUND)
+						{
+							firstpix &= 0x1fff;
 							break;
-						shadow = 1;
+						}
 					}
-				}
-			}
-
-			/* adjust the first pixel */
-			firstpix = s32_ld16le(&m_paletteram[(first->palbase + ((firstpix >> first->mixshift) & 0xfff0) + (firstpix & 0x0f)) & 0x3fff]);
-
-			/* 0xffff is an absent sprite with no shadow effect; skip second search when no tile/backdrop can blend */
-			const INT32 do_blend = first->blendmask && (first->blend_no_sprites || sprpix != 0xffff);
-
-			/* compute R, G, B */
-			INT32 const *rgbdelta = &rgboffs[first->coloroffs][0];
-			if (!do_blend && (all_rgb_zero || !(rgbdelta[0] | rgbdelta[1] | rgbdelta[2])))
-			{
-				if (shadow) firstpix = (firstpix >> 1) & 0x3def;
-				dest[x] = (UINT16)(((firstpix & 0x001f) << 10) | (firstpix & 0x03e0) | ((firstpix >> 10) & 0x001f));
-				continue;
-			}
-			INT32 r = ((firstpix >>  0) & 0x1f) + rgbdelta[0];
-			INT32 g = ((firstpix >>  5) & 0x1f) + rgbdelta[1];
-			INT32 b = ((firstpix >> 10) & 0x1f) + rgbdelta[2];
-
-			/* if there are potential blends, keep looking */
-			if (do_blend)
-			{
-				mixer_layer_info const *second;
-				INT32 secondpix;
-
-				/* now scan the layers to find the topmost non-transparent pixel */
-				for (second = first + 1; ; second++)
-				{
-					laynum = second->index;
-
-					/* non-sprite layers are treated similarly */
-					if (laynum != MIXER_LAYER_SPRITES)
+					UINT32 pidx1 = (first->palbase + ((firstpix >> first->mixshift) & 0xfff0) + (firstpix & 0x0f)) & 0x3fff;
+					if (!first->blendmask)
 					{
-						secondpix = s32_ld16le(&layerbase[laynum][x]);
-						if ((secondpix & 0x1fff) != 0 || laynum == MIXER_LAYER_BACKGROUND || (secondpix & OPAQUE_PEN0_FLAG))
+						dest[x] = pal_out[pidx1];
+						continue;
+					}
+					mixer_layer_info const *second = first + 1;
+					INT32 laynum, secondpix;
+					for (;; second++)
+					{
+						laynum = second->index;
+						secondpix = second->row[x];
+						if (secondpix != 0 || laynum == MIXER_LAYER_BACKGROUND)
 						{
 							secondpix &= 0x1fff;
 							break;
 						}
 					}
+					if (first->blendmask & (1 << laynum))
+					{
+						UINT32 c1 = pal_rgb[pidx1];
+						UINT32 c2 = pal_rgb[(second->palbase + ((secondpix >> second->mixshift) & 0xfff0) + (secondpix & 0x0f)) & 0x3fff];
+						UINT32 p1 = (c1 & 0x7c1fu) | ((c1 & 0x03e0u) << 16);
+						UINT32 p2 = (c2 & 0x7c1fu) | ((c2 & 0x03e0u) << 16);
+						UINT32 res = (p1 * m1 + p2 * m2) >> 3;
+						UINT16 out555 = (UINT16)((res & 0x7c1fu) | ((res >> 16) & 0x03e0u));
+						dest[x] = out_rgb565 ? s32_rgb555_to_rgb565(out555) : out555;
+					}
+					else
+					{
+						dest[x] = pal_out[pidx1];
+					}
+				}
+				continue;
+			}
 
-					/* sprite layers are special */
+			UINT32 group_rows_ready = 0;
+			for (INT32 x = cliprect.nMinx, sprx = sprx_start; x <= cliprect.nMaxx; x++, sprx += sprdx)
+			{
+				INT32 sprpix = sprline[sprx];
+				if (sprpix == 0xffff)
+				{
+					mixer_layer_info const *first = &compact_nospr[0];
+					INT32 firstpix = 0;
+					for (;; first++)
+					{
+						firstpix = first->row[x];
+						if (firstpix != 0 || first->index == MIXER_LAYER_BACKGROUND)
+						{
+							firstpix &= 0x1fff;
+							break;
+						}
+					}
+					UINT32 pidx1 = (first->palbase + ((firstpix >> first->mixshift) & 0xfff0) + (firstpix & 0x0f)) & 0x3fff;
+					if (!first->blendmask)
+					{
+						dest[x] = pal_out[pidx1];
+						continue;
+					}
+					mixer_layer_info const *second = first + 1;
+					INT32 laynum, secondpix;
+					for (;; second++)
+					{
+						laynum = second->index;
+						secondpix = second->row[x];
+						if (secondpix != 0 || laynum == MIXER_LAYER_BACKGROUND)
+						{
+							secondpix &= 0x1fff;
+							break;
+						}
+					}
+					if (first->blendmask & (1 << laynum))
+					{
+						UINT32 c1 = pal_rgb[pidx1];
+						UINT32 c2 = pal_rgb[(second->palbase + ((secondpix >> second->mixshift) & 0xfff0) + (secondpix & 0x0f)) & 0x3fff];
+						UINT32 p1 = (c1 & 0x7c1fu) | ((c1 & 0x03e0u) << 16);
+						UINT32 p2 = (c2 & 0x7c1fu) | ((c2 & 0x03e0u) << 16);
+						UINT32 res = (p1 * m1 + p2 * m2) >> 3;
+						UINT16 out555 = (UINT16)((res & 0x7c1fu) | ((res >> 16) & 0x03e0u));
+						dest[x] = out_rgb565 ? s32_rgb555_to_rgb565(out555) : out555;
+					}
+					else
+					{
+						dest[x] = pal_out[pidx1];
+					}
+					continue;
+				}
+
+				INT32 sprgroup = (sprpix >> sprgroup_shift) & sprgroup_mask;
+				if (__builtin_expect(!(group_rows_ready & (1u << sprgroup)), 0)) {
+					const INT32 glen = compact_len[sprgroup];
+					for (INT32 k = 0; k < glen; k++)
+						compact[sprgroup][k].row = layerbase[compact[sprgroup][k].index];
+					group_rows_ready |= (1u << sprgroup);
+				}
+				mixer_layer_info const *first = &compact[sprgroup][0];
+				INT32 laynum, firstpix = 0;
+				INT32 shadow = 0;
+				for (;; first++)
+				{
+					laynum = first->index;
+					if (laynum != MIXER_LAYER_SPRITES)
+					{
+						firstpix = first->row[x];
+						if (firstpix != 0 || laynum == MIXER_LAYER_BACKGROUND)
+						{
+							firstpix &= 0x1fff;
+							break;
+						}
+					}
+					else
+					{
+						firstpix = sprpix;
+						shadow = ~firstpix & sprshadowmask;
+						if ((firstpix & 0x7fff) != 0x7fff)
+						{
+							firstpix &= sprpixmask;
+							if ((firstpix & 0x7ffe) != sprshadow)
+								break;
+							shadow = 1;
+						}
+					}
+				}
+				UINT32 pidx1 = (first->palbase + ((firstpix >> first->mixshift) & 0xfff0) + (firstpix & 0x0f)) & 0x3fff;
+				if (!first->blendmask)
+				{
+					if (__builtin_expect(shadow != 0, 0)) {
+						UINT16 sh555 = (UINT16)((pal_rgb[pidx1] >> 1) & 0x3defu);
+						dest[x] = out_rgb565 ? s32_rgb555_to_rgb565(sh555) : sh555;
+					} else {
+						dest[x] = pal_out[pidx1];
+					}
+					continue;
+				}
+				mixer_layer_info const *second = first + 1;
+				INT32 secondpix = 0;
+				for (;; second++)
+				{
+					laynum = second->index;
+					if (laynum != MIXER_LAYER_SPRITES)
+					{
+						secondpix = second->row[x];
+						if (secondpix != 0 || laynum == MIXER_LAYER_BACKGROUND)
+						{
+							secondpix &= 0x1fff;
+							break;
+						}
+					}
 					else
 					{
 						secondpix = sprpix;
@@ -4436,45 +4861,267 @@ static void mix_all_layers(INT32 which, INT32 xoffs, const clip_struct cliprect,
 						}
 					}
 				}
-
-				/* are we blending with that layer? */
+				UINT16 out555 = pal_rgb[pidx1];
 				if ((first->blendmask & (1 << laynum)) &&
 					(laynum != MIXER_LAYER_SPRITES || (first->sprblendmask & (1 << sprgroup))))
 				{
-					/* adjust the second pixel */
-					secondpix = s32_ld16le(&m_paletteram[(second->palbase + ((secondpix >> second->mixshift) & 0xfff0) + (secondpix & 0x0f)) & 0x3fff]);
+					UINT32 c1 = out555;
+					UINT32 c2 = pal_rgb[(second->palbase + ((secondpix >> second->mixshift) & 0xfff0) + (secondpix & 0x0f)) & 0x3fff];
+					UINT32 p1 = (c1 & 0x7c1fu) | ((c1 & 0x03e0u) << 16);
+					UINT32 p2 = (c2 & 0x7c1fu) | ((c2 & 0x03e0u) << 16);
+					UINT32 res = (p1 * m1 + p2 * m2) >> 3;
+					out555 = (UINT16)((res & 0x7c1fu) | ((res >> 16) & 0x03e0u));
+				}
+				if (shadow) out555 = (UINT16)((out555 >> 1) & 0x3defu);
+				dest[x] = out_rgb565 ? s32_rgb555_to_rgb565(out555) : out555;
+			}
+		}
+		return;
+	}
 
-					/* compute first RGB */
-					r *= m1;
-					g *= m1;
-					b *= m1;
+	/* General alpha-blended path with non-zero RGB offsets (LUT clamp + embedded row ptrs + direct RGB565) */
+	for (INT32 y = cliprect.nMiny; y <= cliprect.nMaxy; y++, spry += sprdy)
+	{
+		UINT16 *dest = out_base + (y * out_stride_u16) + xoffs;
+		UINT16 *layerbase[8];
 
-					/* add in second RGB */
-					rgbdelta = &rgboffs[second->coloroffs][0];
-					r += (((secondpix >>  0) & 0x1f) + rgbdelta[0]) * m2;
-					g += (((secondpix >>  5) & 0x1f) + rgbdelta[1]) * m2;
-					b += (((secondpix >> 10) & 0x1f) + rgbdelta[2]) * m2;
+		/* get the starting address for each layer */
+		layerbase[MIXER_LAYER_TEXT] = get_layer_scanline(MIXER_LAYER_TEXT, y);
+		layerbase[MIXER_LAYER_NBG0] = get_layer_scanline(MIXER_LAYER_NBG0, y);
+		layerbase[MIXER_LAYER_NBG1] = get_layer_scanline(MIXER_LAYER_NBG1, y);
+		layerbase[MIXER_LAYER_NBG2] = get_layer_scanline(MIXER_LAYER_NBG2, y);
+		layerbase[MIXER_LAYER_NBG3] = get_layer_scanline(MIXER_LAYER_NBG3, y);
+		layerbase[MIXER_LAYER_BITMAP] = get_layer_scanline(MIXER_LAYER_BITMAP, y);
+		layerbase[MIXER_LAYER_SPRITES] = get_layer_scanline(which ? MIXER_LAYER_MULTISPR : MIXER_LAYER_SPRITES, spry);
+		layerbase[MIXER_LAYER_BACKGROUND] = get_layer_scanline(MIXER_LAYER_BACKGROUND, y);
 
-					/* shift off the extra bits */
-					r >>= 3;
-					g >>= 3;
-					b >>= 3;
+		/* Remove transparent zero-row layers & clear dead blendmasks before pixel loop */
+		UINT32 active = (1U << MIXER_LAYER_SPRITES) | (1U << MIXER_LAYER_BACKGROUND);
+		for (INT32 layer = MIXER_LAYER_TEXT; layer <= MIXER_LAYER_BITMAP; layer++)
+			if (layerbase[layer] != solid_0000) active |= 1U << layer;
+		if (active != previous_active) {
+			INT32 out_ns = 0;
+			for (INT32 i = 0; i < 8; i++) {
+				const mixer_layer_info &src = layerorder[0][i];
+				if (src.index != MIXER_LAYER_SPRITES && (active & (1U << src.index)))
+					compact_nospr[out_ns++] = src;
+				if (src.index == MIXER_LAYER_BACKGROUND) break;
+			}
+			compact_ns_len = out_ns;
+			UINT32 below_ns = 0;
+			for (INT32 i = out_ns - 1; i >= 0; i--) {
+				mixer_layer_info &l = compact_nospr[i];
+				l.blendmask &= (UINT8)~(1U << MIXER_LAYER_SPRITES);
+				if (!(below_ns & l.blendmask)) l.blendmask = 0;
+				below_ns |= 1U << l.index;
+			}
+			for (INT32 group = 0; group <= sprgroup_mask; group++) {
+				INT32 out = 0;
+				for (INT32 i = 0; i < 8; i++) {
+					const mixer_layer_info &src = layerorder[group][i];
+					if (active & (1U << src.index)) compact[group][out++] = src;
+					if (src.index == MIXER_LAYER_BACKGROUND) break;
+				}
+				compact_len[group] = out;
+				UINT32 below = 0;
+				for (INT32 i = out - 1; i >= 0; i--) {
+					mixer_layer_info &l = compact[group][i];
+					l.blend_no_sprites = (below & l.blendmask & ~(1U << MIXER_LAYER_SPRITES)) != 0;
+					if (!(below & ((1U << MIXER_LAYER_SPRITES) | l.blendmask)))
+						l.blendmask = 0;
+					below |= 1U << l.index;
+				}
+			}
+			previous_active = active;
+		}
+		for (INT32 i = 0; i < compact_ns_len; i++)
+			compact_nospr[i].row = layerbase[compact_nospr[i].index];
+
+		const UINT16 *sprline = layerbase[MIXER_LAYER_SPRITES];
+		if (sprline == solid_ffff) {
+			for (INT32 x = cliprect.nMinx; x <= cliprect.nMaxx; x++)
+			{
+				mixer_layer_info const *first = &compact_nospr[0];
+				INT32 firstpix = 0;
+				for (;; first++)
+				{
+					firstpix = first->row[x];
+					if (firstpix != 0 || first->index == MIXER_LAYER_BACKGROUND)
+					{
+						firstpix &= 0x1fff;
+						break;
+					}
+				}
+				UINT32 c1 = pal_rgb[(first->palbase + ((firstpix >> first->mixshift) & 0xfff0) + (firstpix & 0x0f)) & 0x3fff];
+				INT32 co1 = first->coloroffs;
+				if (!first->blendmask)
+				{
+					dest[x] = r_lut[0][co1][(c1 >> 10) & 0x1f] | g_lut[0][co1][(c1 >> 5) & 0x1f] | b_lut[0][co1][c1 & 0x1f];
+					continue;
+				}
+				mixer_layer_info const *second = first + 1;
+				INT32 laynum, secondpix;
+				for (;; second++)
+				{
+					laynum = second->index;
+					secondpix = second->row[x];
+					if (secondpix != 0 || laynum == MIXER_LAYER_BACKGROUND)
+					{
+						secondpix &= 0x1fff;
+						break;
+					}
+				}
+				if (first->blendmask & (1 << laynum))
+				{
+					UINT32 c2 = pal_rgb[(second->palbase + ((secondpix >> second->mixshift) & 0xfff0) + (secondpix & 0x0f)) & 0x3fff];
+					INT32 const *d1 = &rgboffs[co1][0];
+					INT32 const *d2 = &rgboffs[second->coloroffs][0];
+					INT32 r = ((((INT32)((c1 >> 10) & 0x1f) + d1[0]) * (INT32)m1) + (((INT32)((c2 >> 10) & 0x1f) + d2[0]) * (INT32)m2)) >> 3;
+					INT32 g = ((((INT32)((c1 >>  5) & 0x1f) + d1[1]) * (INT32)m1) + (((INT32)((c2 >>  5) & 0x1f) + d2[1]) * (INT32)m2)) >> 3;
+					INT32 b = ((((INT32)((c1 >>  0) & 0x1f) + d1[2]) * (INT32)m1) + (((INT32)((c2 >>  0) & 0x1f) + d2[2]) * (INT32)m2)) >> 3;
+					dest[x] = clamp_r[r + 32] | clamp_g[g + 32] | clamp_b[b + 32];
+				}
+				else
+				{
+					dest[x] = r_lut[0][co1][(c1 >> 10) & 0x1f] | g_lut[0][co1][(c1 >> 5) & 0x1f] | b_lut[0][co1][c1 & 0x1f];
+				}
+			}
+			continue;
+		}
+
+		UINT32 group_rows_ready = 0;
+		/* loop over columns */
+		for (INT32 x = cliprect.nMinx, sprx = sprx_start; x <= cliprect.nMaxx; x++, sprx += sprdx)
+		{
+			mixer_layer_info const *first;
+			INT32 laynum, firstpix;
+			INT32 shadow = 0;
+
+			/* first grab the current sprite pixel and determine the group */
+			INT32 sprpix = sprline[sprx];
+			INT32 sprgroup = 0;
+
+			if (sprpix == 0xffff)
+			{
+				for (first = &compact_nospr[0]; ; first++)
+				{
+					laynum = first->index;
+					firstpix = first->row[x];
+					if (firstpix != 0 || laynum == MIXER_LAYER_BACKGROUND)
+					{
+						firstpix &= 0x1fff;
+						break;
+					}
+				}
+			}
+			else
+			{
+				sprgroup = (sprpix >> sprgroup_shift) & sprgroup_mask;
+				if (__builtin_expect(!(group_rows_ready & (1u << sprgroup)), 0)) {
+					const INT32 glen = compact_len[sprgroup];
+					for (INT32 k = 0; k < glen; k++)
+						compact[sprgroup][k].row = layerbase[compact[sprgroup][k].index];
+					group_rows_ready |= (1u << sprgroup);
+				}
+				for (first = &compact[sprgroup][0]; ; first++)
+				{
+					laynum = first->index;
+					if (laynum != MIXER_LAYER_SPRITES)
+					{
+						firstpix = first->row[x];
+						if (firstpix != 0 || laynum == MIXER_LAYER_BACKGROUND)
+						{
+							firstpix &= 0x1fff;
+							break;
+						}
+					}
+					else
+					{
+						firstpix = sprpix;
+						shadow = ~firstpix & sprshadowmask;
+						if ((firstpix & 0x7fff) != 0x7fff)
+						{
+							firstpix &= sprpixmask;
+							if ((firstpix & 0x7ffe) != sprshadow)
+								break;
+							shadow = 1;
+						}
+					}
 				}
 			}
 
-			/* apply shadow/hilight */
-			if (shadow)
+			UINT32 c1 = pal_rgb[(first->palbase + ((firstpix >> first->mixshift) & 0xfff0) + (firstpix & 0x0f)) & 0x3fff];
+			const INT32 do_blend = (sprpix == 0xffff) ? (first->blendmask != 0) : (first->blendmask && (first->blend_no_sprites || sprpix != 0xffff));
+			INT32 co1 = first->coloroffs;
+
+			if (!do_blend)
 			{
-				r >>= 1;
-				g >>= 1;
-				b >>= 1;
+				INT32 sh = (shadow != 0) ? 1 : 0;
+				dest[x] = r_lut[sh][co1][(c1 >> 10) & 0x1f] | g_lut[sh][co1][(c1 >> 5) & 0x1f] | b_lut[sh][co1][c1 & 0x1f];
+				continue;
 			}
 
-			/* clamp and combine */
-			if (r < 0) r = 0; else if (r > 31) r = 31;
-			if (g < 0) g = 0; else if (g > 31) g = 31;
-			if (b < 0) b = 0; else if (b > 31) b = 31;
-			dest[x] = (UINT16)((r << 10) | (g << 5) | b);
+			mixer_layer_info const *second;
+			INT32 secondpix;
+			if (sprpix == 0xffff)
+			{
+				for (second = first + 1; ; second++)
+				{
+					laynum = second->index;
+					secondpix = second->row[x];
+					if (secondpix != 0 || laynum == MIXER_LAYER_BACKGROUND)
+					{
+						secondpix &= 0x1fff;
+						break;
+					}
+				}
+			}
+			else
+			{
+				for (second = first + 1; ; second++)
+				{
+					laynum = second->index;
+					if (laynum != MIXER_LAYER_SPRITES)
+					{
+						secondpix = second->row[x];
+						if (secondpix != 0 || laynum == MIXER_LAYER_BACKGROUND)
+						{
+							secondpix &= 0x1fff;
+							break;
+						}
+					}
+					else
+					{
+						secondpix = sprpix;
+						shadow = ~secondpix & sprshadowmask;
+						if ((secondpix & 0x7fff) != 0x7fff)
+						{
+							secondpix &= sprpixmask;
+							if ((secondpix & 0x7ffe) != sprshadow)
+								break;
+							shadow = 1;
+						}
+					}
+				}
+			}
+
+			if ((first->blendmask & (1 << laynum)) &&
+				(laynum != MIXER_LAYER_SPRITES || (first->sprblendmask & (1 << sprgroup))))
+			{
+				UINT32 c2 = pal_rgb[(second->palbase + ((secondpix >> second->mixshift) & 0xfff0) + (secondpix & 0x0f)) & 0x3fff];
+				INT32 const *d1 = &rgboffs[co1][0];
+				INT32 const *d2 = &rgboffs[second->coloroffs][0];
+				INT32 r = ((((INT32)((c1 >> 10) & 0x1f) + d1[0]) * (INT32)m1) + (((INT32)((c2 >> 10) & 0x1f) + d2[0]) * (INT32)m2)) >> 3;
+				INT32 g = ((((INT32)((c1 >>  5) & 0x1f) + d1[1]) * (INT32)m1) + (((INT32)((c2 >>  5) & 0x1f) + d2[1]) * (INT32)m2)) >> 3;
+				INT32 b = ((((INT32)((c1 >>  0) & 0x1f) + d1[2]) * (INT32)m1) + (((INT32)((c2 >>  0) & 0x1f) + d2[2]) * (INT32)m2)) >> 3;
+				if (shadow) { r >>= 1; g >>= 1; b >>= 1; }
+				dest[x] = clamp_r[r + 32] | clamp_g[g + 32] | clamp_b[b + 32];
+			}
+			else
+			{
+				INT32 sh = (shadow != 0) ? 1 : 0;
+				dest[x] = r_lut[sh][co1][(c1 >> 10) & 0x1f] | g_lut[sh][co1][(c1 >> 5) & 0x1f] | b_lut[sh][co1][c1 & 0x1f];
+			}
 		}
 	}
 
@@ -4487,7 +5134,7 @@ static void mix_all_layers(INT32 which, INT32 xoffs, const clip_struct cliprect,
 //	}
 }
 
-static void draw_screen(INT32 which)
+static void draw_screen(INT32 which, bool direct565 = false)
 {
 	clip_struct cliprect;
 	cliprect.nMinx = 0;
@@ -4495,14 +5142,26 @@ static void draw_screen(INT32 which)
 	cliprect.nMiny = 0;
 	cliprect.nMaxy = nScreenHeight - 1;
 
-	BurnTransferClear(0);
-
 	if (!system32_displayenable[which]) {
+		if (direct565) {
+			for (INT32 y = 0; y < nScreenHeight; y++)
+				memset(pBurnDraw + y * nBurnPitch, 0, (size_t)nScreenWidth * 2u);
+		} else {
+			BurnTransferClear(0);
+		}
 		return;
 	}
 
+	if (!direct565 && nScreenWidth >= 640) {
+		BurnTransferClear(0);
+	}
+
 	UINT16 enablemask = update_tilemaps(cliprect);
-	mix_all_layers(which, 0, cliprect, enablemask);
+	if (direct565) {
+		mix_all_layers(which, 0, cliprect, enablemask, (UINT16 *)pBurnDraw, nBurnPitch >> 1, true);
+	} else {
+		mix_all_layers(which, 0, cliprect, enablemask, pTransDraw, nScreenWidth, false);
+	}
 }
 
 static INT32 SingleScreenModeChangeCheck()
@@ -4548,13 +5207,23 @@ static INT32 DrvDraw()
 		return 1; // if mode changed, don't draw this time around
 	}
 
-	draw_screen(0);
+	const bool direct565 = (nBurnBpp == 2 && pBurnDraw != NULL && !screen_vflip &&
+		BurnHighCol(0xFF, 0xFF, 0xFF, 0) == 0xFFFFu &&
+		BurnHighCol(0xFF, 0x00, 0x00, 0) == 0xF800u &&
+		BurnHighCol(0x00, 0xFF, 0x00, 0) == 0x07E0u &&
+		BurnHighCol(0x00, 0x00, 0xFF, 0) == 0x001Fu);
 
-	if (screen_vflip) {
-		BurnTransferFlip(0, 1);
+	draw_screen(0, direct565);
+
+	if (direct565) {
+		pBurnDrvPalette = DrvPalette;
+	} else {
+		if (screen_vflip) {
+			BurnTransferFlip(0, 1);
+		}
+
+		BurnTransferCopy(DrvPalette);
 	}
-
-	BurnTransferCopy(DrvPalette);
 
 	if (is_slipstrm || is_radr) {
 		BurnShiftRenderDoubleSize();
@@ -4920,6 +5589,8 @@ static INT32 DrvScan(INT32 nAction, INT32 *pnMin)
 	}
 
 	if (nAction & ACB_WRITE) {
+		s32_rebuild_pal_rgb();
+
 		ZetOpen(0);
 		ZetMapMemory(DrvZ80ROM + sound_bank * 0x2000, 0xa000, 0xbfff, MAP_ROM);
 		ZetClose();
