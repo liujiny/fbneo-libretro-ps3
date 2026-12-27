@@ -15,6 +15,7 @@ UINT8 *CpsRom =NULL; UINT32 nCpsRomLen =0; // Program Rom (as in rom)
 UINT8 *CpsCode=NULL; UINT32 nCpsCodeLen=0; // Program Rom (decrypted)
 UINT8 *CpsZRom=NULL; UINT32 nCpsZRomLen=0; // Z80 Roms
 INT8 *CpsQSam=NULL; UINT32 nCpsQSamLen=0;	// QSound Sample Roms
+INT32 Cps2QSndNoByteswap = 0;	// set by drivers whose QSound sample ROMs are 8-bit EPROMs
 UINT8 *CpsAd  =NULL; UINT32 nCpsAdLen  =0; // ADPCM Data
 UINT8 *CpsStar=NULL;
 UINT8 *CpsKey=NULL; UINT32 nCpsKeyLen = 0;
@@ -2142,7 +2143,9 @@ static INT32 CpsGetROMs(bool bLoad)
 		if ((ri.nType & 0x0f) == CPS2_QSND) {
 			if (bLoad) {
 				BurnLoadRom(CpsQSamLoad, i, 1);
-				if (Cps2Turbo == 0) {
+				// SSF2's sample data is on 8-bit EPROMs (ssf.q01-q08), not the 16-bit
+				// mask ROMs every later CPS2 game uses, so it must not be byteswapped.
+				if (Cps2Turbo == 0 && !Cps2QSndNoByteswap) {
 					BurnByteswap(CpsQSamLoad, ri.nLen);
 				}
 				CpsQSamLoad += ri.nLen;
@@ -2351,6 +2354,7 @@ INT32 CpsExit()
 	nCpsCodeLen = nCpsRomLen = nCpsGfxLen = nCpsZRomLen = nCpsQSamLen = nCpsAdLen = nCpsKeyLen = 0;
 	CpsRom = CpsZRom = CpsAd = CpsStar = NULL;
 	CpsQSam = NULL;
+	Cps2QSndNoByteswap = 0;
 	CpsKey = NULL;
 
 	// All Memory is allocated to this (this is the only one we can free)

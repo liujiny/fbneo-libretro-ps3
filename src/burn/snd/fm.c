@@ -3196,7 +3196,7 @@ static void YM2608_postload(void)
 				OPNWriteReg(&F2608->OPN,r|0x100,F2608->REGS[r|0x100]);
 			}
 		/* FB / CONNECT , L / R / AMS / PMS */
-		for(r=0xb0;r<0xb6;r++)
+		for(r=0xb0;r<0xb7;r++)
 			if((r&3) != 3)
 			{
 				OPNWriteReg(&F2608->OPN,r,F2608->REGS[r]);
@@ -3934,7 +3934,7 @@ static void YM2610_postload(void)
 				OPNWriteReg(&F2610->OPN,r|0x100,F2610->REGS[r|0x100]);
 			}
 		/* FB / CONNECT , L / R / AMS / PMS */
-		for(r=0xb0;r<0xb6;r++)
+		for(r=0xb0;r<0xb7;r++)
 			if((r&3) != 3)
 			{
 				OPNWriteReg(&F2610->OPN,r,F2610->REGS[r]);
@@ -4488,7 +4488,7 @@ static void YM2612_postload(void)
 				OPNWriteReg(&FM2612[num].OPN,r|0x100,FM2612[num].REGS[r|0x100]);
 			}
 		/* FB / CONNECT , L / R / AMS / PMS */
-		for(r=0xb0;r<0xb6;r++)
+		for(r=0xb0;r<0xb7;r++)
 			if((r&3) != 3)
 			{
 				OPNWriteReg(&FM2612[num].OPN,r,FM2612[num].REGS[r]);
