@@ -3413,7 +3413,7 @@ static void update_bitmap(clip_struct cliprect, UINT16 *ram, INT32 destbmp)
 						for (INT32 x = extents[0]; x < extents[1]; x++)
 						{
 							INT32 effx = (x + xscroll) & 0x1ff;
-							INT32 pix = BURN_ENDIAN_SWAP_INT16(src[(effx)]) + color;
+							INT32 pix = src[effx] + color;
 							if ((pix & 0xff) == 0)
 								pix = 0, transparent++;
 							dst[x] = BURN_ENDIAN_SWAP_INT16(pix);
@@ -6320,7 +6320,7 @@ static void brival_protection_write(UINT32 offset, UINT32 data, UINT32 mask)
 	UINT8 *ROM = DrvV60ROM;
 	UINT16 *protram = (UINT16*)DrvV25RAM;
 
-	protram[offset] = (protram[offset] & ~mask) | (data & mask);
+	protram[offset] = BURN_ENDIAN_SWAP_INT16((BURN_ENDIAN_SWAP_INT16(protram[offset]) & ~mask) | (data & mask));
 
 	switch (offset)
 	{

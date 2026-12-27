@@ -1014,8 +1014,8 @@ static void pgm_drawsprites()
 		if (xgrow) xzom = 0x10-xzom;
 		if (ygrow) yzom = 0x10-yzom;
 
-		UINT32 xzoom = (xzom & 0x10) ? 0 : ((zoomtable[xzom * 2] << 16) | zoomtable[xzom * 2 + 1]);
-		UINT32 yzoom = (yzom & 0x10) ? 0 : ((zoomtable[yzom * 2] << 16) | zoomtable[yzom * 2 + 1]);
+		UINT32 xzoom = (xzom & 0x10) ? 0 : ((BURN_ENDIAN_SWAP_INT16(zoomtable[xzom * 2]) << 16) | BURN_ENDIAN_SWAP_INT16(zoomtable[xzom * 2 + 1]));
+		UINT32 yzoom = (yzom & 0x10) ? 0 : ((BURN_ENDIAN_SWAP_INT16(zoomtable[yzom * 2]) << 16) | BURN_ENDIAN_SWAP_INT16(zoomtable[yzom * 2 + 1]));
 
 		if (xpos > 0x3ff) xpos -=0x800;
 		if (ypos > 0x1ff) ypos -=0x400;
