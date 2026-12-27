@@ -479,13 +479,8 @@ static void kof98umhLoadRoms()
 	if (!pgm2LoadRom(&Pgm2ArmROM,  &Pgm2ArmROMLen,  0x1000000, 1)) return;
 	if (!pgm2LoadRom(&Pgm2TileROM, &Pgm2TileROMLen, 0x0200000, 2)) return;
 
-	// Two sound ROMs concatenated
-	Pgm2SndROMLen = 0x8000000;
-	Pgm2SndROM = (UINT8*)BurnMalloc(Pgm2SndROMLen);
-	if (!Pgm2SndROM) return;
-	if (BurnLoadRomExt(Pgm2SndROM + 0x0000000, 9,  1, LD_BYTESWAP)) return;
-	if (BurnLoadRomExt(Pgm2SndROM + 0x4000000, 10, 1, LD_BYTESWAP)) return;
-
+	// Load sprites BEFORE sound on PS3 so COL (112.5 MiB sparse 6bpp) + MASK (58.7 MiB)
+	// fit entirely in RSX VRAM (~171.2 MiB), while 128 MiB SND streams via HDD + 16 MiB XDR cache.
 	// No BG tiles (MAME: bgtile region is ERASE00 with nothing loaded)
 	// Mask: mapl0(0x4000000)+maph0(0x4000000) = 0x8000000 interleaved
 	// Colour: spa0+spb0 at 0, spa2+spb2 at 0x10000000 = 0x18000000 with gap
@@ -494,16 +489,32 @@ static void kof98umhLoadRoms()
 	Pgm2MaskROMLen     = 0x8000000;
 	Pgm2ColourROMOffset = 0x8000000;
 	Pgm2SprROMLen = 0x8000000 + 0x18000000;
-	Pgm2SprROM = (UINT8*)BurnMalloc(Pgm2SprROMLen);
-	if (!Pgm2SprROM) return;
-	BurnLoadRomExt(Pgm2SprROM + 0x0000000, 3, 4, LD_GROUP(2));  // mapl0
-	BurnLoadRomExt(Pgm2SprROM + 0x0000002, 4, 4, LD_GROUP(2));  // maph0
-	BurnLoadRomExt(Pgm2SprROM + 0x8000000, 5, 4, LD_GROUP(2));  // spa0
-	BurnLoadRomExt(Pgm2SprROM + 0x8000002, 6, 4, LD_GROUP(2));  // spb0
-	// spa1/spb1 unpopulated (gap at offset 0x10000000)
-	BurnLoadRomExt(Pgm2SprROM + 0x18000000, 7, 4, LD_GROUP(2)); // spa2
-	BurnLoadRomExt(Pgm2SprROM + 0x18000002, 8, 4, LD_GROUP(2)); // spb2
-	pgm2_decode_sprite_data(0x0, 0x8000000, 0x8000000, 0x18000000);
+	if (!pgm2TryLoadSprCachesMultiCol(
+			-1, -1, 0,
+			3, 4, 0x8000000,
+			5, 6, 0x8000000,
+			7, 8, 0x10000000, 0x8000000,
+			0x18000000)) {
+		Pgm2SprROM = (UINT8*)BurnMalloc(Pgm2SprROMLen);
+		if (!Pgm2SprROM) return;
+		BurnLoadRomExt(Pgm2SprROM + 0x0000000, 3, 4, LD_GROUP(2));  // mapl0
+		BurnLoadRomExt(Pgm2SprROM + 0x0000002, 4, 4, LD_GROUP(2));  // maph0
+		BurnLoadRomExt(Pgm2SprROM + 0x8000000, 5, 4, LD_GROUP(2));  // spa0
+		BurnLoadRomExt(Pgm2SprROM + 0x8000002, 6, 4, LD_GROUP(2));  // spb0
+		// spa1/spb1 unpopulated (gap at offset 0x10000000)
+		BurnLoadRomExt(Pgm2SprROM + 0x18000000, 7, 4, LD_GROUP(2)); // spa2
+		BurnLoadRomExt(Pgm2SprROM + 0x18000002, 8, 4, LD_GROUP(2)); // spb2
+		pgm2_decode_sprite_data(0x0, 0x8000000, 0x8000000, 0x18000000);
+	}
+
+	// Two sound ROMs concatenated (wave0 + wave1 = 128 MiB)
+	Pgm2SndROMLen = 0x8000000;
+	if (!pgm2TryLoadSndCache(9, Pgm2SndROMLen, false, 10)) {
+		Pgm2SndROM = (UINT8*)BurnMalloc(Pgm2SndROMLen);
+		if (!Pgm2SndROM) return;
+		if (BurnLoadRomExt(Pgm2SndROM + 0x0000000, 9,  1, LD_BYTESWAP)) return;
+		if (BurnLoadRomExt(Pgm2SndROM + 0x4000000, 10, 1, LD_BYTESWAP)) return;
+	}
 }
 
 static INT32 kof98umhInit()
@@ -1858,26 +1869,26 @@ static void kof98umhdLoadRoms()
 	UINT32 *introm = (UINT32*)Pgm2IntROM;
 	introm[0x0b40 / 4] = BURN_ENDIAN_SWAP_INT32(0x00000000);
 
+	// Prioritize sprite COL+MASK in RSX VRAM before 128 MiB SND cache
+	Pgm2BgROMLen        = 0;
+	Pgm2MaskROMOffset   = 0;
+	Pgm2MaskROMLen      = 0x8000000;
+	Pgm2ColourROMOffset = 0x8000000;
+	Pgm2SprROMLen       = 0x8000000 + 0x20000000;
+	if (!pgm2TryLoadSprCaches(-1, -1, 0, 4, -1, 0x8000000, 5, -1, 0x20000000, true)) {
+		Pgm2SprROM = (UINT8*)BurnMalloc(Pgm2SprROMLen);
+		if (!Pgm2SprROM) return;
+		BurnLoadRom(Pgm2SprROM + 0x0000000, 4, 1);
+		BurnLoadRom(Pgm2SprROM + 0x8000000, 5, 1);
+		pgm2_decrypt_mask_swap_endian(Pgm2SprROM + 0x0000000, 0x8000000);
+	}
+
 	Pgm2SndROMLen       = 0x8000000;
 	if (!pgm2TryLoadSndCache(6, Pgm2SndROMLen, true)) {
 		Pgm2SndROM = (UINT8*)BurnMalloc(Pgm2SndROMLen);
 		if (!Pgm2SndROM) return;
 		BurnLoadRom(Pgm2SndROM, 6, 1);
 	}
-
-	Pgm2BgROMLen        = 0;
-	Pgm2MaskROMOffset   = 0;
-	Pgm2MaskROMLen      = 0x8000000;
-	Pgm2ColourROMOffset = 0x8000000;
-	Pgm2SprROMLen       = 0x8000000 + 0x20000000;
-	if (pgm2TryLoadSprCaches(-1, -1, 0, 4, -1, 0x8000000, 5, -1, 0x20000000, true)) {
-		return;
-	}
-	Pgm2SprROM = (UINT8*)BurnMalloc(Pgm2SprROMLen);
-	if (!Pgm2SprROM) return;
-	BurnLoadRom(Pgm2SprROM + 0x0000000, 4, 1);
-	BurnLoadRom(Pgm2SprROM + 0x8000000, 5, 1);
-	pgm2_decrypt_mask_swap_endian(Pgm2SprROM + 0x0000000, 0x8000000);
 }
 
 static INT32 kof98umhdInit()
