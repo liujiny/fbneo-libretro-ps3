@@ -51,8 +51,8 @@ static inline void TMS34010_WRMEM_DWORD(offs_t A,UINT32 V)
 #define program_write_word_16le TMS34010_WRMEM_WORD
 #define program_read_word_16le  TMS34010_RDMEM_WORD */
 
-#define cpu_readop16(A)		((unsigned)TMS34010ReadWord (A))
-#define cpu_readop_arg16(A)		((unsigned)TMS34010ReadWord (A))
+#define cpu_readop16(A)		((unsigned)TMS34010ReadOp16Fast (A))
+#define cpu_readop_arg16(A)		((unsigned)TMS34010ReadOp16Fast (A))
 #define program_read_word_16le(A)		((unsigned)TMS34010ReadWord (A))
 #define program_write_word_16le(A,V)		(TMS34010WriteWord(A,V))
 

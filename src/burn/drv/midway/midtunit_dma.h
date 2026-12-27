@@ -90,28 +90,49 @@ typedef void (*dma_draw_func)(void);
 #define EXTRACTGEN(m)   (((base[o >> 3] | (base[(o >> 3) + 1] << 8)) >> (o & 7)) & (m))
 #endif
 
+#ifdef LSB_FIRST
+#define DMA_PACK_PIX(p, pal_pre) ((UINT16)((p) | (pal_pre)))
+#else
+#define DMA_PACK_PIX(p, pal_pre) ((UINT16)(((UINT16)(p) << 8) | (pal_pre)))
+#endif
+
 /*** core blitter routine macro ***/
 #define DMA_DRAW_FUNC_BODY(name, bitsperpixel, extractor, xflip, skip, scale, zero, nonzero)    \
 {                                                             \
-    int height = dma_state->height << 8;                       \
-    UINT8 *base = dma_gfxrom;                                 \
-    UINT32 offset = dma_state->offset;                         \
-    UINT16 pal = dma_state->palette;                           \
-    UINT16 color = pal | dma_state->color;                     \
-    int sy = dma_state->ypos, iy = 0, ty;                      \
-    int bpp = bitsperpixel;                                   \
-    int mask = (1 << bpp) - 1;                                \
-    int xstep = scale ? dma_state->xstep : 0x100;              \
+    const dma_state_s * const ds = dma_state;                 \
+    const int height = ds->height << 8;                       \
+    const UINT8 * const base = dma_gfxrom;                    \
+    UINT32 offset = ds->offset;                               \
+    const UINT16 pal = ds->palette;                           \
+    const UINT16 pal_pre = BURN_ENDIAN_SWAP_INT16(pal);       \
+    const UINT16 color_le = BURN_ENDIAN_SWAP_INT16(pal | ds->color); \
+    const int topclip = ds->topclip;                          \
+    const int botclip = ds->botclip;                          \
+    const int leftclip = ds->leftclip;                        \
+    const int rightclip = ds->rightclip;                      \
+    const int yflip = ds->yflip;                              \
+    const int ystep = ds->ystep;                              \
+    const int st_width = ds->width;                           \
+    const int st_xpos = ds->xpos;                             \
+    const int st_startskip = ds->startskip;                   \
+    const int st_endskip = ds->endskip;                       \
+    const int st_preskip = ds->preskip;                       \
+    const int st_postskip = ds->postskip;                     \
+    const int bpp = bitsperpixel;                             \
+    const int mask = (1 << bpp) - 1;                          \
+    const int xstep = scale ? ds->xstep : 0x100;              \
+    UINT16 * const vram16 = DrvVRAM16;                        \
+    int sy = ds->ypos, iy = 0, ty;                            \
                                                               \
     /* loop over the height */                                \
     while (iy < height)                                       \
     {                                                         \
-        int startskip = dma_state->startskip << 8;             \
-        int endskip = dma_state->endskip << 8;                 \
-        int width = dma_state->width << 8;                     \
-        int sx = dma_state->xpos, ix = 0, tx;                  \
+        int startskip = st_startskip << 8;                    \
+        int endskip = st_endskip << 8;                        \
+        int width = st_width << 8;                            \
+        int sx = st_xpos, ix = 0, tx;                         \
         UINT32 o = offset;                                    \
-        int pre, post;                                        \
+        int pre = 0, post = 0;                                \
         UINT16 *d;                                            \
                                                               \
         /* handle skipping */                                 \
@@ -121,8 +142,8 @@ typedef void (*dma_draw_func)(void);
             o += 8;                                           \
                                                               \
             /* adjust for preskip */                          \
-            pre = (value & 0x0f) << (dma_state->preskip + 8);  \
-            tx = pre / xstep;                                 \
+            pre = (value & 0x0f) << (st_preskip + 8);         \
+            tx = scale ? (pre / xstep) : (pre >> 8);          \
             if (xflip)                                        \
                 sx = (sx - tx) & XPOSMASK;                    \
             else                                              \
@@ -130,43 +151,200 @@ typedef void (*dma_draw_func)(void);
             ix += tx * xstep;                                 \
                                                               \
             /* adjust for postskip */                         \
-            post = ((value >> 4) & 0x0f) << (dma_state->postskip + 8); \
+            post = ((value >> 4) & 0x0f) << (st_postskip + 8);\
             width -= post;                                    \
             endskip -= post;                                  \
         }                                                     \
                                                               \
         /* handle Y clipping */                               \
-        if (sy < dma_state->topclip || sy > dma_state->botclip) \
+        if (sy < topclip || sy > botclip)                     \
             goto clipy;                                       \
                                                               \
         /* handle start skip */                               \
         if (ix < startskip)                                   \
         {                                                     \
-            tx = ((startskip - ix) / xstep) * xstep;          \
+            tx = scale ? (((startskip - ix) / xstep) * xstep) : ((startskip - ix) & ~0xff); \
             ix += tx;                                         \
             o += (tx >> 8) * bpp;                             \
         }                                                     \
                                                               \
         /* handle end skip */                                 \
-        if ((width >> 8) > dma_state->width - dma_state->endskip) \
-            width = (dma_state->width - dma_state->endskip) << 8; \
+        if ((width >> 8) > st_width - st_endskip)             \
+            width = (st_width - st_endskip) << 8;             \
                                                               \
         /* determine destination pointer */                   \
-        d = &DrvVRAM16[sy * 512];                             \
+        d = &vram16[sy * 512];                                \
                                                               \
-        /* loop until we draw the entire width */             \
+        if (!scale)                                           \
+        {                                                     \
+            int count = (width - ix + 0xff) >> 8;             \
+            if (count > 0)                                    \
+            {                                                 \
+                int fast_ok = (!xflip) ? ((sx + count - 1) <= XPOSMASK) : ((sx - (count - 1)) >= 0); \
+                if (fast_ok)                                  \
+                {                                             \
+                    if (!xflip)                               \
+                    {                                         \
+                        int sx_end = sx + count - 1;          \
+                        if (sx <= rightclip && sx_end >= leftclip) \
+                        {                                     \
+                            if (sx < leftclip)                \
+                            {                                 \
+                                int cl = leftclip - sx;       \
+                                sx = leftclip;                \
+                                o += cl * bpp;                \
+                                count -= cl;                  \
+                            }                                 \
+                            if (sx + count - 1 > rightclip)   \
+                                count = rightclip - sx + 1;   \
+                            UINT16 *dp = d + sx;              \
+                            if (zero == nonzero)              \
+                            {                                 \
+                                if (zero == PIXEL_COLOR)      \
+                                {                             \
+                                    for (int i = 0; i < count; i++) dp[i] = color_le; \
+                                }                             \
+                                else if (zero == PIXEL_COPY)  \
+                                {                             \
+                                    if (bpp == 8 && (o & 7) == 0) \
+                                    {                         \
+                                        const UINT8 *sp = base + (o >> 3); \
+                                        for (int i = 0; i < count; i++) dp[i] = DMA_PACK_PIX(sp[i], pal_pre); \
+                                    }                         \
+                                    else                      \
+                                    {                         \
+                                        for (int i = 0; i < count; i++, o += bpp) dp[i] = DMA_PACK_PIX(extractor(mask), pal_pre); \
+                                    }                         \
+                                }                             \
+                            }                                 \
+                            else if (bpp == 8 && (o & 7) == 0)\
+                            {                                 \
+                                const UINT8 *sp = base + (o >> 3); \
+                                for (int i = 0; i < count; i++) \
+                                {                             \
+                                    UINT32 pixel = sp[i];     \
+                                    if (pixel)                \
+                                    {                         \
+                                        if (nonzero == PIXEL_COLOR) dp[i] = color_le; \
+                                        else if (nonzero == PIXEL_COPY) dp[i] = DMA_PACK_PIX(pixel, pal_pre); \
+                                    }                         \
+                                    else                      \
+                                    {                         \
+                                        if (zero == PIXEL_COLOR) dp[i] = color_le; \
+                                        else if (zero == PIXEL_COPY) dp[i] = pal_pre; \
+                                    }                         \
+                                }                             \
+                            }                                 \
+                            else                              \
+                            {                                 \
+                                for (int i = 0; i < count; i++, o += bpp) \
+                                {                             \
+                                    int pixel = extractor(mask); \
+                                    if (pixel)                \
+                                    {                         \
+                                        if (nonzero == PIXEL_COLOR) dp[i] = color_le; \
+                                        else if (nonzero == PIXEL_COPY) dp[i] = DMA_PACK_PIX(pixel, pal_pre); \
+                                    }                         \
+                                    else                      \
+                                    {                         \
+                                        if (zero == PIXEL_COLOR) dp[i] = color_le; \
+                                        else if (zero == PIXEL_COPY) dp[i] = pal_pre; \
+                                    }                         \
+                                }                             \
+                            }                                 \
+                        }                                     \
+                    }                                         \
+                    else                                      \
+                    {                                         \
+                        int sx_end = sx - (count - 1);        \
+                        if (sx >= leftclip && sx_end <= rightclip) \
+                        {                                     \
+                            if (sx > rightclip)               \
+                            {                                 \
+                                int cr = sx - rightclip;      \
+                                sx = rightclip;               \
+                                o += cr * bpp;                \
+                                count -= cr;                  \
+                            }                                 \
+                            if (sx - (count - 1) < leftclip)  \
+                                count = sx - leftclip + 1;    \
+                            UINT16 *dp = d + sx;              \
+                            if (zero == nonzero)              \
+                            {                                 \
+                                if (zero == PIXEL_COLOR)      \
+                                {                             \
+                                    for (int i = 0; i < count; i++) dp[-i] = color_le; \
+                                }                             \
+                                else if (zero == PIXEL_COPY)  \
+                                {                             \
+                                    if (bpp == 8 && (o & 7) == 0) \
+                                    {                         \
+                                        const UINT8 *sp = base + (o >> 3); \
+                                        for (int i = 0; i < count; i++) dp[-i] = DMA_PACK_PIX(sp[i], pal_pre); \
+                                    }                         \
+                                    else                      \
+                                    {                         \
+                                        for (int i = 0; i < count; i++, o += bpp) dp[-i] = DMA_PACK_PIX(extractor(mask), pal_pre); \
+                                    }                         \
+                                }                             \
+                            }                                 \
+                            else if (bpp == 8 && (o & 7) == 0)\
+                            {                                 \
+                                const UINT8 *sp = base + (o >> 3); \
+                                for (int i = 0; i < count; i++) \
+                                {                             \
+                                    UINT32 pixel = sp[i];     \
+                                    if (pixel)                \
+                                    {                         \
+                                        if (nonzero == PIXEL_COLOR) dp[-i] = color_le; \
+                                        else if (nonzero == PIXEL_COPY) dp[-i] = DMA_PACK_PIX(pixel, pal_pre); \
+                                    }                         \
+                                    else                      \
+                                    {                         \
+                                        if (zero == PIXEL_COLOR) dp[-i] = color_le; \
+                                        else if (zero == PIXEL_COPY) dp[-i] = pal_pre; \
+                                    }                         \
+                                }                             \
+                            }                                 \
+                            else                              \
+                            {                                 \
+                                for (int i = 0; i < count; i++, o += bpp) \
+                                {                             \
+                                    int pixel = extractor(mask); \
+                                    if (pixel)                \
+                                    {                         \
+                                        if (nonzero == PIXEL_COLOR) dp[-i] = color_le; \
+                                        else if (nonzero == PIXEL_COPY) dp[-i] = DMA_PACK_PIX(pixel, pal_pre); \
+                                    }                         \
+                                    else                      \
+                                    {                         \
+                                        if (zero == PIXEL_COLOR) dp[-i] = color_le; \
+                                        else if (zero == PIXEL_COPY) dp[-i] = pal_pre; \
+                                    }                         \
+                                }                             \
+                            }                                 \
+                        }                                     \
+                    }                                         \
+                    goto clipy;                               \
+                }                                             \
+            }                                                 \
+            else                                              \
+                goto clipy;                                   \
+        }                                                     \
+                                                              \
+        /* general (scaled or X-wrapping) loop */             \
         while (ix < width)                                    \
         {                                                     \
             /* only process if not clipped */                 \
-            if (sx >= dma_state->leftclip && sx <= dma_state->rightclip) \
+            if (sx >= leftclip && sx <= rightclip)            \
             {                                                 \
                 /* special case similar handling of zero/non-zero */ \
                 if (zero == nonzero)                          \
                 {                                             \
                     if (zero == PIXEL_COLOR)                  \
-                        d[sx] = BURN_ENDIAN_SWAP_INT16(color);                        \
+                        d[sx] = color_le;                     \
                     else if (zero == PIXEL_COPY)              \
-                        d[sx] = BURN_ENDIAN_SWAP_INT16((extractor(mask)) | pal);      \
+                        d[sx] = DMA_PACK_PIX(extractor(mask), pal_pre); \
                 }                                             \
                                                               \
                 /* otherwise, read the pixel and look */      \
@@ -178,18 +356,18 @@ typedef void (*dma_draw_func)(void);
                     if (pixel)                                \
                     {                                         \
                         if (nonzero == PIXEL_COLOR)           \
-                            d[sx] = BURN_ENDIAN_SWAP_INT16(color);                    \
+                            d[sx] = color_le;                 \
                         else if (nonzero == PIXEL_COPY)       \
-                            d[sx] = BURN_ENDIAN_SWAP_INT16(pixel | pal);              \
+                            d[sx] = DMA_PACK_PIX(pixel, pal_pre); \
                     }                                         \
                                                               \
                     /* zero pixel case */                     \
                     else                                      \
                     {                                         \
                         if (zero == PIXEL_COLOR)              \
-                            d[sx] = BURN_ENDIAN_SWAP_INT16(color);                    \
+                            d[sx] = color_le;                 \
                         else if (zero == PIXEL_COPY)          \
-                            d[sx] = BURN_ENDIAN_SWAP_INT16(pal);                      \
+                            d[sx] = pal_pre;                  \
                     }                                         \
                 }                                             \
             }                                                 \
@@ -217,14 +395,14 @@ typedef void (*dma_draw_func)(void);
                                                               \
 clipy:                                                        \
         /* advance to the next row */                         \
-        if (dma_state->yflip)                                  \
+        if (yflip)                                            \
             sy = (sy - 1) & YPOSMASK;                         \
         else                                                  \
             sy = (sy + 1) & YPOSMASK;                         \
         if (!scale)                                           \
         {                                                     \
             iy += 0x100;                                      \
-            width = dma_state->width;                          \
+            width = st_width;                                 \
             if (skip)                                         \
             {                                                 \
                 offset += 8;                                  \
@@ -237,22 +415,22 @@ clipy:                                                        \
         else                                                  \
         {                                                     \
             ty = iy >> 8;                                     \
-            iy += dma_state->ystep;                            \
+            iy += ystep;                                      \
             ty = (iy >> 8) - ty;                              \
             if (!skip)                                        \
-                offset += ty * dma_state->width * bpp;         \
+                offset += ty * st_width * bpp;                \
             else if (ty--)                                    \
             {                                                 \
                 o = offset + 8;                               \
-                width = dma_state->width - ((pre + post) >> 8);\
+                width = st_width - ((pre + post) >> 8);       \
                 if (width > 0) o += width * bpp;              \
                 while (ty--)                                  \
                 {                                             \
                     UINT8 value = EXTRACTGEN(0xff);           \
                     o += 8;                                   \
-                    pre = (value & 0x0f) << dma_state->preskip;\
-                    post = ((value >> 4) & 0x0f) << dma_state->postskip; \
-                    width = dma_state->width - pre - post;     \
+                    pre = (value & 0x0f) << st_preskip;       \
+                    post = ((value >> 4) & 0x0f) << st_postskip; \
+                    width = st_width - pre - post;            \
                     if (width > 0) o += width * bpp;          \
                 }                                             \
                 offset = o;                                   \

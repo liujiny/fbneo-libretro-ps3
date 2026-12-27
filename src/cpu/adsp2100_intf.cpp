@@ -28,6 +28,17 @@ struct Adsp2100MemoryMap
 
 static Adsp2100MemoryMap *pMemMap;
 static adsp2100_state *pADSP;
+UINT8 *g_adsp_prg_r[64];
+UINT8 *g_adsp_data_r[64];
+UINT8 *g_adsp_data_w[64];
+UINT32 *g_adsp_ext32_data = NULL;
+UINT32  g_adsp_ext32_mask = 0;
+
+void Adsp2100SetExt32Data(UINT32 *pExt32, UINT32 mask)
+{
+    g_adsp_ext32_data = pExt32;
+    g_adsp_ext32_mask = mask;
+}
 
 static pAdsp2100RxCallback pRxCallback;
 static pAdsp2100TxCallback pTxCallback;
@@ -52,6 +63,11 @@ static void ResetMemoryMap()
         pMemMap->DataMap[PAGE_WADD + page] = (unsigned char*) 0;
 
     }
+    memset(g_adsp_prg_r, 0, sizeof(g_adsp_prg_r));
+    memset(g_adsp_data_r, 0, sizeof(g_adsp_data_r));
+    memset(g_adsp_data_w, 0, sizeof(g_adsp_data_w));
+    g_adsp_ext32_data = NULL;
+    g_adsp_ext32_mask = 0;
 
     for (int i = 0; i < ADSP_MAXHANDLER; i++) {
         pMemMap->prgReadLong[i] = DefReadLong;
@@ -108,6 +124,11 @@ int Adsp2100Exit()
     BurnFree(pADSP);
     delete pMemMap;
     pMemMap = NULL;
+    memset(g_adsp_prg_r, 0, sizeof(g_adsp_prg_r));
+    memset(g_adsp_data_r, 0, sizeof(g_adsp_data_r));
+    memset(g_adsp_data_w, 0, sizeof(g_adsp_data_w));
+    g_adsp_ext32_data = NULL;
+    g_adsp_ext32_mask = 0;
 #if ENABLE_TRACE
     fclose(pTrace);
 #endif
@@ -192,12 +213,13 @@ int Adsp2100MapMemory(unsigned char* pMemory, unsigned int nStart, unsigned int 
 
     int page = PFN(nStart);
     for (int i = 0; i < maxPages; i++, page++) {
-
-        if (nType & MAP_READ)
-            pMemMap->PrgMap[page] = pMemory + (PAGE_SIZE * i);
-
+        UINT8 *ptr = pMemory + ((size_t)PAGE_SIZE * sizeof(UINT32) * (size_t)i);
+        if (nType & MAP_READ) {
+            pMemMap->PrgMap[page] = ptr;
+            if (page < 64) g_adsp_prg_r[page] = ptr;
+        }
         if (nType & MAP_WRITE)
-            pMemMap->PrgMap[PAGE_WADD + page] = pMemory + (PAGE_SIZE * i);
+            pMemMap->PrgMap[PAGE_WADD + page] = ptr;
     }
     return 0;
 }
@@ -210,9 +232,10 @@ int Adsp2100MapHandler(uintptr_t nHandler, unsigned int nStart, unsigned int nEn
     int page = PFN(nStart);
     for (int i = 0; i < maxPages; i++, page++) {
 
-        if (nType & MAP_READ)
+        if (nType & MAP_READ) {
             pMemMap->PrgMap[page] = (UINT8*) nHandler;
-
+            if (page < 64) g_adsp_prg_r[page] = (UINT8*) nHandler;
+        }
         if (nType & MAP_WRITE)
             pMemMap->PrgMap[PAGE_WADD + page] = (UINT8*) nHandler;
     }
@@ -227,12 +250,15 @@ int Adsp2100MapData(unsigned char* pMemory, unsigned int nStart, unsigned int nE
 
     int page = PFN(nStart);
     for (int i = 0; i < maxPages; i++, page++) {
-
-        if (nType & MAP_READ)
-            pMemMap->DataMap[page] = pMemory + (PAGE_SIZE * i);
-
-        if (nType & MAP_WRITE)
-            pMemMap->DataMap[PAGE_WADD + page] = pMemory + (PAGE_SIZE * i);
+        UINT8 *ptr = pMemory + ((size_t)PAGE_SIZE * sizeof(UINT16) * (size_t)i);
+        if (nType & MAP_READ) {
+            pMemMap->DataMap[page] = ptr;
+            if (page < 64) g_adsp_data_r[page] = ptr;
+        }
+        if (nType & MAP_WRITE) {
+            pMemMap->DataMap[PAGE_WADD + page] = ptr;
+            if (page < 64) g_adsp_data_w[page] = ptr;
+        }
     }
     return 0;
 }
@@ -245,11 +271,14 @@ int Adsp2100MapDataHandler(uintptr_t nHandler, unsigned int nStart, unsigned int
     int page = PFN(nStart);
     for (int i = 0; i < maxPages; i++, page++) {
 
-        if (nType & MAP_READ)
+        if (nType & MAP_READ) {
             pMemMap->DataMap[page] = (UINT8*) nHandler;
-
-        if (nType & MAP_WRITE)
+            if (page < 64) g_adsp_data_r[page] = (UINT8*) nHandler;
+        }
+        if (nType & MAP_WRITE) {
             pMemMap->DataMap[PAGE_WADD + page] = (UINT8*) nHandler;
+            if (page < 64) g_adsp_data_w[page] = (UINT8*) nHandler;
+        }
     }
     return 0;
 }
@@ -310,26 +339,36 @@ inline void fast_write(uint8_t *xptr, unsigned adr, T value) {
 
 UINT16 adsp21xx_data_read_word_16le(UINT32 address)
 {
-//    address &= 0xFFFF;
     address >>= 1;
     address &= 0x3FFF;
 
     UINT8 *pr = pMemMap->DataMap[PFN(address)];
     if ((uintptr_t)pr >= ADSP_MAXHANDLER) {
-        return BURN_ENDIAN_SWAP_INT16(fast_read<uint16_t>(pr, address));
+        UINT32 off = (address & PAGE_MASK) << 1;
+#if (defined(__PS3__) || defined(__PSL1GHT__)) && defined(WORDS_BIGENDIAN)
+        UINT32 v;
+        __asm__("lhbrx %0,%1,%2" : "=r"(v) : "b"(pr), "r"(off), "m"(*(const UINT16 *)(pr + off)));
+        return (UINT16)v;
+#else
+        return BURN_ENDIAN_SWAP_INT16(*(const UINT16 *)(pr + off));
+#endif
     }
     return pMemMap->dataReadWord[(uintptr_t)pr](address);
 }
 
 void adsp21xx_data_write_word_16le(UINT32 address, UINT16 data)
 {
-//    address &= 0xFFFF;
     address >>= 1;
     address &= 0x3FFF;
 
     UINT8 *pr = pMemMap->DataMap[PAGE_WADD + PFN(address)];
     if ((uintptr_t)pr >= ADSP_MAXHANDLER) {
-        fast_write<uint16_t>(pr, address, BURN_ENDIAN_SWAP_INT16(data));
+        UINT32 off = (address & PAGE_MASK) << 1;
+#if (defined(__PS3__) || defined(__PSL1GHT__)) && defined(WORDS_BIGENDIAN)
+        __asm__("sthbrx %1,%2,%3" : "=m"(*(UINT16 *)(pr + off)) : "r"((UINT32)data), "b"(pr), "r"(off));
+#else
+        *(UINT16 *)(pr + off) = BURN_ENDIAN_SWAP_INT16(data);
+#endif
         return;
     }
     pMemMap->dataWriteWord[(uintptr_t)pr](address, data);
@@ -339,7 +378,6 @@ void adsp21xx_data_write_word_16le(UINT32 address, UINT16 data)
 extern int adsp21xx_dasm(char *buffer, UINT8 *oprom);
 UINT32 adsp21xx_read_dword_32le(UINT32 address)
 {
-//    address &= 0xFFFF;
     address >>= 2;
     address &= 0x3FFF;
 
@@ -347,7 +385,7 @@ UINT32 adsp21xx_read_dword_32le(UINT32 address)
 
     UINT8 *pr = pMemMap->PrgMap[PFN(address)];
     if ((uintptr_t)pr >= ADSP_MAXHANDLER) {
-        value = BURN_ENDIAN_SWAP_INT32(fast_read<uint32_t>(pr, address));
+        value = ((const UINT32 *)pr)[address & PAGE_MASK];
     } else
         value = pMemMap->prgReadLong[(uintptr_t)pr](address);
 #if ENABLE_TRACE
@@ -363,13 +401,12 @@ UINT32 adsp21xx_read_dword_32le(UINT32 address)
 
 void adsp21xx_write_dword_32le(UINT32 address, UINT32 data)
 {
-//    address &= 0xFFFF;
     address >>= 2;
     address &= 0x3FFF;
 
     UINT8 *pr = pMemMap->PrgMap[PAGE_WADD + PFN(address)];
     if ((uintptr_t)pr >= ADSP_MAXHANDLER) {
-        fast_write<uint32_t>(pr, address, BURN_ENDIAN_SWAP_INT32(data));
+        ((UINT32 *)pr)[address & PAGE_MASK] = data & 0xFFFFFFu;
         return;
     }
     pMemMap->prgWriteLong[(uintptr_t)pr](address, data);

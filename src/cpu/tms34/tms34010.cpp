@@ -853,7 +853,9 @@ int tms34010_run(int cycles)
 	check_timer(0);
 	do
 	{
-		check_interrupt();
+		if (__builtin_expect((IOREG(REG_HSTCTLH) & 0x0100) ||
+			(IE_FLAG && (IOREG(REG_INTPEND) & IOREG(REG_INTENB))), 0))
+			check_interrupt();
 		state.op = ROPCODE();
 		(*opcode_table[state.op >> 4])();
 

@@ -30,6 +30,8 @@ struct Tms34TlbEntry
 };
 
 static Tms34TlbEntry s_tms34_tlb[2][TMS34_TLB_SIZE];
+UINT32 g_tms34_op_page = TMS34_TLB_INVALID;
+const UINT8 *g_tms34_op_ptr = NULL;
 
 static inline void tms34_tlb_flush()
 {
@@ -39,6 +41,8 @@ static inline void tms34_tlb_flush()
         s_tms34_tlb[1][i].tag = TMS34_TLB_INVALID;
         s_tms34_tlb[1][i].ptr = NULL;
     }
+    g_tms34_op_page = TMS34_TLB_INVALID;
+    g_tms34_op_ptr = NULL;
 }
 
 static inline UINT32 tms34_tlb_hash(UINT32 pfn)
@@ -460,6 +464,19 @@ UINT16 TMS34010ReadWord(UINT32 address)
     } else {
         return g_mmap->read[(uintptr_t)pr](address);
 	}
+}
+
+UINT16 TMS34010ReadOp16Slow(UINT32 byte_addr)
+{
+	UINT32 bit_addr = byte_addr << 3;
+	UINT32 pfn = PFN(bit_addr);
+	UINT8 *pr = tms34_lookup(0, pfn);
+	if (__builtin_expect((uintptr_t)pr >= MAXHANDLER, 1)) {
+		g_tms34_op_page = pfn;
+		g_tms34_op_ptr = pr;
+		return tms_ld16le(pr, byte_addr & 0x1FFu);
+	}
+	return g_mmap->read[(uintptr_t)pr](bit_addr);
 }
 
 void TMS34010WriteByte(UINT32 address, UINT8 value)

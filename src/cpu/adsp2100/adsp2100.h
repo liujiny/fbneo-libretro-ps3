@@ -54,6 +54,11 @@ UINT16 adsp21xx_data_read_word_16le(UINT32 address);
 UINT32 adsp21xx_read_dword_32le(UINT32 address);
 void adsp21xx_data_write_word_16le(UINT32 address, UINT16 data);
 void adsp21xx_write_dword_32le(UINT32 address, UINT32 data);
+extern UINT8 *g_adsp_prg_r[64];
+extern UINT8 *g_adsp_data_r[64];
+extern UINT8 *g_adsp_data_w[64];
+extern UINT32 *g_adsp_ext32_data;
+extern UINT32  g_adsp_ext32_mask;
 
 /***************************************************************************
     PUBLIC FUNCTIONS

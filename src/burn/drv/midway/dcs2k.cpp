@@ -48,6 +48,7 @@ static INT32 dcs_type;
 static INT32 dcs_mhz;
 static INT32 dcs_icycles;
 static double dcs_volume;
+static INT32 dcs_volume_q12 = 4096;
 
 static INT32 latch_addr_lo;
 static INT32 latch_addr_hi;
@@ -110,6 +111,7 @@ void Dcs2kInit(INT32 dtype, INT32 dmhz)
 	dcs_type = dtype;
 	dcs_mhz = dmhz;
 	dcs_volume = 1.00;
+	dcs_volume_q12 = 4096;
 
     Adsp2100Init();
 
@@ -175,6 +177,7 @@ void Dcs2kExit()
 void Dcs2kSetVolume(double vol)
 {
 	dcs_volume = vol;
+	dcs_volume_q12 = (INT32)(vol * 4096.0 + 0.5);
 }
 
 void Dcs2kRender(INT16 *pSoundBuf, INT32 nSegmentLength)
@@ -183,19 +186,21 @@ void Dcs2kRender(INT16 *pSoundBuf, INT32 nSegmentLength)
 	// theory: check 3x a frame w/DcsCheckIRQ(), if mixer_pos gets below
 	// samples_from - run IRQ to get more samples. -dink oct.29, 2020
 
-	if (mixer_pos == 0) { // nothing to output
-		memset(pSoundBuf, 0, nSegmentLength * 2 * sizeof(INT16));
+	if (mixer_pos == 0 || nSegmentLength <= 0 || nBurnSoundLen <= 0) { // nothing to output
+		if (nSegmentLength > 0)
+			memset(pSoundBuf, 0, nSegmentLength * 2 * sizeof(INT16));
 		return;
 	}
 
-	for (INT32 j = 0; j < nSegmentLength; j++)
+	const UINT32 step = (UINT32)(((UINT64)samples_from << 16) / (UINT32)nBurnSoundLen);
+	UINT32 pos = 0;
+	const INT32 vol_q12 = dcs_volume_q12;
+	for (INT32 j = 0; j < nSegmentLength; j++, pos += step)
 	{
-		INT32 k = (samples_from * j) / nBurnSoundLen;
-
-		INT32 l = mixer_buffer[k];
-		INT32 r = mixer_buffer[k]; // dcs 2, 8k is mono :) (saved incase later we add stereo dcs)
-		pSoundBuf[0] = BURN_SND_CLIP(l * dcs_volume);
-		pSoundBuf[1] = BURN_SND_CLIP(r * dcs_volume);
+		INT32 s = ((INT32)mixer_buffer[pos >> 16] * vol_q12) >> 12;
+		INT16 clipped = (INT16)BURN_SND_CLIP(s);
+		pSoundBuf[0] = clipped;
+		pSoundBuf[1] = clipped;
 		pSoundBuf += 2;
 	}
 
@@ -289,32 +294,32 @@ static void WriteProgramEXT(UINT32 address, UINT32 value)
     pExtRAM32[offset] = value;
 }
 
+static void dcs2k_remap_sound_bank()
+{
+    if (pSoundROM && nSoundBanks > 0) {
+        UINT8 *bank_ptr = pSoundROM + ((UINT32)nCurrentBank * 0x2000u);
+        Adsp2100MapData(bank_ptr, 0x2000, 0x2FFF, MAP_READ);
+    }
+}
+
 static void SetupMemory()
 {
-    // program address space
+    // program address space: direct-map pIntRAM & mirrored pExtRAM for zero-call instruction fetch
     Adsp2100SetReadLongHandler  (1, ReadProgram);
     Adsp2100SetWriteLongHandler (1, WriteProgram);
 
 	Adsp2100SetReadLongHandler  (2, ReadProgramEXT);
     Adsp2100SetWriteLongHandler (2, WriteProgramEXT);
-    Adsp2100MapHandler(1, 0x0000, 0x03FF, MAP_RAM);
+    Adsp2100MapMemory(pIntRAM, 0x0000, 0x03FF, MAP_RAM);
 
-	switch (dcs_type) {
-		case DCS_2K:
-		case DCS_2KU:
-			Adsp2100MapHandler(2, 0x0800, 0x0FFF, MAP_RAM);
-			Adsp2100MapHandler(2, 0x1000, 0x17FF, MAP_RAM);
-			Adsp2100MapHandler(2, 0x1800, 0x1FFF, MAP_RAM);
-		break;
-
-		case DCS_8K:
-			Adsp2100MapHandler(2, 0x0800, 0x1FFF, MAP_RAM);
-		break;
-	}
+	Adsp2100MapMemory(pExtRAM, 0x0800, 0x0FFF, MAP_RAM);
+	Adsp2100MapMemory(pExtRAM, 0x1000, 0x17FF, MAP_RAM);
+	Adsp2100MapMemory(pExtRAM, 0x1800, 0x1FFF, MAP_RAM);
 
     // data address space
     Adsp2100SetReadDataWordHandler  (1, ReadData);
     Adsp2100SetWriteDataWordHandler (1, WriteData);
+    Adsp2100SetExt32Data(pExtRAM32, 0x7FFu);
 
     Adsp2100SetReadDataWordHandler  (2, ReadRAMBank);
 
@@ -343,7 +348,7 @@ static void SetupMemory()
 
 		case DCS_8K:
 			Adsp2100MapDataHandler(1, 0x0800, 0x1FFF, MAP_RAM);
-			Adsp2100MapDataHandler(7, 0x0000, 0x07FF, MAP_RAM);
+			Adsp2100MapData(pDataRAM0, 0x0000, 0x07FF, MAP_RAM);
 		break;
 	}
 
@@ -353,7 +358,7 @@ static void SetupMemory()
 
     Adsp2100MapDataHandler(4, 0x3400, 0x34FF, MAP_READ | MAP_WRITE);
 
-    Adsp2100MapDataHandler(5, 0x3800, 0x39FF, MAP_READ | MAP_WRITE);
+    Adsp2100MapData(pDataRAM, 0x3800, 0x39FF, MAP_RAM);
 
     Adsp2100MapDataHandler(6, 0x3FE0, 0x3FFF, MAP_READ | MAP_WRITE);
 }
@@ -365,6 +370,7 @@ void Dcs2kMapSoundROM(void *ptr, INT32 size)
     pSoundROM = (UINT8*)ptr;
     nSoundSize = size;
     nSoundBanks = (nSoundSize / 2) / 0x1000;
+    dcs2k_remap_sound_bank();
     dcs_log(_T("Sound size %x"), size);
     dcs_log(_T("Sound banks %x"), nSoundBanks);
 }
@@ -399,6 +405,7 @@ void Dcs2kReset()
     nNextIRQCycle = ~0ULL;
 
 	nCurrentBank = 0;
+    dcs2k_remap_sound_bank();
     nOutputData = 0;
     nInputData = 0;
     nLatchControl = 0;
@@ -486,14 +493,11 @@ static void WriteData(UINT32 address, UINT16 value)
 
 static void SelectDataBank(UINT32 address, UINT16 value)
 {
-	static INT32 oldbank = 0;
-
-	nCurrentBank = (value & 0x7FF) % nSoundBanks;
-	if (nCurrentBank != oldbank) {
-		// this changes so much, it's impossible to log with it..
-		//dcs_log(_T("bank_select %X  (mask %X)\n"), nCurrentBank, nSoundBanks);
+	INT32 newbank = (value & 0x7FF) % nSoundBanks;
+	if (newbank != nCurrentBank) {
+		nCurrentBank = newbank;
+		dcs2k_remap_sound_bank();
 	}
-	oldbank = nCurrentBank;
 }
 
 static UINT16 InputLatch(UINT32 address)
@@ -728,6 +732,9 @@ INT32 Dcs2kScan(INT32 nAction, INT32 *pnMin)
 		SCAN_VAR(sample_rate);  // sample rate of dcs
 		ScanVar(mixer_buffer, 10000 * sizeof(INT16), "DcsMixerBuffer");
 		SCAN_VAR(mixer_pos);
+		if (nAction & ACB_WRITE) {
+			dcs2k_remap_sound_bank();
+		}
 	}
 
 	return 0;

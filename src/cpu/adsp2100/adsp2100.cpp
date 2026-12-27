@@ -275,44 +275,87 @@ INLINE adsp2100_state *get_safe_token(const device_config *device)
 /***************************************************************************
     MEMORY ACCESSORS
 ***************************************************************************/
+static UINT32 s_adsp_mem_touched = 0;
+
 INLINE UINT16 RWORD_DATA(adsp2100_state *adsp, UINT32 addr)
 {
-    //return memory_read_word_16le(adsp->data, addr << 1);
-    return adsp21xx_data_read_word_16le(addr << 1);
+    UINT32 a = addr & 0x3FFFu;
+    UINT8 *pr = g_adsp_data_r[a >> 8];
+    if (__builtin_expect((uintptr_t)pr >= 10u, 1)) {
+        UINT32 off = (a & 0xFFu) << 1;
+#if (defined(__PS3__) || defined(__PSL1GHT__)) && defined(WORDS_BIGENDIAN)
+        UINT32 v;
+        __asm__("lhbrx %0,%1,%2" : "=r"(v) : "b"(pr), "r"(off), "m"(*(const UINT16 *)(pr + off)));
+        return (UINT16)v;
+#else
+        return BURN_ENDIAN_SWAP_INT16(*(const UINT16 *)(pr + off));
+#endif
+    }
+    if (__builtin_expect((uintptr_t)pr == 1u && g_adsp_ext32_data != NULL, 1)) {
+        return (UINT16)(g_adsp_ext32_data[a & g_adsp_ext32_mask] >> 8);
+    }
+    s_adsp_mem_touched++;
+    return adsp21xx_data_read_word_16le(a << 1);
 }
 
 INLINE void WWORD_DATA(adsp2100_state *adsp, UINT32 addr, UINT16 data)
 {
-    //memory_write_word_16le(adsp->data, addr << 1, data);
-    adsp21xx_data_write_word_16le(addr << 1, data);
+    s_adsp_mem_touched++;
+    UINT32 a = addr & 0x3FFFu;
+    UINT8 *pr = g_adsp_data_w[a >> 8];
+    if (__builtin_expect((uintptr_t)pr >= 10u, 1)) {
+        UINT32 off = (a & 0xFFu) << 1;
+#if (defined(__PS3__) || defined(__PSL1GHT__)) && defined(WORDS_BIGENDIAN)
+        __asm__("sthbrx %1,%2,%3" : "=m"(*(UINT16 *)(pr + off)) : "r"((UINT32)data), "b"(pr), "r"(off));
+#else
+        *(UINT16 *)(pr + off) = BURN_ENDIAN_SWAP_INT16(data);
+#endif
+        return;
+    }
+    if (__builtin_expect((uintptr_t)pr == 1u && g_adsp_ext32_data != NULL, 1)) {
+        UINT32 off = a & g_adsp_ext32_mask;
+        g_adsp_ext32_data[off] = (g_adsp_ext32_data[off] & 0xFFu) | ((UINT32)data << 8);
+        return;
+    }
+    adsp21xx_data_write_word_16le(a << 1, data);
 }
 
 INLINE UINT16 RWORD_IO(adsp2100_state *adsp, UINT32 addr)
 {
-    //return memory_read_word_16le(adsp->io, addr << 1);
-    return adsp21xx_data_read_word_16le(addr << 1);
+    return RWORD_DATA(adsp, addr);
 }
 
 INLINE void WWORD_IO(adsp2100_state *adsp, UINT32 addr, UINT16 data)
 {
-    //memory_write_word_16le(adsp->io, addr << 1, data);
-    adsp21xx_data_write_word_16le(addr << 1, data);
+    WWORD_DATA(adsp, addr, data);
 }
 
 INLINE UINT32 RWORD_PGM(adsp2100_state *adsp, UINT32 addr)
 {
-    //return memory_read_dword_32le(adsp->program, addr << 2);
-    return adsp21xx_read_dword_32le(addr << 2);
+    UINT32 a = addr & 0x3FFFu;
+    UINT8 *pr = g_adsp_prg_r[a >> 8];
+    if (__builtin_expect((uintptr_t)pr >= 10u, 1)) {
+        return ((const UINT32 *)pr)[a & 0xFFu];
+    }
+    s_adsp_mem_touched++;
+    return adsp21xx_read_dword_32le(a << 2);
 }
 
 INLINE void WWORD_PGM(adsp2100_state *adsp, UINT32 addr, UINT32 data)
 {
-    //memory_write_dword_32le(adsp->program, addr << 2, data & 0xffffff);
+    s_adsp_mem_touched++;
     adsp21xx_write_dword_32le(addr << 2, data & 0xffffff);
 }
 
-//#define ROPCODE(a) memory_decrypted_read_dword((a)->program, (a)->pc << 2)
-#define ROPCODE(a)  adsp21xx_read_dword_32le((a)->pc << 2)
+INLINE UINT32 ROPCODE(adsp2100_state *adsp)
+{
+    UINT32 a = adsp->pc & 0x3FFFu;
+    UINT8 *pr = g_adsp_prg_r[a >> 8];
+    if (__builtin_expect((uintptr_t)pr >= 10u, 1)) {
+        return ((const UINT32 *)pr)[a & 0xFFu];
+    }
+    return adsp21xx_read_dword_32le(a << 2);
+}
 
 
 /***************************************************************************
@@ -913,6 +956,86 @@ void adsp21xx_new_frame(adsp2100_state *adsp)
 	adsp->total_cycles = 0;
 }
 
+/* General short read-only spin-wait detector for ADSP-2105 (Midway DCS firmware) */
+#define ADSP_SPIN_SLOTS 4u
+struct AdspSpinSlot {
+	UINT32 pc;
+	UINT32 target;
+	UINT32 gen;
+	UINT32 touched;
+	ADSPCORE core;
+	UINT32 i[8];
+	INT32  m[8];
+	UINT32 l[8];
+	UINT32 astat, mstat, sstat, cntr, loop, loop_condition;
+	INT32  pc_sp, cntr_sp, stat_sp, loop_sp;
+};
+static AdspSpinSlot s_adsp_spin[ADSP_SPIN_SLOTS];
+static INT32        s_adsp_spin_wait[ADSP_SPIN_SLOTS];
+static UINT32       s_adsp_spin_gen = 1;
+
+static void adsp_spin_store(AdspSpinSlot *s, const adsp2100_state *adsp, UINT32 target)
+{
+	s->pc = adsp->ppc;
+	s->target = target;
+	s->gen = s_adsp_spin_gen;
+	s->touched = s_adsp_mem_touched;
+	s->core = adsp->core;
+	memcpy(s->i, adsp->i, sizeof(s->i));
+	memcpy(s->m, adsp->m, sizeof(s->m));
+	memcpy(s->l, adsp->l, sizeof(s->l));
+	s->astat = adsp->astat;
+	s->mstat = adsp->mstat;
+	s->sstat = adsp->sstat;
+	s->cntr = adsp->cntr;
+	s->loop = adsp->loop;
+	s->loop_condition = adsp->loop_condition;
+	s->pc_sp = adsp->pc_sp;
+	s->cntr_sp = adsp->cntr_sp;
+	s->stat_sp = adsp->stat_sp;
+	s->loop_sp = adsp->loop_sp;
+}
+
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static void adsp_spin_check(adsp2100_state *adsp, UINT32 target)
+{
+	UINT32 slot = adsp->ppc & (ADSP_SPIN_SLOTS - 1u);
+	AdspSpinSlot *s = &s_adsp_spin[slot];
+
+	if (s->gen != s_adsp_spin_gen || s->pc != adsp->ppc || s->target != target) {
+		adsp_spin_store(s, adsp, target);
+		s_adsp_spin_wait[slot] = 0;
+		return;
+	}
+
+	if (s->touched == s_adsp_mem_touched &&
+		s->astat == adsp->astat &&
+		s->mstat == adsp->mstat &&
+		s->sstat == adsp->sstat &&
+		s->cntr == adsp->cntr &&
+		s->loop == adsp->loop &&
+		s->loop_condition == adsp->loop_condition &&
+		s->pc_sp == adsp->pc_sp &&
+		s->cntr_sp == adsp->cntr_sp &&
+		s->stat_sp == adsp->stat_sp &&
+		s->loop_sp == adsp->loop_sp &&
+		memcmp(&s->core, &adsp->core, sizeof(ADSPCORE)) == 0 &&
+		memcmp(s->i, adsp->i, sizeof(s->i)) == 0 &&
+		memcmp(s->m, adsp->m, sizeof(s->m)) == 0 &&
+		memcmp(s->l, adsp->l, sizeof(s->l)) == 0)
+	{
+		/* Pure read-only spin-wait: identical state across iterations with no writes/IO */
+		adsp->icount = 1;
+		return;
+	}
+
+	/* Active work loop: back off checks */
+	s->gen = s_adsp_spin_gen - 1u;
+	s_adsp_spin_wait[slot] = 64;
+}
+
 /* execute instructions on this CPU until icount expires */
 //static CPU_EXECUTE( adsp21xx )
 int adsp21xx_execute(adsp2100_state *adsp, int cycles)
@@ -924,6 +1047,14 @@ int adsp21xx_execute(adsp2100_state *adsp, int cycles)
 	adsp->cycles_start = cycles;
 
 	check_irqs(adsp);
+
+	if (__builtin_expect(adsp->idle != 0, 0)) {
+		adsp->total_cycles += cycles;
+		adsp->cycles_start = adsp->icount = 0;
+		return cycles;
+	}
+
+	s_adsp_spin_gen++;
 
 	/* count cycles and interrupt cycles */
 	adsp->icount = cycles;
@@ -990,12 +1121,13 @@ int adsp21xx_execute(adsp2100_state *adsp, int cycles)
 				if (op & 0x008000)
 				{
 					adsp->idle = 1;
-					adsp->icount = 0;
+					adsp->icount = 1;
 				}
 				else
 				{
 					if (CONDITION(adsp, op & 15))
 					{
+						s_adsp_mem_touched++;
 						if (op & 0x020) adsp->flagout = 0;
 						if (op & 0x010) adsp->flagout ^= 1;
 						if (adsp->chip_type >= CHIP_TYPE_ADSP2101)
@@ -1194,10 +1326,22 @@ int adsp21xx_execute(adsp2100_state *adsp, int cycles)
 				/* 000110xx xxxxxxxx xxxxxxxx  conditional jump (immediate addr) */
 				if (CONDITION(adsp, op & 15))
 				{
-					adsp->pc = (op >> 4) & 0x3fff;
+					UINT32 target = (op >> 4) & 0x3fff;
+					adsp->pc = target;
 					/* check for a busy loop */
-					if (adsp->pc == adsp->ppc)
-						adsp->icount = 0;
+					if (target == adsp->ppc)
+						adsp->icount = 1;
+					else if (target < adsp->ppc && (adsp->ppc - target) <= 16u && adsp->icount > 16) {
+						UINT32 slot = adsp->ppc & (ADSP_SPIN_SLOTS - 1u);
+						if (--s_adsp_spin_wait[slot] < 0)
+							adsp_spin_check(adsp, target);
+					}
+				}
+				else
+				{
+					UINT32 target = (op >> 4) & 0x3fff;
+					if (target < adsp->ppc)
+						s_adsp_spin[adsp->ppc & (ADSP_SPIN_SLOTS - 1u)].gen = s_adsp_spin_gen - 1u;
 				}
 				break;
 			case 0x1c: case 0x1d: case 0x1e: case 0x1f:

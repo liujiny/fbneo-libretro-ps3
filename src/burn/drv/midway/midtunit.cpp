@@ -127,7 +127,7 @@ static INT32 MemIndex()
 // dcs sound helpers
 static void dcs_sound_sync()
 {
-	INT32 cyc = ((double)TMS34010TotalCycles() / 63 * 100) - Dcs2kTotalCycles();
+	INT32 cyc = (INT32)(((INT64)TMS34010TotalCycles() * 100) / 63) - Dcs2kTotalCycles();
 	if (cyc > 0) {
 		Dcs2kRun(cyc);
 	}
@@ -135,7 +135,7 @@ static void dcs_sound_sync()
 
 static void dcs_sound_sync_end()
 {
-	INT32 cyc = ((double)10000000 * 100 / nBurnFPS) - Dcs2kTotalCycles();
+	INT32 cyc = (INT32)((INT64)10000000 * 100 / nBurnFPS) - Dcs2kTotalCycles();
 	if (cyc > 0) {
 		Dcs2kRun(cyc);
 	}
@@ -543,9 +543,29 @@ static INT32 ScanlineRender(INT32 line, TMS34010Display *info)
 		}
 	}
 
-	for (INT32 x = heblnk; x < hsblnk; x++) {
-		if ((x - heblnk) >= nScreenWidth) break;
-		dest[x - heblnk] = BURN_ENDIAN_SWAP_INT16(src[col++ & 0x1FF] & BURN_ENDIAN_SWAP_INT16(0x7FFF));
+	INT32 count = hsblnk - heblnk;
+	if (count > nScreenWidth) count = nScreenWidth;
+	if (count > 0) {
+		UINT32 c = (UINT32)col & 0x1FFu;
+		INT32 rem = count;
+		UINT16 *d = dest;
+		while (rem > 0) {
+			INT32 chunk = 512 - (INT32)c;
+			if (chunk > rem) chunk = rem;
+			const UINT16 *s = src + c;
+			for (INT32 i = 0; i < chunk; i++) {
+#if (defined(__PS3__) || defined(__PSL1GHT__)) && defined(WORDS_BIGENDIAN)
+				UINT32 v;
+				__asm__("lhbrx %0,%1,%2" : "=r"(v) : "b"(s), "r"((UINT32)i << 1), "m"(s[i]));
+				d[i] = (UINT16)(v & 0x7FFFu);
+#else
+				d[i] = BURN_ENDIAN_SWAP_INT16(s[i]) & 0x7FFFu;
+#endif
+			}
+			c = (c + (UINT32)chunk) & 0x1FFu;
+			d += chunk;
+			rem -= chunk;
+		}
 	}
 
 	return 0;
@@ -1274,9 +1294,12 @@ INT32 TUnitFrame()
 		TMS34010GenerateScanline(our_line);
 
 		if (nSoundType == SOUND_DCS) {
-			HandleDCSIRQ(i);
-
-			dcs_sound_sync(); // sync to main cpu
+			if (i == 0 || i == 96 || i == 192) {
+				dcs_sound_sync();
+				HandleDCSIRQ(i);
+			} else if ((i & 15) == 15) {
+				dcs_sound_sync();
+			}
 			if (i == nInterleave - 1) dcs_sound_sync_end();
 		}
 

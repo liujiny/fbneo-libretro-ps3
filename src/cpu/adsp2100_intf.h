@@ -34,6 +34,7 @@ int Adsp2100MapHandler(uintptr_t nHandler, unsigned int nStart, unsigned int nEn
 
 int Adsp2100MapData(unsigned char* pMemory, unsigned int nStart, unsigned int nEnd, int nType);
 int Adsp2100MapDataHandler(uintptr_t nHandler, unsigned int nStart, unsigned int nEnd, int nType);
+void Adsp2100SetExt32Data(UINT32 *pExt32, UINT32 mask);
 
 int Adsp2100SetReadLongHandler(int i, pAdsp2100ReadLongHandler pHandler);
 int Adsp2100SetWriteLongHandler(int i, pAdsp2100WriteLongHandler pHandler);

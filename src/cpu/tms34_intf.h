@@ -46,6 +46,26 @@ UINT8 TMS34010ReadByte(UINT32 address);
 UINT16 TMS34010ReadWord(UINT32 address);
 void TMS34010WriteByte(UINT32 address, UINT8 value);
 void TMS34010WriteWord(UINT32 address, UINT16 value);
+extern UINT32 g_tms34_op_page;
+extern const UINT8 *g_tms34_op_ptr;
+UINT16 TMS34010ReadOp16Slow(UINT32 byte_addr);
+
+static inline UINT16 TMS34010ReadOp16Fast(UINT32 byte_addr)
+{
+	UINT32 pg = (byte_addr >> 9) & 0xFFFFFu;
+	const UINT8 *p = g_tms34_op_ptr;
+	if (__builtin_expect(pg == g_tms34_op_page && p != NULL, 1)) {
+		UINT32 off = byte_addr & 0x1FFu;
+#if (defined(__PS3__) || defined(__PSL1GHT__)) && defined(WORDS_BIGENDIAN)
+		UINT32 v;
+		__asm__("lhbrx %0,%1,%2" : "=r"(v) : "b"(p), "r"(off), "m"(*(const UINT16 *)(p + off)));
+		return (UINT16)v;
+#else
+		return BURN_ENDIAN_SWAP_INT16(*(const UINT16 *)(p + off));
+#endif
+	}
+	return TMS34010ReadOp16Slow(byte_addr);
+}
 void TMS34010MapMemory(UINT8 *mem, UINT32 start, UINT32 end, UINT8 type);
 void TMS34010UnmapMemory(UINT32 start, UINT32 end, UINT8 type);
 void TMS34010MapHandler(uintptr_t num, UINT32 start, UINT32 end, UINT8 type);
