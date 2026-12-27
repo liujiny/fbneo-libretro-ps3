@@ -1716,6 +1716,7 @@ static void Darius2RenderSprites(INT32 PriorityDraw)
 
 		if (x > 0x3c0) x -= 0x400;
 		if (y > 0x180) y -= 0x200;
+		if (x >= nScreenWidth || x <= -16 || y >= nScreenHeight || y <= -16) continue;
 
 		Draw16x16MaskTile(pTransDraw, Code, x, y, xFlip, yFlip, Colour, 4, 0, 0, TaitoSpritesA);
 	}
@@ -1750,6 +1751,7 @@ static void Darius2dRenderSprites(INT32 PriorityDraw)
 
 		if (x > 0x3c0) x -= 0x400;
 		if (y > 0x180) y -= 0x200;
+		if (x >= nScreenWidth || x <= -16 || y >= nScreenHeight || y <= -16) continue;
 
 		Draw16x16MaskTile(pTransDraw, Code, x, y, xFlip, yFlip, Colour, 4, 0, 0, TaitoSpritesA);
 	}
@@ -1860,7 +1862,11 @@ static INT32 Darius2Frame()
 	SekNewFrame();
 	ZetNewFrame();
 
+#if defined(__PS3__) || defined(__PSL1GHT__)
+	INT32 nInterleave = 50;
+#else
 	INT32 nInterleave = 100;
+#endif
 	INT32 nCyclesTotal[3] = { nTaitoCyclesTotal[0], nTaitoCyclesTotal[1], nTaitoCyclesTotal[2]};
 	INT32 nCyclesDone[3] = { nCyclesExtra[0], nCyclesExtra[1], 0};
 
@@ -1902,7 +1908,11 @@ static INT32 Darius2dFrame()
 	SekNewFrame();
 	ZetNewFrame();
 
+#if defined(__PS3__) || defined(__PSL1GHT__)
+	INT32 nInterleave = 50;
+#else
 	INT32 nInterleave = 100;
+#endif
 	INT32 nCyclesTotal[2] = { nTaitoCyclesTotal[0], nTaitoCyclesTotal[1]};
 	INT32 nCyclesDone[2] = { nCyclesExtra[0], 0};
 

@@ -208,8 +208,12 @@ static UINT8 __fastcall groundfx_main_read_byte(UINT32 address)
 	return 0;
 }
 
+static UINT32 s_groundfx_pal_shadow[0x10000 / 4];
+static INT32  s_groundfx_pal_valid = 0;
+
 static INT32 DrvDoReset(INT32 clear_mem)
 {
+	s_groundfx_pal_valid = 0;
 	if (clear_mem) {
 		memset (TaitoRamStart, 0, TaitoRamEnd - TaitoRamStart);
 	}
@@ -427,6 +431,7 @@ static INT32 DrvExit()
 	TaitoICExit();
 
 	BurnFree(TaitoMem);
+	s_groundfx_pal_valid = 0;
 
 	return 0;
 }
@@ -435,16 +440,26 @@ static void DrvPaletteUpdate()
 {
 	UINT32 *pal = (UINT32*)TaitoPaletteRam;
 
-	for (INT32 i = 0; i < 0x10000/4; i++)
-	{
-		UINT32 color = BURN_ENDIAN_SWAP_INT32(pal[i]);
-		color = (color << 16) | (color >> 16);
+	if (!s_groundfx_pal_valid || DrvRecalc) {
+		for (INT32 i = 0; i < 0x10000/4; i++) {
+			UINT32 raw = pal[i];
+			s_groundfx_pal_shadow[i] = raw;
+			UINT32 color = BURN_ENDIAN_SWAP_INT32(raw);
+			color = (color << 16) | (color >> 16);
+			TaitoPalette[i] = BurnHighCol((UINT8)(color >> 16), (UINT8)(color >> 8), (UINT8)color, 0);
+		}
+		s_groundfx_pal_valid = 1;
+		return;
+	}
 
-		UINT8 r = color >> 16;
-		UINT8 g = color >> 8;
-		UINT8 b = color;
-
-		TaitoPalette[i] = BurnHighCol(r,g,b,0);
+	for (INT32 i = 0; i < 0x10000/4; i++) {
+		UINT32 raw = pal[i];
+		if (raw != s_groundfx_pal_shadow[i]) {
+			s_groundfx_pal_shadow[i] = raw;
+			UINT32 color = BURN_ENDIAN_SWAP_INT32(raw);
+			color = (color << 16) | (color >> 16);
+			TaitoPalette[i] = BurnHighCol((UINT8)(color >> 16), (UINT8)(color >> 8), (UINT8)color, 0);
+		}
 	}
 }
 
@@ -653,7 +668,11 @@ static INT32 DrvFrame()
 		}
 	}
 
+#if defined(__PS3__) || defined(__PSL1GHT__)
+	INT32 nInterleave = 64;
+#else
 	INT32 nInterleave = 256;
+#endif
 	INT32 nCyclesTotal[1] = { 20000000 / 60 };
 	INT32 nCyclesDone[1] = { 0 };
 
@@ -662,7 +681,7 @@ static INT32 DrvFrame()
 		SekOpen(0);
 		CPU_RUN(0, Sek);
 
-		if (i == 255)
+		if (i == nInterleave - 1)
 		{
 			SekSetIRQLine(4, CPU_IRQSTATUS_AUTO);
 		}
@@ -715,6 +734,7 @@ static INT32 DrvScan(INT32 nAction, INT32 *pnMin)
 
 		SCAN_VAR(coin_word);
 		SCAN_VAR(interrupt5_timer);
+		if (nAction & ACB_WRITE) s_groundfx_pal_valid = 0;
 	}
 
 	return 0;

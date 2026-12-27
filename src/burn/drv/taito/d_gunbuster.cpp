@@ -144,15 +144,23 @@ static void __fastcall gunbuster_write_byte(UINT32 address, UINT8 data)
 		case 0x500001:
 		case 0x500002:
 		case 0x500003:
+#if defined(__PS3__) || defined(__PSL1GHT__)
+			gun_interrupt_timer = 3;
+#else
 			gun_interrupt_timer = 10;
+#endif
 		return;
 	}
 
 	if (address != 0x400000) bprintf (0, _T("WB: %5.5x, %2.2x\n"), address, data);
 }
 
+static UINT16 s_gunbustr_pal_shadow[0x2000 / 2];
+static INT32  s_gunbustr_pal_valid = 0;
+
 static INT32 DrvDoReset(INT32 full_reset)
 {
+	s_gunbustr_pal_valid = 0;
 	if (full_reset) {
 		memset (TaitoRamStart, 0, TaitoRamEnd - TaitoRamStart);
 	}
@@ -334,6 +342,7 @@ static INT32 DrvExit()
 	BurnGunExit();
 
 	BurnFree(TaitoMem);
+	s_gunbustr_pal_valid = 0;
 
 	return 0;
 }
@@ -342,17 +351,30 @@ static void DrvPaletteUpdate()
 {
 	UINT16 *p = (UINT16*)TaitoPaletteRam;
 
-	for (INT32 i = 0; i < 0x2000/2; i++)
-	{
-		UINT8 r = (BURN_ENDIAN_SWAP_INT16(p[i]) >> 10) & 0x1f;
-		UINT8 g = (BURN_ENDIAN_SWAP_INT16(p[i]) >>  5) & 0x1f;
-		UINT8 b = (BURN_ENDIAN_SWAP_INT16(p[i]) >>  0) & 0x1f;
+	if (!s_gunbustr_pal_valid || DrvRecalc) {
+		for (INT32 i = 0; i < 0x2000/2; i++) {
+			UINT16 raw = p[i];
+			s_gunbustr_pal_shadow[i] = raw;
+			UINT16 c = BURN_ENDIAN_SWAP_INT16(raw);
+			UINT8 r = (c >> 10) & 0x1f;
+			UINT8 g = (c >>  5) & 0x1f;
+			UINT8 b = (c >>  0) & 0x1f;
+			TaitoPalette[i] = BurnHighCol((r << 3) | (r >> 2), (g << 3) | (g >> 2), (b << 3) | (b >> 2), 0);
+		}
+		s_gunbustr_pal_valid = 1;
+		return;
+	}
 
-		r = (r << 3) | (r >> 2);
-		g = (g << 3) | (g >> 2);
-		b = (b << 3) | (b >> 2);
-
-		TaitoPalette[i] = BurnHighCol(r,g,b,0);
+	for (INT32 i = 0; i < 0x2000/2; i++) {
+		UINT16 raw = p[i];
+		if (raw != s_gunbustr_pal_shadow[i]) {
+			s_gunbustr_pal_shadow[i] = raw;
+			UINT16 c = BURN_ENDIAN_SWAP_INT16(raw);
+			UINT8 r = (c >> 10) & 0x1f;
+			UINT8 g = (c >>  5) & 0x1f;
+			UINT8 b = (c >>  0) & 0x1f;
+			TaitoPalette[i] = BurnHighCol((r << 3) | (r >> 2), (g << 3) | (g >> 2), (b << 3) | (b >> 2), 0);
+		}
 	}
 }
 
@@ -472,10 +494,8 @@ static void draw_sprites(int x_offs,int y_offs)
 
 static INT32 DrvDraw()
 {
-//	if (DrvRecalc) {
-		DrvPaletteUpdate();
-		DrvRecalc = 1;
-//	}
+	DrvPaletteUpdate();
+	DrvRecalc = 0;
 
 	UINT8 layer[5];
 	UINT16 priority = TC0480SCPGetBgPriority();
@@ -541,7 +561,11 @@ static INT32 DrvFrame()
 
 	}
 
+#if defined(__PS3__) || defined(__PSL1GHT__)
+	INT32 nInterleave = 64;
+#else
 	INT32 nInterleave = 256;
+#endif
 	INT32 nCyclesTotal[1] = { 16000000 / 60 };
 	INT32 nCyclesDone[1] = { 0 };
 
@@ -550,11 +574,15 @@ static INT32 DrvFrame()
 		SekOpen(0);
 		CPU_RUN(0, Sek);
 
-		if (i == 255)
+		if (i == nInterleave - 1)
 		{
 			SekSetIRQLine(4, CPU_IRQSTATUS_AUTO);
 
+#if defined(__PS3__) || defined(__PSL1GHT__)
+			gun_interrupt_timer = 5;
+#else
 			gun_interrupt_timer = 20;
+#endif
 		}
 		else if (gun_interrupt_timer >= 0)
 		{
@@ -607,6 +635,7 @@ static INT32 DrvScan(INT32 nAction, INT32 *pnMin)
 		BurnGunScan();
 
 		SCAN_VAR(gun_interrupt_timer);
+		if (nAction & ACB_WRITE) s_gunbustr_pal_valid = 0;
 	}
 
 	return 0;

@@ -22,6 +22,9 @@ static INT32 TC0480SCPColBase;
 static INT32 TC0480SCPDblWidth;
 static UINT8 *TC0480SCPPriMap = NULL;
 static INT32 TC0480SCPYVisOffset;
+static UINT8 s_tc0480_char_shadow[0x2000];
+static UINT8 s_tc0480_char_nz[256];
+static INT32 s_tc0480_char_valid = 0;
 
 static const UINT16 TC0480SCPBgPriLookup[8] =
 {
@@ -421,171 +424,264 @@ static inline void DrawScanLine(INT32 y, const UINT16 *src, INT32 Transparent, I
 	}
 }
 
+static void TC0480SCPRenderScanlineDirect(
+	INT32 y, INT32 minx, INT32 maxx, INT32 ySrcIndex, INT32 xIndex, INT32 xStep,
+	INT32 Columns, INT32 WidthMask, const UINT16 *VideoRam, const UINT8 *pSrc,
+	INT32 Opaque, UINT8 Prio)
+{
+	const INT32 my = (ySrcIndex >> 4) & 31;
+	const INT32 ty_raw = ySrcIndex & 15;
+	const UINT16 *vrow = VideoRam + (my * Columns * 2);
+	const INT32 tileMask = TC0480SCPTilesNum - 1;
+	const INT32 colBase = TC0480SCPColBase;
+
+	UINT16 *pPixel = pTransDraw + (y * nScreenWidth) + minx;
+	UINT8 *pPrio = TC0480SCPPriMap ? (TC0480SCPPriMap + (y * nScreenWidth) + minx) : NULL;
+	INT32 rem = maxx - minx;
+	xIndex += minx * xStep;
+
+	if (xStep == 0x10000) {
+		INT32 sx_px = (xIndex >> 16) & WidthMask;
+		while (rem > 0) {
+			const INT32 mx = sx_px >> 4;
+			const INT32 tx0 = sx_px & 15;
+			INT32 span = 16 - tx0;
+			if (span > rem) span = rem;
+
+			const UINT16 Attr = BURN_ENDIAN_SWAP_INT16(vrow[mx * 2]);
+			const INT32 Code = BURN_ENDIAN_SWAP_INT16(vrow[mx * 2 + 1]) & tileMask;
+			const UINT16 pal = (UINT16)(((Attr & 0xff) + colBase) << 4);
+			const INT32 xFlip = (Attr >> 14) & 1;
+			const INT32 yFlip = (Attr >> 15) & 1;
+			const UINT8 *trow = pSrc + (Code << 8) + ((yFlip ? (15 - ty_raw) : ty_raw) << 4);
+
+			if (Opaque) {
+				if (!xFlip) {
+					const UINT8 *s = trow + tx0;
+					for (INT32 i = 0; i < span; i++) pPixel[i] = pal | s[i];
+				} else {
+					const UINT8 *s = trow + (15 - tx0);
+					for (INT32 i = 0; i < span; i++) pPixel[i] = pal | s[-i];
+				}
+				if (pPrio) {
+					for (INT32 i = 0; i < span; i++) pPrio[i] = Prio;
+				}
+			} else {
+				if (pPrio) {
+					if (!xFlip) {
+						const UINT8 *s = trow + tx0;
+						for (INT32 i = 0; i < span; i++) {
+							UINT8 px = s[i];
+							if (px & 0x0f) { pPixel[i] = pal | px; pPrio[i] = Prio; }
+						}
+					} else {
+						const UINT8 *s = trow + (15 - tx0);
+						for (INT32 i = 0; i < span; i++) {
+							UINT8 px = s[-i];
+							if (px & 0x0f) { pPixel[i] = pal | px; pPrio[i] = Prio; }
+						}
+					}
+				} else {
+					if (!xFlip) {
+						const UINT8 *s = trow + tx0;
+						for (INT32 i = 0; i < span; i++) {
+							UINT8 px = s[i];
+							if (px & 0x0f) pPixel[i] = pal | px;
+						}
+					} else {
+						const UINT8 *s = trow + (15 - tx0);
+						for (INT32 i = 0; i < span; i++) {
+							UINT8 px = s[-i];
+							if (px & 0x0f) pPixel[i] = pal | px;
+						}
+					}
+				}
+			}
+
+			sx_px = (sx_px + span) & WidthMask;
+			pPixel += span;
+			if (pPrio) pPrio += span;
+			rem -= span;
+		}
+		return;
+	}
+
+	/* General zoomed scanline path: cache decoded tile row while mx stays constant */
+	INT32 last_mx = -1;
+	UINT16 pal = 0;
+	INT32 xFlip = 0;
+	const UINT8 *trow = pSrc;
+
+	if (Opaque) {
+		if (pPrio) {
+			for (INT32 i = 0; i < rem; i++) {
+				const INT32 sx_px = (xIndex >> 16) & WidthMask;
+				const INT32 mx = sx_px >> 4;
+				if (mx != last_mx) {
+					last_mx = mx;
+					const UINT16 Attr = BURN_ENDIAN_SWAP_INT16(vrow[mx * 2]);
+					const INT32 Code = BURN_ENDIAN_SWAP_INT16(vrow[mx * 2 + 1]) & tileMask;
+					pal = (UINT16)(((Attr & 0xff) + colBase) << 4);
+					xFlip = (Attr >> 14) & 1;
+					const INT32 yFlip = (Attr >> 15) & 1;
+					trow = pSrc + (Code << 8) + ((yFlip ? (15 - ty_raw) : ty_raw) << 4);
+				}
+				const INT32 tx = sx_px & 15;
+				pPixel[i] = pal | trow[xFlip ? (15 - tx) : tx];
+				pPrio[i] = Prio;
+				xIndex += xStep;
+			}
+		} else {
+			for (INT32 i = 0; i < rem; i++) {
+				const INT32 sx_px = (xIndex >> 16) & WidthMask;
+				const INT32 mx = sx_px >> 4;
+				if (mx != last_mx) {
+					last_mx = mx;
+					const UINT16 Attr = BURN_ENDIAN_SWAP_INT16(vrow[mx * 2]);
+					const INT32 Code = BURN_ENDIAN_SWAP_INT16(vrow[mx * 2 + 1]) & tileMask;
+					pal = (UINT16)(((Attr & 0xff) + colBase) << 4);
+					xFlip = (Attr >> 14) & 1;
+					const INT32 yFlip = (Attr >> 15) & 1;
+					trow = pSrc + (Code << 8) + ((yFlip ? (15 - ty_raw) : ty_raw) << 4);
+				}
+				const INT32 tx = sx_px & 15;
+				pPixel[i] = pal | trow[xFlip ? (15 - tx) : tx];
+				xIndex += xStep;
+			}
+		}
+	} else {
+		if (pPrio) {
+			for (INT32 i = 0; i < rem; i++) {
+				const INT32 sx_px = (xIndex >> 16) & WidthMask;
+				const INT32 mx = sx_px >> 4;
+				if (mx != last_mx) {
+					last_mx = mx;
+					const UINT16 Attr = BURN_ENDIAN_SWAP_INT16(vrow[mx * 2]);
+					const INT32 Code = BURN_ENDIAN_SWAP_INT16(vrow[mx * 2 + 1]) & tileMask;
+					pal = (UINT16)(((Attr & 0xff) + colBase) << 4);
+					xFlip = (Attr >> 14) & 1;
+					const INT32 yFlip = (Attr >> 15) & 1;
+					trow = pSrc + (Code << 8) + ((yFlip ? (15 - ty_raw) : ty_raw) << 4);
+				}
+				const INT32 tx = sx_px & 15;
+				const UINT8 px = trow[xFlip ? (15 - tx) : tx];
+				if (px & 0x0f) {
+					pPixel[i] = pal | px;
+					pPrio[i] = Prio;
+				}
+				xIndex += xStep;
+			}
+		} else {
+			for (INT32 i = 0; i < rem; i++) {
+				const INT32 sx_px = (xIndex >> 16) & WidthMask;
+				const INT32 mx = sx_px >> 4;
+				if (mx != last_mx) {
+					last_mx = mx;
+					const UINT16 Attr = BURN_ENDIAN_SWAP_INT16(vrow[mx * 2]);
+					const INT32 Code = BURN_ENDIAN_SWAP_INT16(vrow[mx * 2 + 1]) & tileMask;
+					pal = (UINT16)(((Attr & 0xff) + colBase) << 4);
+					xFlip = (Attr >> 14) & 1;
+					const INT32 yFlip = (Attr >> 15) & 1;
+					trow = pSrc + (Code << 8) + ((yFlip ? (15 - ty_raw) : ty_raw) << 4);
+				}
+				const INT32 tx = sx_px & 15;
+				const UINT8 px = trow[xFlip ? (15 - tx) : tx];
+				if (px & 0x0f) {
+					pPixel[i] = pal | px;
+				}
+				xIndex += xStep;
+			}
+		}
+	}
+}
+
 static void TC0480SCPRenderLayer01(INT32 Layer, INT32 Opaque, UINT8 *pSrc, UINT32 Prio)
 {
-	INT32 mx, my, Attr, Code, Colour, x, y, sx, TileIndex = 0, Offset, Flip, xFlip, yFlip, xZoom, yZoom, i, yIndex, ySrcIndex, RowIndex, xIndex, xStep, Columns, WidthMask;
-	
-	UINT16 *Dst16, *Src16;
-	UINT16 ScanLine[512];
-	UINT16 *pSrcTileMap = pTC0480SCPTempDraw;
-	
+	INT32 minx = 0, maxx = nScreenWidth, miny = 0, maxy = nScreenHeight;
+	GenericTilesGetClip(&minx, &maxx, &miny, &maxy);
+	if (minx < 0) minx = 0;
+	if (maxx > nScreenWidth) maxx = nScreenWidth;
+	if (miny < 0) miny = 0;
+	if (maxy > nScreenHeight) maxy = nScreenHeight;
+	if (minx >= maxx || miny >= maxy) return;
+
 	UINT16 *VideoRam = (UINT16*)TC0480SCPRam + 0x0000;
 	UINT16 *ScrollRam = (UINT16*)TC0480SCPRam + 0x2000;
-	
+
 	if (TC0480SCPDblWidth) {
 		VideoRam = (UINT16*)TC0480SCPRam + 0x0000;
 		ScrollRam = (UINT16*)TC0480SCPRam + 0x4000;
 	}
-	
+
 	if (Layer == 1) {
 		VideoRam = (UINT16*)TC0480SCPRam + 0x0800;
 		ScrollRam = (UINT16*)TC0480SCPRam + 0x2200;
-		
+
 		if (TC0480SCPDblWidth) {
 			VideoRam = (UINT16*)TC0480SCPRam + 0x1000;
 			ScrollRam = (UINT16*)TC0480SCPRam + 0x4200;
 		}
 	}
-	
-	Columns = 32;
-	WidthMask = 0x1ff;
+
+	INT32 Columns = 32;
+	INT32 WidthMask = 0x1ff;
 	if (TC0480SCPDblWidth) {
 		Columns = 64;
 		WidthMask = 0x3ff;
 	}
-	
-	xZoom = 0x10000 - (TC0480SCPCtrl[0x08 + Layer] & 0xff00);
-	yZoom = 0x10000 - (((TC0480SCPCtrl[0x08 + Layer] & 0xff) - 0x7f) * 512);
-	
-	// Render the tilemap to a buffer
-	memset(pTC0480SCPTempDraw, 0, 1024 * 512 * sizeof(UINT16));
-	for (my = 0; my < 32; my++) {
-		for (mx = 0; mx < Columns; mx++) {
-			Offset = 2 * TileIndex;
-			Attr = BURN_ENDIAN_SWAP_INT16(VideoRam[Offset]);
-			Code = BURN_ENDIAN_SWAP_INT16(VideoRam[Offset + 1]) & (TC0480SCPTilesNum - 1);
-			Colour = Attr & 0xff;
-			Flip = (Attr & 0xc000) >> 14;
-			xFlip = (Flip >> 0) & 0x01;
-			yFlip = (Flip >> 1) & 0x01;
-			
-			Colour += TC0480SCPColBase;
-		
-			x = 16 * mx;
-			y = 16 * my;
-			
-			if (Opaque) {
-				if (xFlip) {
-					if (yFlip) {
-						RenderTile_FlipXY(pTC0480SCPTempDraw, Code, x, y, Colour, 4, 0, pSrc);
-					} else {
-						RenderTile_FlipX(pTC0480SCPTempDraw, Code, x, y, Colour, 4, 0, pSrc);
-					}
-				} else {
-					if (yFlip) {
-						RenderTile_FlipY(pTC0480SCPTempDraw, Code, x, y, Colour, 4, 0, pSrc);
-					} else {
-						RenderTile(pTC0480SCPTempDraw, Code, x, y, Colour, 4, 0, pSrc);
-					}
-				}
-			} else {
-				if (xFlip) {
-					if (yFlip) {
-						RenderTile_Mask_FlipXY(pTC0480SCPTempDraw, Code, x, y, Colour, 4, 0, 0, pSrc);
-					} else {
-						RenderTile_Mask_FlipX(pTC0480SCPTempDraw, Code, x, y, Colour, 4, 0, 0, pSrc);
-					}
-				} else {
-					if (yFlip) {
-						RenderTile_Mask_FlipY(pTC0480SCPTempDraw, Code, x, y, Colour, 4, 0, 0, pSrc);
-					} else {
-						RenderTile_Mask(pTC0480SCPTempDraw, Code, x, y, Colour, 4, 0, 0, pSrc);
-					}
-				}				
-			}
-			
-			TileIndex++;
-		}
-	}
-	
-	sx = ((BgScrollX[Layer] + 15 + Layer * 4) << 16) + ((255 - (TC0480SCPCtrl[0x10 + Layer] & 0xff)) << 8);
+
+	INT32 xZoom = 0x10000 - (TC0480SCPCtrl[0x08 + Layer] & 0xff00);
+	INT32 yZoom = 0x10000 - (((TC0480SCPCtrl[0x08 + Layer] & 0xff) - 0x7f) * 512);
+
+	INT32 sx = ((BgScrollX[Layer] + 15 + Layer * 4) << 16) + ((255 - (TC0480SCPCtrl[0x10 + Layer] & 0xff)) << 8);
 	sx += (-TC0480SCPXOffset - 15 - Layer * 4) * xZoom;
 
-	yIndex = (BgScrollY[Layer] << 16) + ((TC0480SCPCtrl[0x14 + Layer] & 0xff) << 8);
+	INT32 yIndex = (BgScrollY[Layer] << 16) + ((TC0480SCPCtrl[0x14 + Layer] & 0xff) << 8);
 	yIndex -= (-TC0480SCPYOffset - TC0480SCPYVisOffset) * yZoom;
+	yIndex += miny * yZoom;
 
-	y = 0;
-		
-	do {
-		ySrcIndex = (yIndex >> 16) & 0x1ff;
+	for (INT32 y = miny; y < maxy; y++) {
+		INT32 ySrcIndex = (yIndex >> 16) & 0x1ff;
+		INT32 RowIndex = ySrcIndex;
+		INT32 xIndex = sx - ((BURN_ENDIAN_SWAP_INT16(ScrollRam[RowIndex]) << 16)) - ((BURN_ENDIAN_SWAP_INT16(ScrollRam[RowIndex + 0x800]) << 8) & 0xffff);
 
-		RowIndex = ySrcIndex;
+		TC0480SCPRenderScanlineDirect(y, minx, maxx, ySrcIndex, xIndex, xZoom, Columns, WidthMask, VideoRam, pSrc, Opaque, (UINT8)Prio);
 
-		xIndex = sx - ((BURN_ENDIAN_SWAP_INT16(ScrollRam[RowIndex]) << 16)) - ((BURN_ENDIAN_SWAP_INT16(ScrollRam[RowIndex + 0x800]) << 8) & 0xffff);
-
-		Src16 = pSrcTileMap + (ySrcIndex * Columns * 16);
-		Dst16 = ScanLine;
-
-		xStep = xZoom;
-
-		if (Opaque) {
-			for (i = 0; i < 512; i++) {
-				*Dst16++ = Src16[(xIndex >> 16) & WidthMask];
-				xIndex += xStep;
-			}
-		} else {
-			for (i = 0; i < 512; i++) {
-				INT32 Pix = Src16[(xIndex >> 16) & WidthMask];
-				
-				if ((Pix & 0x0f) != 0) {
-					*Dst16++ = Pix;
-				} else {
-					*Dst16++ = 0x8000;
-				}
-				xIndex += xStep;
-			}
-		}
-
-		if (Opaque) {
-			DrawScanLine(y, ScanLine, 0, Prio);
-		} else {
-			DrawScanLine(y, ScanLine, 1, Prio);
-		}
-		
 		yIndex += yZoom;
-		y++;
-	} while (y < nScreenHeight);
+	}
 }
 
 static void TC0480SCPRenderLayer23(INT32 Layer, INT32 Opaque, UINT8 *pSrc, INT32 Prio)
 {
-	INT32 mx, my, Attr, Code, Colour, x, y, sx, TileIndex = 0, Offset, Flip, xFlip, yFlip, xZoom, yZoom, i, yIndex, ySrcIndex, RowIndex, RowZoom, xIndex, xStep, Columns, WidthMask;
-	
-	UINT16 *Dst16, *Src16;
-	UINT16 ScanLine[512];
-	UINT16 *pSrcTileMap = pTC0480SCPTempDraw;
-	
-	xZoom = 0x10000 - (TC0480SCPCtrl[0x08 + Layer] & 0xff00);
-	yZoom = 0x10000 - (((TC0480SCPCtrl[0x08 + Layer] & 0xff) - 0x7f) * 512);
-	
+	INT32 minx = 0, maxx = nScreenWidth, miny = 0, maxy = nScreenHeight;
+	GenericTilesGetClip(&minx, &maxx, &miny, &maxy);
+	if (minx < 0) minx = 0;
+	if (maxx > nScreenWidth) maxx = nScreenWidth;
+	if (miny < 0) miny = 0;
+	if (maxy > nScreenHeight) maxy = nScreenHeight;
+	if (minx >= maxx || miny >= maxy) return;
+
+	INT32 xZoom = 0x10000 - (TC0480SCPCtrl[0x08 + Layer] & 0xff00);
+	INT32 yZoom = 0x10000 - (((TC0480SCPCtrl[0x08 + Layer] & 0xff) - 0x7f) * 512);
+
 	UINT16 *VideoRam = (UINT16*)TC0480SCPRam + 0x1000;
 	UINT16 *ScrollRam = (UINT16*)TC0480SCPRam + 0x2400;
 	UINT16 *RowZoomRam = (UINT16*)TC0480SCPRam + 0x3000;
 	UINT16 *ColumnRam = (UINT16*)TC0480SCPRam + 0x3400;
-	
+
 	if (TC0480SCPDblWidth) {
 		VideoRam = (UINT16*)TC0480SCPRam + 0x2000;
 		ScrollRam = (UINT16*)TC0480SCPRam + 0x4400;
 		RowZoomRam = (UINT16*)TC0480SCPRam + 0x5000;
 		ColumnRam = (UINT16*)TC0480SCPRam + 0x5400;
 	}
-	
+
 	if (Layer == 3) {
 		VideoRam = (UINT16*)TC0480SCPRam + 0x1800;
 		ScrollRam = (UINT16*)TC0480SCPRam + 0x2600;
 		RowZoomRam = (UINT16*)TC0480SCPRam + 0x3200;
 		ColumnRam = (UINT16*)TC0480SCPRam + 0x3600;
-		
+
 		if (TC0480SCPDblWidth) {
 			VideoRam = (UINT16*)TC0480SCPRam + 0x3000;
 			ScrollRam = (UINT16*)TC0480SCPRam + 0x4600;
@@ -593,88 +689,32 @@ static void TC0480SCPRenderLayer23(INT32 Layer, INT32 Opaque, UINT8 *pSrc, INT32
 			ColumnRam = (UINT16*)TC0480SCPRam + 0x5600;
 		}
 	}
-	
-	Columns = 32;
-	WidthMask = 0x1ff;
+
+	INT32 Columns = 32;
+	INT32 WidthMask = 0x1ff;
 	if (TC0480SCPDblWidth) {
 		Columns = 64;
 		WidthMask = 0x3ff;
 	}
 
-	// Render the tilemap to a buffer
-	memset(pTC0480SCPTempDraw, 0, 1024 * 512 * sizeof(UINT16));
-	for (my = 0; my < 32; my++) {
-		for (mx = 0; mx < Columns; mx++) {
-			Offset = 2 * TileIndex;
-			Attr = BURN_ENDIAN_SWAP_INT16(VideoRam[Offset]);
-			Code = BURN_ENDIAN_SWAP_INT16(VideoRam[Offset + 1]) & (TC0480SCPTilesNum - 1);
-			Colour = Attr & 0xff;
-			Flip = (Attr & 0xc000) >> 14;
-			xFlip = (Flip >> 0) & 0x01;
-			yFlip = (Flip >> 1) & 0x01;
-			
-			Colour += TC0480SCPColBase;
-	
-			x = 16 * mx;
-			y = 16 * my;
-		
-			if (Opaque) {
-				if (xFlip) {
-					if (yFlip) {
-						RenderTile_FlipXY(pTC0480SCPTempDraw, Code, x, y, Colour, 4, 0, pSrc);
-					} else {
-						RenderTile_FlipX(pTC0480SCPTempDraw, Code, x, y, Colour, 4, 0, pSrc);
-					}
-				} else {
-					if (yFlip) {
-						RenderTile_FlipY(pTC0480SCPTempDraw, Code, x, y, Colour, 4, 0, pSrc);
-					} else {
-						RenderTile(pTC0480SCPTempDraw, Code, x, y, Colour, 4, 0, pSrc);
-					}
-				}
-			} else {
-				if (xFlip) {
-					if (yFlip) {
-						RenderTile_Mask_FlipXY(pTC0480SCPTempDraw, Code, x, y, Colour, 4, 0, 0, pSrc);
-					} else {
-						RenderTile_Mask_FlipX(pTC0480SCPTempDraw, Code, x, y, Colour, 4, 0, 0, pSrc);
-					}
-				} else {
-					if (yFlip) {
-						RenderTile_Mask_FlipY(pTC0480SCPTempDraw, Code, x, y, Colour, 4, 0, 0, pSrc);
-					} else {
-						RenderTile_Mask(pTC0480SCPTempDraw, Code, x, y, Colour, 4, 0, 0, pSrc);
-					}
-				}				
-			}
-			
-			TileIndex++;
-		}
-	}
-
-	sx = ((BgScrollX[Layer] + 15 + Layer * 4) << 16) + ((255 - (TC0480SCPCtrl[0x10 + Layer] & 0xff)) << 8);
+	INT32 sx = ((BgScrollX[Layer] + 15 + Layer * 4) << 16) + ((255 - (TC0480SCPCtrl[0x10 + Layer] & 0xff)) << 8);
 	sx += (-TC0480SCPXOffset - 15 - Layer * 4) * xZoom;
 
-	yIndex = (BgScrollY[Layer] << 16) + ((TC0480SCPCtrl[0x14 + Layer] & 0xff) << 8);
+	INT32 yIndex = (BgScrollY[Layer] << 16) + ((TC0480SCPCtrl[0x14 + Layer] & 0xff) << 8);
 	yIndex -= (-TC0480SCPYOffset - TC0480SCPYVisOffset) * yZoom;
-	
-	y = 0;
-	
-	do {
-		ySrcIndex = ((yIndex >> 16) + BURN_ENDIAN_SWAP_INT16(ColumnRam[(y + TC0480SCPYOffset + TC0480SCPYVisOffset) & 0x1ff])) & 0x1ff;
+	yIndex += miny * yZoom;
 
-		RowIndex = ySrcIndex;
+	const INT32 useRowZoom = (TC0480SCPPriReg & (Layer - 1));
 
-		if (TC0480SCPPriReg & (Layer - 1)) {
-			RowZoom = BURN_ENDIAN_SWAP_INT16(RowZoomRam[RowIndex]);
-		} else {
-			RowZoom = 0;
-		}
+	for (INT32 y = miny; y < maxy; y++) {
+		INT32 ySrcIndex = ((yIndex >> 16) + BURN_ENDIAN_SWAP_INT16(ColumnRam[(y + TC0480SCPYOffset + TC0480SCPYVisOffset) & 0x1ff])) & 0x1ff;
+		INT32 RowIndex = ySrcIndex;
+		INT32 RowZoom = useRowZoom ? BURN_ENDIAN_SWAP_INT16(RowZoomRam[RowIndex]) : 0;
 
-		xIndex = sx - ((BURN_ENDIAN_SWAP_INT16(ScrollRam[RowIndex]) << 16)) - ((BURN_ENDIAN_SWAP_INT16(ScrollRam[RowIndex + 0x800]) << 8) & 0xffff);
+		INT32 xIndex = sx - ((BURN_ENDIAN_SWAP_INT16(ScrollRam[RowIndex]) << 16)) - ((BURN_ENDIAN_SWAP_INT16(ScrollRam[RowIndex + 0x800]) << 8) & 0xffff);
 		xIndex -= (-TC0480SCPXOffset - 0x1f + Layer * 4) * ((RowZoom & 0xff) << 8);
-		
-		xStep = xZoom;
+
+		INT32 xStep = xZoom;
 		if (RowZoom) {
 			if (!(RowZoom & 0xff00)) {
 				xStep -= ((RowZoom * 256) & 0xffff);
@@ -682,37 +722,11 @@ static void TC0480SCPRenderLayer23(INT32 Layer, INT32 Opaque, UINT8 *pSrc, INT32
 				xStep -= (((RowZoom & 0xff) * 256) & 0xffff);
 			}
 		}
-		
-		Src16 = pSrcTileMap + (ySrcIndex * Columns * 16);
-		Dst16 = ScanLine;
 
-		if (Opaque) {
-			for (i = 0; i < 512; i++) {
-				*Dst16++ = Src16[(xIndex >> 16) & WidthMask];
-				xIndex += xStep;
-			}
-		} else	{
-			for (i = 0; i < 512; i++) {
-				INT32 Pix = Src16[(xIndex >> 16) & WidthMask];
-					
-				if ((Pix & 0x0f) != 0) {
-					*Dst16++ = Pix;
-				} else {
-					*Dst16++ = 0x8000;
-				}
-				xIndex += xStep;
-			}
-		}
-
-		if (Opaque) {
-			DrawScanLine(y, ScanLine, 0, Prio);
-		} else {
-			DrawScanLine(y, ScanLine, 1, Prio);
-		}
+		TC0480SCPRenderScanlineDirect(y, minx, maxx, ySrcIndex, xIndex, xStep, Columns, WidthMask, VideoRam, pSrc, Opaque, (UINT8)Prio);
 
 		yIndex += yZoom;
-		y++;
-	} while (y < nScreenHeight);
+	}
 }
 
 void TC0480SCPTilemapRender(INT32 Layer, INT32 Opaque, UINT8 *pSrc)
@@ -772,69 +786,53 @@ static INT32 TC0480SCPYOffsets[8]     = { 0, 32, 64, 96, 128, 160, 192, 224 };
 void TC0480SCPRenderCharLayer(INT32 Prio)
 {
 	INT32 mx, my, Attr, Code, Colour, x, y, TileIndex = 0, Flip, xFlip, yFlip;
-	
+	INT32 minx = 0, maxx = nScreenWidth, miny = 0, maxy = nScreenHeight;
+	GenericTilesGetClip(&minx, &maxx, &miny, &maxy);
+
 	UINT16 *VideoRam = (UINT16*)TC0480SCPRam + 0x6000;
 	UINT16 *CharRam = (UINT16*)TC0480SCPRam + 0x7000;
-	
-	GfxDecode(256, 4, 8, 8, TC0480SCPPlaneOffsets, TC0480SCPXOffsets, TC0480SCPYOffsets, 0x100, (UINT8*)CharRam, TC0480SCPChars);
-	
+
+	if (!s_tc0480_char_valid || memcmp(s_tc0480_char_shadow, CharRam, 0x2000) != 0) {
+		memcpy(s_tc0480_char_shadow, CharRam, 0x2000);
+		GfxDecode(256, 4, 8, 8, TC0480SCPPlaneOffsets, TC0480SCPXOffsets, TC0480SCPYOffsets, 0x100, (UINT8*)CharRam, TC0480SCPChars);
+		for (INT32 c = 0; c < 256; c++) {
+			const UINT32 *p = (const UINT32 *)(TC0480SCPChars + (c << 6));
+			UINT32 acc = 0;
+			for (INT32 k = 0; k < 16; k++) acc |= p[k];
+			s_tc0480_char_nz[c] = (acc != 0) ? 1 : 0;
+		}
+		s_tc0480_char_valid = 1;
+	}
+
+	const INT32 scx = CharScrollX & 0x1ff;
+	const INT32 scy = CharScrollY & 0x1ff;
+
 	for (my = 0; my < 64; my++) {
-		for (mx = 0; mx < 64; mx++) {
+		y = 8 * my - scy;
+		if (y < -8) y += 512;
+		if (y >= maxy || y + 8 <= miny) {
+			TileIndex += 64;
+			continue;
+		}
+		for (mx = 0; mx < 64; mx++, TileIndex++) {
+			x = 8 * mx - scx;
+			if (x < -8) x += 512;
+			if (x >= maxx || x + 8 <= minx) continue;
+
 			Attr = BURN_ENDIAN_SWAP_INT16(VideoRam[TileIndex]);
 			Code = Attr & 0xff;
-			Colour = (Attr & 0x3f00) >> 8;
+			if (!s_tc0480_char_nz[Code]) continue;
+
+			Colour = ((Attr & 0x3f00) >> 8) + TC0480SCPColBase;
 			Flip = (Attr & 0xc000) >> 14;
 			xFlip = (Flip >> 0) & 0x01;
 			yFlip = (Flip >> 1) & 0x01;
-			
-			Colour += TC0480SCPColBase;
-			
-			x = 8 * mx;
-			y = 8 * my;
-		
-			x -= CharScrollX & 0x1ff;
-			y -= CharScrollY & 0x1ff;
-			if (x < -8) x += 512;
-			if (y < -8) y += 512;
 
 			if (Prio != -1) {
 				Draw8x8PrioMaskTile(pTransDraw, Code, x, y, xFlip, yFlip, Colour, 4, 0, 0, Prio, TC0480SCPChars);
 			} else {
 				Draw8x8MaskTile(pTransDraw, Code, x, y, xFlip, yFlip, Colour, 4, 0, 0, TC0480SCPChars);
 			}
-#if 0
-			if (x >= 8 && x < (nScreenWidth - 8) && y >= 8 && y < (nScreenHeight - 8)) {
-				if (xFlip) {
-					if (yFlip) {
-						Render8x8Tile_Mask_FlipXY(pTransDraw, Code, x, y, Colour, 4, 0, 0, TC0480SCPChars);
-					} else {
-						Render8x8Tile_Mask_FlipX(pTransDraw, Code, x, y, Colour, 4, 0, 0, TC0480SCPChars);
-					}
-				} else {
-					if (yFlip) {
-						Render8x8Tile_Mask_FlipY(pTransDraw, Code, x, y, Colour, 4, 0, 0, TC0480SCPChars);
-					} else {
-						Render8x8Tile_Mask(pTransDraw, Code, x, y, Colour, 4, 0, 0, TC0480SCPChars);
-					}
-				}
-			} else {
-				if (xFlip) {
-					if (yFlip) {
-						Render8x8Tile_Mask_FlipXY_Clip(pTransDraw, Code, x, y, Colour, 4, 0, 0, TC0480SCPChars);
-					} else {
-						Render8x8Tile_Mask_FlipX_Clip(pTransDraw, Code, x, y, Colour, 4, 0, 0, TC0480SCPChars);
-					}
-				} else {
-					if (yFlip) {
-						Render8x8Tile_Mask_FlipY_Clip(pTransDraw, Code, x, y, Colour, 4, 0, 0, TC0480SCPChars);
-					} else {
-						Render8x8Tile_Mask_Clip(pTransDraw, Code, x, y, Colour, 4, 0, 0, TC0480SCPChars);
-					}
-				}
-			}
-#endif
-
-			TileIndex++;
 		}
 	}
 }
@@ -842,6 +840,7 @@ void TC0480SCPRenderCharLayer(INT32 Prio)
 void TC0480SCPReset()
 {
 	memset(TC0480SCPChars, 0, 256 * 8 * 8);
+	s_tc0480_char_valid = 0;
 	memset(TC0480SCPCtrl, 0, sizeof(TC0480SCPCtrl));
 	memset(TC0480SCPRam, 0, 0x10000);
 	BgScrollX[0] = BgScrollX[1] = BgScrollX[2] = BgScrollX[3] = 0;
@@ -886,6 +885,7 @@ void TC0480SCPInit(INT32 nNumTiles, INT32 Pixels, INT32 xOffset, INT32 yOffset, 
 	
 	TC0480SCPColBase = 0;
 	TC0480SCPYVisOffset = VisYOffset;
+	s_tc0480_char_valid = 0;
 	
 	TaitoIC_TC0480SCPInUse = 1;
 }
@@ -918,6 +918,7 @@ void TC0480SCPExit()
 	TC0480SCPYVisOffset = 0;
 
 	TC0480SCPPriMap = NULL;
+	s_tc0480_char_valid = 0;
 }
 
 void TC0480SCPScan(INT32 nAction)
@@ -930,6 +931,7 @@ void TC0480SCPScan(INT32 nAction)
 		ba.nLen	  = 0x10000;
 		ba.szName = "TC0480SCP Ram";
 		BurnAcb(&ba);
+		if (nAction & ACB_WRITE) s_tc0480_char_valid = 0;
 	}
 	
 	if (nAction & ACB_DRIVER_DATA) {

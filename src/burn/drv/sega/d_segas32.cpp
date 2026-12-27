@@ -2569,6 +2569,9 @@ static void system32_sound_init()
 	ZetSetReadHandler(system32_sound_read);
 	ZetSetOutHandler(system32_sound_write_port);
 	ZetSetInHandler(system32_sound_read_port);
+#if defined(__PS3__) || defined(__PSL1GHT__)
+	ZetSetStableStatusPoll(0x0000, 0x1fff, 0xff80);
+#endif
 	ZetClose();
 
 	BurnYM3438Init(2, 8053975, &DrvFMIRQHandler, 0);
@@ -2590,6 +2593,9 @@ static void multi32_sound_init()
 	ZetSetReadHandler(multi32_sound_read);
 	ZetSetOutHandler(multi32_sound_write_port);
 	ZetSetInHandler(multi32_sound_read_port);
+#if defined(__PS3__) || defined(__PSL1GHT__)
+	ZetSetStableStatusPoll(0x0000, 0x1fff, 0xff80);
+#endif
 	ZetClose();
 
 	BurnYM3438Init(1, 8053975, &DrvFMIRQHandler, 0);
@@ -4134,7 +4140,9 @@ static void mix_all_layers(INT32 which, INT32 xoffs, const clip_struct cliprect,
 
 	if (!blendenable && all_rgb_zero)
 	{
-		/* Fast path: no alpha blending and no RGB offsets */
+		/* Fast path: no alpha blending and no RGB offsets (with empty-row layer compaction) */
+		mixer_layer_info compact[16][8];
+		UINT32 previous_active = ~0U;
 		for (INT32 y = cliprect.nMiny; y <= cliprect.nMaxy; y++, spry += sprdy)
 		{
 			UINT16 *dest = pTransDraw + (y * nScreenWidth) + xoffs;
@@ -4148,12 +4156,27 @@ static void mix_all_layers(INT32 which, INT32 xoffs, const clip_struct cliprect,
 			layerbase[MIXER_LAYER_SPRITES] = get_layer_scanline(which ? MIXER_LAYER_MULTISPR : MIXER_LAYER_SPRITES, spry);
 			layerbase[MIXER_LAYER_BACKGROUND] = get_layer_scanline(MIXER_LAYER_BACKGROUND, y);
 
+			UINT32 active = (1U << MIXER_LAYER_SPRITES) | (1U << MIXER_LAYER_BACKGROUND);
+			for (INT32 layer = MIXER_LAYER_TEXT; layer <= MIXER_LAYER_BITMAP; layer++)
+				if (layerbase[layer] != solid_0000) active |= 1U << layer;
+			if (active != previous_active) {
+				for (INT32 group = 0; group <= sprgroup_mask; group++) {
+					INT32 out = 0;
+					for (INT32 i = 0; i < 8; i++) {
+						const mixer_layer_info &src = layerorder[group][i];
+						if (active & (1U << src.index)) compact[group][out++] = src;
+						if (src.index == MIXER_LAYER_BACKGROUND) break;
+					}
+				}
+				previous_active = active;
+			}
+
 			const UINT16 *sprline = layerbase[MIXER_LAYER_SPRITES];
 			for (INT32 x = cliprect.nMinx, sprx = sprx_start; x <= cliprect.nMaxx; x++, sprx += sprdx)
 			{
 				INT32 sprpix = sprline[sprx];
 				INT32 sprgroup = (sprpix >> sprgroup_shift) & sprgroup_mask;
-				mixer_layer_info const *first = &layerorder[sprgroup][0];
+				mixer_layer_info const *first = &compact[sprgroup][0];
 				INT32 firstpix = 0;
 				INT32 shadow = 0;
 				for (;; first++)
@@ -4161,7 +4184,7 @@ static void mix_all_layers(INT32 which, INT32 xoffs, const clip_struct cliprect,
 					INT32 laynum = first->index;
 					if (laynum != MIXER_LAYER_SPRITES)
 					{
-						firstpix = BURN_ENDIAN_SWAP_INT16(layerbase[laynum][x]);
+						firstpix = s32_ld16le(&layerbase[laynum][x]);
 						if ((firstpix & 0x1fff) != 0 || laynum == MIXER_LAYER_BACKGROUND || (firstpix & OPAQUE_PEN0_FLAG))
 						{
 							firstpix &= 0x1fff;
@@ -4181,7 +4204,7 @@ static void mix_all_layers(INT32 which, INT32 xoffs, const clip_struct cliprect,
 						}
 					}
 				}
-				UINT16 p = BURN_ENDIAN_SWAP_INT16(m_paletteram[(first->palbase + ((firstpix >> first->mixshift) & 0xfff0) + (firstpix & 0x0f)) & 0x3fff]);
+				UINT16 p = s32_ld16le(&m_paletteram[(first->palbase + ((firstpix >> first->mixshift) & 0xfff0) + (firstpix & 0x0f)) & 0x3fff]);
 				UINT16 out = (UINT16)(((p & 0x001f) << 10) | (p & 0x03e0) | ((p >> 10) & 0x001f));
 				if (shadow) out = (UINT16)((out >> 1) & 0x3def);
 				dest[x] = out;
@@ -4192,7 +4215,9 @@ static void mix_all_layers(INT32 which, INT32 xoffs, const clip_struct cliprect,
 
 	if (!blendenable)
 	{
-		/* Fast path: no alpha blending (RGB offsets only) */
+		/* Fast path: no alpha blending (RGB offsets only, with empty-row layer compaction) */
+		mixer_layer_info compact[16][8];
+		UINT32 previous_active = ~0U;
 		for (INT32 y = cliprect.nMiny; y <= cliprect.nMaxy; y++, spry += sprdy)
 		{
 			UINT16 *dest = pTransDraw + (y * nScreenWidth) + xoffs;
@@ -4206,12 +4231,27 @@ static void mix_all_layers(INT32 which, INT32 xoffs, const clip_struct cliprect,
 			layerbase[MIXER_LAYER_SPRITES] = get_layer_scanline(which ? MIXER_LAYER_MULTISPR : MIXER_LAYER_SPRITES, spry);
 			layerbase[MIXER_LAYER_BACKGROUND] = get_layer_scanline(MIXER_LAYER_BACKGROUND, y);
 
+			UINT32 active = (1U << MIXER_LAYER_SPRITES) | (1U << MIXER_LAYER_BACKGROUND);
+			for (INT32 layer = MIXER_LAYER_TEXT; layer <= MIXER_LAYER_BITMAP; layer++)
+				if (layerbase[layer] != solid_0000) active |= 1U << layer;
+			if (active != previous_active) {
+				for (INT32 group = 0; group <= sprgroup_mask; group++) {
+					INT32 out = 0;
+					for (INT32 i = 0; i < 8; i++) {
+						const mixer_layer_info &src = layerorder[group][i];
+						if (active & (1U << src.index)) compact[group][out++] = src;
+						if (src.index == MIXER_LAYER_BACKGROUND) break;
+					}
+				}
+				previous_active = active;
+			}
+
 			const UINT16 *sprline = layerbase[MIXER_LAYER_SPRITES];
 			for (INT32 x = cliprect.nMinx, sprx = sprx_start; x <= cliprect.nMaxx; x++, sprx += sprdx)
 			{
 				INT32 sprpix = sprline[sprx];
 				INT32 sprgroup = (sprpix >> sprgroup_shift) & sprgroup_mask;
-				mixer_layer_info const *first = &layerorder[sprgroup][0];
+				mixer_layer_info const *first = &compact[sprgroup][0];
 				INT32 firstpix = 0;
 				INT32 shadow = 0;
 				for (;; first++)
@@ -4219,7 +4259,7 @@ static void mix_all_layers(INT32 which, INT32 xoffs, const clip_struct cliprect,
 					INT32 laynum = first->index;
 					if (laynum != MIXER_LAYER_SPRITES)
 					{
-						firstpix = BURN_ENDIAN_SWAP_INT16(layerbase[laynum][x]);
+						firstpix = s32_ld16le(&layerbase[laynum][x]);
 						if ((firstpix & 0x1fff) != 0 || laynum == MIXER_LAYER_BACKGROUND || (firstpix & OPAQUE_PEN0_FLAG))
 						{
 							firstpix &= 0x1fff;
@@ -4239,7 +4279,7 @@ static void mix_all_layers(INT32 which, INT32 xoffs, const clip_struct cliprect,
 						}
 					}
 				}
-				firstpix = BURN_ENDIAN_SWAP_INT16(m_paletteram[(first->palbase + ((firstpix >> first->mixshift) & 0xfff0) + (firstpix & 0x0f)) & 0x3fff]);
+				firstpix = s32_ld16le(&m_paletteram[(first->palbase + ((firstpix >> first->mixshift) & 0xfff0) + (firstpix & 0x0f)) & 0x3fff]);
 				INT32 const *rgbdelta = &rgboffs[first->coloroffs][0];
 				INT32 r = ((firstpix >>  0) & 0x1f) + rgbdelta[0];
 				INT32 g = ((firstpix >>  5) & 0x1f) + rgbdelta[1];
@@ -5399,11 +5439,6 @@ static INT32 Ga2Init()
 	tilemap_configure_allocate();
 
 	v25_protection_init(ga2_opcode_table);
-#if defined(__PS3__) || defined(__PSL1GHT__)
-	ZetOpen(0);
-	ZetSetStableStatusPoll(0x0000, 0x1fff, 0xff80);
-	ZetClose();
-#endif
 	custom_io_read_0 = extra_custom_io_read;
 
 	clr_opposites = 4;

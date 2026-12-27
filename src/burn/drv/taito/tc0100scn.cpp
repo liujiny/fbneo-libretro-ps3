@@ -35,6 +35,7 @@ static INT32 TC0100SCNClipStartX[TC0100SCN_MAX_CHIPS];
 static INT32 TC0100SCNPaletteOffset[TC0100SCN_MAX_CHIPS];
 static UINT16 *pTC0100SCNBgTempDraw[TC0100SCN_MAX_CHIPS] = { NULL, };
 static UINT16 *pTC0100SCNFgTempDraw[TC0100SCN_MAX_CHIPS] = { NULL, };
+static UINT8 TC0100SCNCharNonZero[TC0100SCN_MAX_CHIPS][256];
 static INT32 TC0100SCNNum = 0;
 
 // TOFIX/NOTE: this is temporary, find real source of problem someday -dink july 2021
@@ -181,7 +182,12 @@ void TC0100SCNCtrlWordWrite(INT32 Chip, UINT32 Offset, UINT16 Data)
 		}
 
 		case 0x07: {
-			TC0100SCNFlip[Chip] = (Data & 0x01) ? 1: 0;
+			INT32 newFlip = (Data & 0x01) ? 1 : 0;
+			if (newFlip != TC0100SCNFlip[Chip]) {
+				TC0100SCNFlip[Chip] = newFlip;
+				TC0100SCNBgLayerUpdate[Chip] = 1;
+				TC0100SCNFgLayerUpdate[Chip] = 1;
+			}
 			//if (TC0100SCNFlip[Chip]) bprintf(PRINT_NORMAL, _T("Flipped\n"));
 			return;
 		}
@@ -212,7 +218,93 @@ void TC0100SCNRenderBgLayer(INT32 Chip, INT32 Opaque, UINT8 *pSrc, INT32 Priorit
 		WidthMask = 0x3ff;
 	}
 
-	// Render the tilemap to a buffer
+	if (!TC0100SCNFlip[Chip] && !TC0100SCNFlipScreenX[Chip]) {
+		const INT32 clipStartX = TC0100SCNClipStartX[Chip];
+		const INT32 clipW = TC0100SCNClipWidth[Chip];
+		const INT32 clipH = TC0100SCNClipHeight[Chip];
+		const INT32 cdepth = TC0100SCNColourDepth[Chip];
+		const UINT16 palOff = (UINT16)TC0100SCNPaletteOffset[Chip];
+		const INT32 gfxMask = TC0100SCNGfxMask[Chip];
+		const INT32 gfxBank = TC0100SCNGfxBank[Chip] << 15;
+		UINT8 *prioMap = TC0100SCNPriorityMap[Chip];
+
+		dxScroll = TC0100SCNXOffset[Chip] + 16 - clipStartX;
+		dyScroll = TC0100SCNYOffset[Chip];
+		ySrc = (BgScrollY[Chip] + dyScroll) & HeightMask;
+
+		for (y = 0; y < clipH; y++) {
+			xSrc = (BgScrollX[Chip] - BURN_ENDIAN_SWAP_INT16(ScrollRam[(y + dyScroll + liquid_kludge) & 0x1ff]) + dxScroll + clipStartX) & WidthMask;
+			UINT16 *dst = pTransDraw + (y * nScreenWidth) + clipStartX;
+			UINT8 *pri = prioMap ? (prioMap + (y * nScreenWidth) + clipStartX) : NULL;
+			const UINT16 *vrow = VideoRam + ((ySrc >> 3) * Columns * 2);
+			const INT32 ty_raw = ySrc & 7;
+			INT32 rem = clipW;
+
+			while (rem > 0) {
+				const INT32 mx = xSrc >> 3;
+				const INT32 tx0 = xSrc & 7;
+				INT32 span = 8 - tx0;
+				if (span > rem) span = rem;
+
+				const UINT16 tAttr = BURN_ENDIAN_SWAP_INT16(vrow[mx * 2]);
+				const INT32 tCode = (BURN_ENDIAN_SWAP_INT16(vrow[mx * 2 + 1]) & gfxMask) + gfxBank;
+				const UINT16 pal = (UINT16)(((tAttr & 0xff) << cdepth) | palOff);
+				const INT32 xf = (tAttr >> 14) & 1;
+				const INT32 yf = (tAttr >> 15) & 1;
+				const UINT8 *trow = pSrc + (tCode << 6) + ((yf ? (7 - ty_raw) : ty_raw) << 3);
+
+				if (Opaque) {
+					if (!xf) {
+						const UINT8 *s = trow + tx0;
+						for (INT32 i = 0; i < span; i++) { UINT8 px = s[i]; dst[i] = px ? (pal | px) : 0; }
+					} else {
+						const UINT8 *s = trow + (7 - tx0);
+						for (INT32 i = 0; i < span; i++) { UINT8 px = s[-i]; dst[i] = px ? (pal | px) : 0; }
+					}
+					if (pri) {
+						for (INT32 i = 0; i < span; i++) pri[i] = (UINT8)Priority;
+					}
+				} else if (pri) {
+					if (!xf) {
+						const UINT8 *s = trow + tx0;
+						for (INT32 i = 0; i < span; i++) {
+							UINT8 px = s[i];
+							if (px) { dst[i] = pal | px; pri[i] = (UINT8)Priority; }
+						}
+					} else {
+						const UINT8 *s = trow + (7 - tx0);
+						for (INT32 i = 0; i < span; i++) {
+							UINT8 px = s[-i];
+							if (px) { dst[i] = pal | px; pri[i] = (UINT8)Priority; }
+						}
+					}
+				} else {
+					if (!xf) {
+						const UINT8 *s = trow + tx0;
+						for (INT32 i = 0; i < span; i++) {
+							UINT8 px = s[i];
+							if (px) dst[i] = pal | px;
+						}
+					} else {
+						const UINT8 *s = trow + (7 - tx0);
+						for (INT32 i = 0; i < span; i++) {
+							UINT8 px = s[-i];
+							if (px) dst[i] = pal | px;
+						}
+					}
+				}
+
+				xSrc = (xSrc + span) & WidthMask;
+				dst += span;
+				if (pri) pri += span;
+				rem -= span;
+			}
+			ySrc = (ySrc + 1) & HeightMask;
+		}
+		return;
+	}
+
+	// Render the tilemap to a buffer (flipped fallback)
 	if (TC0100SCNBgLayerUpdate[Chip]) {
 		memset(pTC0100SCNBgTempDraw[Chip], 0, Columns * 8 * 512 * sizeof(UINT16));
 		for (my = 0; my < 64; my++) {
@@ -314,7 +406,96 @@ void TC0100SCNRenderFgLayer(INT32 Chip, INT32 Opaque, UINT8 *pSrc, INT32 Priorit
 		WidthMask = 0x3ff;
 	}
 
-	// Render the tilemap to a buffer
+	if (!TC0100SCNFlip[Chip] && !TC0100SCNFlipScreenX[Chip]) {
+		const INT32 clipStartX = TC0100SCNClipStartX[Chip];
+		const INT32 clipW = TC0100SCNClipWidth[Chip];
+		const INT32 clipH = TC0100SCNClipHeight[Chip];
+		const INT32 cdepth = TC0100SCNColourDepth[Chip];
+		const UINT16 palOff = (UINT16)TC0100SCNPaletteOffset[Chip];
+		const INT32 gfxMask = TC0100SCNGfxMask[Chip];
+		const INT32 gfxBank = TC0100SCNGfxBank[Chip] << 15;
+		UINT8 *prioMap = TC0100SCNPriorityMap[Chip];
+
+		dxScroll = TC0100SCNXOffset[Chip] + 16 - clipStartX;
+		dyScroll = TC0100SCNYOffset[Chip];
+		ySrc = (FgScrollY[Chip] + dyScroll) & HeightMask;
+
+		for (y = 0; y < clipH; y++) {
+			xSrc = (FgScrollX[Chip] - BURN_ENDIAN_SWAP_INT16(ScrollRam[(y + dyScroll) & 0x1ff]) + dxScroll + clipStartX) & WidthMask;
+			UINT16 *dst = pTransDraw + (y * nScreenWidth) + clipStartX;
+			UINT8 *pri = prioMap ? (prioMap + (y * nScreenWidth) + clipStartX) : NULL;
+			INT32 rem = clipW;
+
+			while (rem > 0) {
+				const INT32 mx = xSrc >> 3;
+				const INT32 tx0 = xSrc & 7;
+				INT32 span = 8 - tx0;
+				if (span > rem) span = rem;
+
+				const INT32 colOff = BURN_ENDIAN_SWAP_INT16(ColumnRam[mx]);
+				const INT32 cy = (ySrc - colOff) & HeightMask;
+				const INT32 my = cy >> 3;
+				const INT32 ty_raw = cy & 7;
+				const INT32 voff = (my * Columns + mx) * 2;
+				const UINT16 tAttr = BURN_ENDIAN_SWAP_INT16(VideoRam[voff]);
+				const INT32 tCode = (BURN_ENDIAN_SWAP_INT16(VideoRam[voff + 1]) & gfxMask) + gfxBank;
+				const UINT16 pal = (UINT16)(((tAttr & 0xff) << cdepth) | palOff);
+				const INT32 xf = (tAttr >> 14) & 1;
+				const INT32 yf = (tAttr >> 15) & 1;
+				const UINT8 *trow = pSrc + (tCode << 6) + ((yf ? (7 - ty_raw) : ty_raw) << 3);
+
+				if (Opaque) {
+					if (!xf) {
+						const UINT8 *s = trow + tx0;
+						for (INT32 i = 0; i < span; i++) { UINT8 px = s[i]; dst[i] = px ? (pal | px) : 0; }
+					} else {
+						const UINT8 *s = trow + (7 - tx0);
+						for (INT32 i = 0; i < span; i++) { UINT8 px = s[-i]; dst[i] = px ? (pal | px) : 0; }
+					}
+					if (pri) {
+						for (INT32 i = 0; i < span; i++) pri[i] = (UINT8)Priority;
+					}
+				} else if (pri) {
+					if (!xf) {
+						const UINT8 *s = trow + tx0;
+						for (INT32 i = 0; i < span; i++) {
+							UINT8 px = s[i];
+							if (px & 0x0f) { dst[i] = pal | px; pri[i] = (UINT8)Priority; }
+						}
+					} else {
+						const UINT8 *s = trow + (7 - tx0);
+						for (INT32 i = 0; i < span; i++) {
+							UINT8 px = s[-i];
+							if (px & 0x0f) { dst[i] = pal | px; pri[i] = (UINT8)Priority; }
+						}
+					}
+				} else {
+					if (!xf) {
+						const UINT8 *s = trow + tx0;
+						for (INT32 i = 0; i < span; i++) {
+							UINT8 px = s[i];
+							if (px & 0x0f) dst[i] = pal | px;
+						}
+					} else {
+						const UINT8 *s = trow + (7 - tx0);
+						for (INT32 i = 0; i < span; i++) {
+							UINT8 px = s[-i];
+							if (px & 0x0f) dst[i] = pal | px;
+						}
+					}
+				}
+
+				xSrc = (xSrc + span) & WidthMask;
+				dst += span;
+				if (pri) pri += span;
+				rem -= span;
+			}
+			ySrc = (ySrc + 1) & HeightMask;
+		}
+		return;
+	}
+
+	// Render the tilemap to a buffer (flipped fallback)
 	if (TC0100SCNFgLayerUpdate[Chip]) {
 		memset(pTC0100SCNFgTempDraw[Chip], 0, Columns * 8 * 512 * sizeof(UINT16));
 		for (my = 0; my < 64; my++) {
@@ -420,13 +601,28 @@ void TC0100SCNRenderCharLayer(INT32 Chip, INT32 Priority)
 
 	if (TC0100SCNCharRamUpdate[Chip]) {
 		GfxDecode(256, 2, 8, 8, TC0100SCNPlaneOffsets, TC0100SCNXOffsets, TC0100SCNYOffsets, 0x80, (UINT8*)CharRam, TC0100SCNChars[Chip]);
+		for (INT32 c = 0; c < 256; c++) {
+			const UINT32 *p = (const UINT32 *)(TC0100SCNChars[Chip] + (c << 6));
+			UINT32 acc = 0;
+			for (INT32 k = 0; k < 16; k++) acc |= p[k];
+			TC0100SCNCharNonZero[Chip][c] = (acc != 0) ? 1 : 0;
+		}
 		TC0100SCNCharRamUpdate[Chip] = 0;
 	}
 
+	const INT32 clipStartX = TC0100SCNClipStartX[Chip];
+	const INT32 clipW = TC0100SCNClipWidth[Chip];
+	const INT32 clipH = TC0100SCNClipHeight[Chip];
+	const INT32 clipEndX = clipStartX + clipW;
+	const UINT16 palOff = (UINT16)TC0100SCNPaletteOffset[Chip];
+	UINT8 *prioMap = TC0100SCNPriorityMap[Chip];
+
 	for (my = 0; my < Rows; my++) {
-		for (mx = 0; mx < Columns; mx++) {
+		for (mx = 0; mx < Columns; mx++, TileIndex++) {
 			Attr = BURN_ENDIAN_SWAP_INT16(VideoRam[TileIndex]);
 			Code = Attr & 0xff;
+			if (!TC0100SCNCharNonZero[Chip][Code]) continue;
+
 			Colour = (Attr >> 6) & 0xfc;
 			Flip = (Attr & 0xc000) >> 14;
 			xFlip = (Flip >> 0) & 0x01;
@@ -442,14 +638,14 @@ void TC0100SCNRenderCharLayer(INT32 Chip, INT32 Priority)
 
 			if (TC0100SCNFlipScreenX[Chip]) {
 				xFlip = !xFlip;
-				x = TC0100SCNClipWidth[Chip] - x;
+				x = clipW - x;
 			}
 
 			if (TC0100SCNFlip[Chip]) {
 				xFlip = !xFlip;
-				x = TC0100SCNClipWidth[Chip] - x;  // hmmm.... -dink
+				x = clipW - x;  // hmmm.... -dink
 				yFlip = !yFlip;
-				y = TC0100SCNClipHeight[Chip] + 8 - y;
+				y = clipH + 8 - y;
 
 				//x += TC0100SCNFlipXOffset; // bonze adv, 2p coctail - x char layer isn't offset like the other layers
 				y += TC0100SCNFlipYOffset;
@@ -481,31 +677,29 @@ void TC0100SCNRenderCharLayer(INT32 Chip, INT32 Priority)
 				if (y >= 256) y -= 256;
 			}
 
-			UINT32 nPalette = Colour << TC0100SCNCharLayerGranularity;
+			if (y >= clipH || y + 8 <= 0 || x >= clipW || x + 8 <= 0) continue;
 
-			INT32 flip = ((yFlip) ? 0x38 : 0) + ((xFlip) ? 0x07 : 0);
+			const UINT16 nPalette = (UINT16)((Colour << TC0100SCNCharLayerGranularity) | palOff);
+			const INT32 flip = ((yFlip) ? 0x38 : 0) + ((xFlip) ? 0x07 : 0);
+			const UINT8 *ch = TC0100SCNChars[Chip] + (Code << 6);
 
 			for (INT32 py = 0; py < 8; py++) {
+				const INT32 yPos = y + py;
+				if (yPos < 0 || yPos >= clipH) continue;
+				UINT16 *pPixel = pTransDraw + (yPos * nScreenWidth);
+				UINT8 *pPrioRow = prioMap ? (prioMap + (yPos * nScreenWidth)) : NULL;
+				const INT32 rowOff = py << 3;
 				for (INT32 px = 0; px < 8; px++) {
-					UINT8 c = TC0100SCNChars[Chip][(Code * 64) + (((py * 8) + px) ^ flip)];
-
+					UINT8 c = ch[(rowOff + px) ^ flip];
 					if (c) {
-						INT32 xPos = x + px + TC0100SCNClipStartX[Chip];
-						INT32 yPos = y + py;
-
-						if (yPos >= 0 && yPos < TC0100SCNClipHeight[Chip]) {
-							UINT16* pPixel = pTransDraw + (yPos * nScreenWidth);
-
-							if (xPos >= TC0100SCNClipStartX[Chip] && xPos < TC0100SCNClipStartX[Chip] + TC0100SCNClipWidth[Chip]) {
-								pPixel[xPos] = c | nPalette | TC0100SCNPaletteOffset[Chip];
-								if (TC0100SCNPriorityMap[Chip]) TC0100SCNPriorityMap[Chip][(yPos * nScreenWidth) + xPos] = Priority;
-							}
+						const INT32 xPos = x + px + clipStartX;
+						if (xPos >= clipStartX && xPos < clipEndX) {
+							pPixel[xPos] = c | nPalette;
+							if (pPrioRow) pPrioRow[xPos] = (UINT8)Priority;
 						}
 					}
 				}
 			}
-
-			TileIndex++;
 		}
 	}
 
@@ -517,6 +711,7 @@ void TC0100SCNReset()
 	for (INT32 i = 0;i < TC0100SCNNum; i++) {
 		memset(TC0100SCNCtrl[i], 0, sizeof(TC0100SCNCtrl[i]));
 		memset(TC0100SCNChars[i], 0, 256 * 8 * 8);
+		memset(TC0100SCNCharNonZero[i], 0, 256);
 		memset(TC0100SCNRam[i], 0, 0x14000);
 
 		BgScrollX[i] = 0;
@@ -542,6 +737,7 @@ void TC0100SCNInit(INT32 Chip, INT32 nNumTiles, INT32 xOffset, INT32 yOffset, IN
 
 	TC0100SCNChars[Chip] = (UINT8*)BurnMalloc(256 * 8 * 8);
 	memset(TC0100SCNChars[Chip], 0, 256 * 8 * 8);
+	memset(TC0100SCNCharNonZero[Chip], 0, 256);
 
 	pTC0100SCNBgTempDraw[Chip] = (UINT16*)BurnMalloc(1024 * 512 * sizeof(UINT16));
 	memset(pTC0100SCNBgTempDraw[Chip], 0, 1024 * 512 * sizeof(UINT16));

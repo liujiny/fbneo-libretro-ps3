@@ -6147,57 +6147,64 @@ void RenderZoomedPrioSprite(UINT16 *dest, UINT8 *gfx, INT32 code, INT32 color, I
 #endif
 
 	// Based on MAME sources for tile zooming
+	int dh = (zoomy * height + 0x8000) >> 16;
+	int dw = (zoomx * width + 0x8000) >> 16;
+
+	if (dw <= 0 || dh <= 0) return;
+
+	int ex = sx + dw;
+	int ey = sy + dh;
+	if (ex <= nScreenWidthMin || sx >= nScreenWidthMax || ey <= nScreenHeightMin || sy >= nScreenHeightMax) return;
+
 	UINT8 *gfx_base = gfx + (code * width * height);
-	int dh = (zoomy * height + 0x8000) / 0x10000;
-	int dw = (zoomx * width + 0x8000) / 0x10000;
+	const UINT32 prio_mask = (UINT32)priority | (1u << 31);
 
-	priority |= 1 << 31;
+	int dx = (width << 16) / dw;
+	int dy = (height << 16) / dh;
+	int x_index_base = 0;
+	int y_index = 0;
 
-	if (dw && dh)
+	if (fx) {
+		x_index_base = (dw - 1) * dx;
+		dx = -dx;
+	}
+
+	if (fy) {
+		y_index = (dh - 1) * dy;
+		dy = -dy;
+	}
+
+	int cy_start = sy;
+	if (cy_start < nScreenHeightMin) {
+		y_index += (nScreenHeightMin - cy_start) * dy;
+		cy_start = nScreenHeightMin;
+	}
+	int cy_end = (ey > nScreenHeightMax) ? nScreenHeightMax : ey;
+
+	int cx_start = sx;
+	if (cx_start < nScreenWidthMin) {
+		x_index_base += (nScreenWidthMin - cx_start) * dx;
+		cx_start = nScreenWidthMin;
+	}
+	int cx_end = (ex > nScreenWidthMax) ? nScreenWidthMax : ex;
+
+	const INT32 screenW = nScreenWidth;
+	UINT16 *dst_row = dest + cy_start * screenW;
+	UINT8 *pri_row = pPrioDraw + cy_start * screenW;
+
+	for (INT32 y = cy_start; y < cy_end; y++, dst_row += screenW, pri_row += screenW, y_index += dy)
 	{
-		int dx = (width * 0x10000) / dw;
-		int dy = (height * 0x10000) / dh;
-		int ex = sx + dw;
-		int ey = sy + dh;
-		int x_index_base = 0;
-		int y_index = 0;
-
-		if (fx) {
-			x_index_base = (dw - 1) * dx;
-			dx = -dx;
-		}
-
-		if (fy) {
-			y_index = (dh - 1) * dy;
-			dy = -dy;
-		}
-
-		for (INT32 y = sy; y < ey; y++)
+		const UINT8 *src = gfx_base + (y_index >> 16) * width;
+		int x_index = x_index_base;
+		for (INT32 x = cx_start; x < cx_end; x++, x_index += dx)
 		{
-			UINT8 *src = gfx_base + (y_index / 0x10000) * width;
-			UINT16 *dst = dest + y * nScreenWidth;
-			UINT8 *pri = pPrioDraw + y * nScreenWidth;
-
-			if (y >= nScreenHeightMin && y < nScreenHeightMax)
-			{
-				for (INT32 x = sx, x_index = x_index_base; x < ex; x++)
-				{
-					if (x >= nScreenWidthMin && x < nScreenWidthMax) {
-						INT32 pxl = src[x_index>>16];
-
-						if (pxl != t) {
-							if ((priority & (1 << pri[x])) == 0) {
-								dst[x] = pxl + color;
-							}
-							pri[x] = 0x1f;
-						}
-					}
-
-					x_index += dx;
+			INT32 pxl = src[x_index >> 16];
+			if (pxl != t) {
+				if ((prio_mask & (1u << pri_row[x])) == 0) {
+					dst_row[x] = (UINT16)(pxl + color);
 				}
+				pri_row[x] = 0x1f;
 			}
-
-			y_index += dy;
 		}
 	}
 }
