@@ -265,7 +265,7 @@ bool pgm2TryLoadSprCaches(
 	INT32 maskIdx0, INT32 maskIdx1, INT32 maskLen,
 	INT32 colIdx0,  INT32 colIdx1,  INT32 colLen,
 	bool maskSwapEndian32Only = false);
-bool pgm2TryLoadSndCache(INT32 sndIdx, INT32 sndLen);
+bool pgm2TryLoadSndCache(INT32 sndIdx, INT32 sndLen, bool rawNoSwap = false);
 int  pgm2_worker_is_ready();
 void pgm2_worker_reset_stats();
 void pgm2_worker_get_stats(uint64_t *frames, uint64_t *tot_us, uint64_t *max_us, uint32_t *slow, uint64_t *wait_us);

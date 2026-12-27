@@ -916,9 +916,12 @@ static const UINT32 s_warm_snd[] = {
 static void pgm2WarmupCache(pgm2_cache_fh_t fp, const Pgm2VramBacking *vramBacking, UINT8 *buf, INT32 *tags, UINT8 *set_lru, UINT32 numSlots,
     UINT32 totalLen, const UINT32 *pages, UINT32 nPages)
 {
+    if (!buf || totalLen == 0) return;
     UINT32 dummy_misses = 0, dummy_errors = 0;
-    for (UINT32 i = 0; i < nPages; i++)
+    for (UINT32 i = 0; i < nPages; i++) {
+        if ((pages[i] << PGM2_PS3_PAGE_SHIFT) >= totalLen) continue;
         pgm2CacheMissCommon(fp, vramBacking, buf, tags, set_lru, numSlots, pages[i], totalLen, dummy_misses, dummy_errors, NULL);
+    }
 }
 #endif // PS3_PGM2_FILE_CACHE
 
@@ -1039,6 +1042,7 @@ static bool pgm2BuildAndOpenRegionCache(
 {
     if (outLen == 0 || idx0 < 0) {
         *outActive = 0;
+        *outCachedLen = 0;
         return true;
     }
 
@@ -1197,7 +1201,7 @@ bool pgm2TryLoadSprCaches(
     g_pgm2_vram_misses = g_pgm2_hdd_misses = 0;
 
     bool ok = pgm2BuildAndOpenRegionCache("col", "PGM2ColPageCache",
-        colIdx0, colIdx1, (UINT32)colLen, 2,
+        colIdx0, colIdx1, (UINT32)colLen, maskSwapEndian32Only ? 0 : 2,
         &g_pgm2_col_cache_file, &Pgm2ColPageCache, Pgm2ColPageTag, Pgm2ColSetLru,
         PGM2_PS3_COL_CACHE_PAGES, &nPgm2ColFileCacheActive, &g_pgm2_col_cache_len);
     if (ok) ok = pgm2BuildAndOpenRegionCache("mask", "PGM2MaskPageCache",
@@ -1231,17 +1235,20 @@ bool pgm2TryLoadSprCaches(
         maskLen >> 20, g_pgm2_mask_vram.vram ? 1 : 0,
         colLen >> 20, g_pgm2_col_vram.vram ? 1 : 0,
         (unsigned)(((PGM2_PS3_BG_CACHE_PAGES + PGM2_PS3_MASK_CACHE_PAGES + PGM2_PS3_COL_CACHE_PAGES) * PGM2_PS3_PAGE_SIZE) >> 20));
-    // Pre-warm caches with Stage 1 page access list to eliminate cold-start HDD seeks
-    pgm2WarmupCache(g_pgm2_bg_cache_file,   &g_pgm2_bg_vram,   Pgm2BgPageCache,   Pgm2BgPageTag,   Pgm2BgSetLru,
-        PGM2_PS3_BG_CACHE_PAGES,   g_pgm2_bg_cache_len,   s_warm_bg,   sizeof(s_warm_bg)/sizeof(s_warm_bg[0]));
-    pgm2WarmupCache(g_pgm2_mask_cache_file, &g_pgm2_mask_vram, Pgm2MaskPageCache, Pgm2MaskPageTag, Pgm2MaskSetLru,
-        PGM2_PS3_MASK_CACHE_PAGES, g_pgm2_mask_cache_len, s_warm_mask, sizeof(s_warm_mask)/sizeof(s_warm_mask[0]));
-    pgm2WarmupCache(g_pgm2_col_cache_file,  &g_pgm2_col_vram,  Pgm2ColPageCache,  Pgm2ColPageTag,  Pgm2ColSetLru,
-        PGM2_PS3_COL_CACHE_PAGES,  g_pgm2_col_cache_len,  s_warm_col,  sizeof(s_warm_col)/sizeof(s_warm_col[0]));
-    bprintf(PRINT_IMPORTANT, _T("[FBNeo] PS3 PGM2 spr cache pre-warmed: bg=%d mask=%d col=%d pages\n"),
-        (int)(sizeof(s_warm_bg)/sizeof(s_warm_bg[0])),
-        (int)(sizeof(s_warm_mask)/sizeof(s_warm_mask[0])),
-        (int)(sizeof(s_warm_col)/sizeof(s_warm_col[0])));
+    // Pre-warm caches with KOV3 Stage 1 page access list only for kov3*
+    const char *warm_drv = BurnDrvGetTextA(DRV_NAME);
+    if (warm_drv && strncmp(warm_drv, "kov3", 4) == 0) {
+        pgm2WarmupCache(g_pgm2_bg_cache_file,   &g_pgm2_bg_vram,   Pgm2BgPageCache,   Pgm2BgPageTag,   Pgm2BgSetLru,
+            PGM2_PS3_BG_CACHE_PAGES,   g_pgm2_bg_cache_len,   s_warm_bg,   sizeof(s_warm_bg)/sizeof(s_warm_bg[0]));
+        pgm2WarmupCache(g_pgm2_mask_cache_file, &g_pgm2_mask_vram, Pgm2MaskPageCache, Pgm2MaskPageTag, Pgm2MaskSetLru,
+            PGM2_PS3_MASK_CACHE_PAGES, g_pgm2_mask_cache_len, s_warm_mask, sizeof(s_warm_mask)/sizeof(s_warm_mask[0]));
+        pgm2WarmupCache(g_pgm2_col_cache_file,  &g_pgm2_col_vram,  Pgm2ColPageCache,  Pgm2ColPageTag,  Pgm2ColSetLru,
+            PGM2_PS3_COL_CACHE_PAGES,  g_pgm2_col_cache_len,  s_warm_col,  sizeof(s_warm_col)/sizeof(s_warm_col[0]));
+        bprintf(PRINT_IMPORTANT, _T("[FBNeo] PS3 PGM2 spr cache pre-warmed: bg=%d mask=%d col=%d pages\n"),
+            (int)(sizeof(s_warm_bg)/sizeof(s_warm_bg[0])),
+            (int)(sizeof(s_warm_mask)/sizeof(s_warm_mask[0])),
+            (int)(sizeof(s_warm_col)/sizeof(s_warm_col[0])));
+    }
     g_pgm2_vram_dma_xfers = 0;
     g_pgm2_vram_cpu_xfers = 0;
     g_pgm2_vram_tail_hits = 0;
@@ -1255,12 +1262,12 @@ bool pgm2TryLoadSprCaches(
 #endif
 }
 
-bool pgm2TryLoadSndCache(INT32 sndIdx, INT32 sndLen)
+bool pgm2TryLoadSndCache(INT32 sndIdx, INT32 sndLen, bool rawNoSwap)
 {
 #if PS3_PGM2_FILE_CACHE
     g_pgm2_snd_misses = g_pgm2_snd_errors = 0;
     bool ok = pgm2BuildAndOpenRegionCache("snd", "PGM2SndPageCache",
-        sndIdx, -1, (UINT32)sndLen, 4,
+        sndIdx, -1, (UINT32)sndLen, rawNoSwap ? 0 : 4,
         &g_pgm2_snd_cache_file, &Pgm2SndPageCache, Pgm2SndPageTag, Pgm2SndSetLru,
         PGM2_PS3_SND_CACHE_PAGES, &nPgm2SndFileCacheActive, &g_pgm2_snd_cache_len);
     if (ok) {
@@ -1273,13 +1280,16 @@ bool pgm2TryLoadSndCache(INT32 sndIdx, INT32 sndLen)
         bprintf(PRINT_IMPORTANT, _T("[FBNeo] PS3 PGM2 snd cache active: snd=%dMB(vram=%d) (cache RAM=%uMB, 4-way PLRU)\n"),
             sndLen >> 20, g_pgm2_snd_vram.vram ? 1 : 0,
             (unsigned)((PGM2_PS3_SND_CACHE_PAGES * PGM2_PS3_PAGE_SIZE) >> 20));
-        // Pre-warm snd cache with Stage 1 page list
-        pgm2WarmupCache(g_pgm2_snd_cache_file, &g_pgm2_snd_vram, Pgm2SndPageCache, Pgm2SndPageTag, Pgm2SndSetLru,
-            PGM2_PS3_SND_CACHE_PAGES, g_pgm2_snd_cache_len, s_warm_snd, sizeof(s_warm_snd)/sizeof(s_warm_snd[0]));
+        // Pre-warm snd cache with KOV3 Stage 1 page list only for kov3*
+        const char *warm_drv = BurnDrvGetTextA(DRV_NAME);
+        if (warm_drv && strncmp(warm_drv, "kov3", 4) == 0) {
+            pgm2WarmupCache(g_pgm2_snd_cache_file, &g_pgm2_snd_vram, Pgm2SndPageCache, Pgm2SndPageTag, Pgm2SndSetLru,
+                PGM2_PS3_SND_CACHE_PAGES, g_pgm2_snd_cache_len, s_warm_snd, sizeof(s_warm_snd)/sizeof(s_warm_snd[0]));
+        }
     }
     return ok;
 #else
-    (void)sndIdx; (void)sndLen;
+    (void)sndIdx; (void)sndLen; (void)rawNoSwap;
     return false;
 #endif
 }

@@ -193,15 +193,20 @@ static void orleg2LoadRoms()
 	if (!pgm2LoadRom(&Pgm2TileROM, &Pgm2TileROMLen, 0x0200000, 2)) return;
 
 	Pgm2SndROMLen = 0x1000000;
-	Pgm2SndROM = (UINT8*)BurnMalloc(Pgm2SndROMLen);
-	if (!Pgm2SndROM) return;
-	if (BurnLoadRomExt(Pgm2SndROM, 9, 1, LD_BYTESWAP)) return;
+	if (!pgm2TryLoadSndCache(9, Pgm2SndROMLen)) {
+		Pgm2SndROM = (UINT8*)BurnMalloc(Pgm2SndROMLen);
+		if (!Pgm2SndROM) return;
+		if (BurnLoadRomExt(Pgm2SndROM, 9, 1, LD_BYTESWAP)) return;
+	}
 
 	Pgm2BgROMLen = 0x1000000;
 	Pgm2MaskROMOffset  = 0x1000000;
 	Pgm2MaskROMLen     = 0x2000000;
 	Pgm2ColourROMOffset = 0x3000000;
 	Pgm2SprROMLen = 0x1000000 + 0x2000000 + 0x4000000;
+	if (pgm2TryLoadSprCaches(3, 4, 0x1000000, 5, 6, 0x2000000, 7, 8, 0x4000000)) {
+		return;
+	}
 	Pgm2SprROM = (UINT8*)BurnMalloc(Pgm2SprROMLen);
 	if (!Pgm2SprROM) return;
 	BurnLoadRomExt(Pgm2SprROM + 0x0000000, 3, 4, LD_GROUP(2));
@@ -220,15 +225,20 @@ static void orleg2CardLoadRoms()
 	if (!pgm2LoadRom(&Pgm2TileROM, &Pgm2TileROMLen, 0x0200000, 3)) return;
 
 	Pgm2SndROMLen = 0x1000000;
-	Pgm2SndROM = (UINT8*)BurnMalloc(Pgm2SndROMLen);
-	if (!Pgm2SndROM) return;
-	if (BurnLoadRomExt(Pgm2SndROM, 10, 1, LD_BYTESWAP)) return;
+	if (!pgm2TryLoadSndCache(10, Pgm2SndROMLen)) {
+		Pgm2SndROM = (UINT8*)BurnMalloc(Pgm2SndROMLen);
+		if (!Pgm2SndROM) return;
+		if (BurnLoadRomExt(Pgm2SndROM, 10, 1, LD_BYTESWAP)) return;
+	}
 
 	Pgm2BgROMLen = 0x1000000;
 	Pgm2MaskROMOffset  = 0x1000000;
 	Pgm2MaskROMLen     = 0x2000000;
 	Pgm2ColourROMOffset = 0x3000000;
 	Pgm2SprROMLen = 0x1000000 + 0x2000000 + 0x4000000;
+	if (pgm2TryLoadSprCaches(4, 5, 0x1000000, 6, 7, 0x2000000, 8, 9, 0x4000000)) {
+		return;
+	}
 	Pgm2SprROM = (UINT8*)BurnMalloc(Pgm2SprROMLen);
 	if (!Pgm2SprROM) return;
 	BurnLoadRomExt(Pgm2SprROM + 0x0000000, 4, 4, LD_GROUP(2));
@@ -247,15 +257,20 @@ static void kov2nlLoadRoms()
 	if (!pgm2LoadRom(&Pgm2TileROM, &Pgm2TileROMLen, 0x0200000, 3)) return;
 
 	Pgm2SndROMLen = 0x2000000;
-	Pgm2SndROM = (UINT8*)BurnMalloc(Pgm2SndROMLen);
-	if (!Pgm2SndROM) return;
-	if (BurnLoadRomExt(Pgm2SndROM, 10, 1, LD_BYTESWAP)) return;
+	if (!pgm2TryLoadSndCache(10, Pgm2SndROMLen)) {
+		Pgm2SndROM = (UINT8*)BurnMalloc(Pgm2SndROMLen);
+		if (!Pgm2SndROM) return;
+		if (BurnLoadRomExt(Pgm2SndROM, 10, 1, LD_BYTESWAP)) return;
+	}
 
 	Pgm2BgROMLen = 0x1000000;
 	Pgm2MaskROMOffset  = 0x1000000;
 	Pgm2MaskROMLen     = 0x2000000;
 	Pgm2ColourROMOffset = 0x3000000;
 	Pgm2SprROMLen = 0x1000000 + 0x2000000 + 0x4000000;
+	if (pgm2TryLoadSprCaches(4, 5, 0x1000000, 6, 7, 0x2000000, 8, 9, 0x4000000)) {
+		return;
+	}
 	Pgm2SprROM = (UINT8*)BurnMalloc(Pgm2SprROMLen);
 	if (!Pgm2SprROM) return;
 	BurnLoadRomExt(Pgm2SprROM + 0x0000000, 4, 4, LD_GROUP(2));
@@ -417,9 +432,11 @@ static void ddpdojtLoadRoms()
 	if (!pgm2LoadRom(&Pgm2TileROM, &Pgm2TileROMLen, 0x0200000, 2)) return;
 
 	Pgm2SndROMLen = 0x1000000;
-	Pgm2SndROM = (UINT8*)BurnMalloc(Pgm2SndROMLen);
-	if (!Pgm2SndROM) return;
-	if (BurnLoadRomExt(Pgm2SndROM, 9, 1, LD_BYTESWAP)) return;
+	if (!pgm2TryLoadSndCache(9, Pgm2SndROMLen)) {
+		Pgm2SndROM = (UINT8*)BurnMalloc(Pgm2SndROMLen);
+		if (!Pgm2SndROM) return;
+		if (BurnLoadRomExt(Pgm2SndROM, 9, 1, LD_BYTESWAP)) return;
+	}
 
 	// BG: bgl(0x1000000)+bgh(0x1000000) = 0x2000000 interleaved
 	// Mask: mapl0(0x800000)+maph0(0x800000) = 0x1000000 interleaved
@@ -429,6 +446,9 @@ static void ddpdojtLoadRoms()
 	Pgm2MaskROMLen     = 0x1000000;
 	Pgm2ColourROMOffset = 0x3000000;
 	Pgm2SprROMLen = 0x2000000 + 0x1000000 + 0x2000000;
+	if (pgm2TryLoadSprCaches(3, 4, 0x2000000, 5, 6, 0x1000000, 7, 8, 0x2000000)) {
+		return;
+	}
 	Pgm2SprROM = (UINT8*)BurnMalloc(Pgm2SprROMLen);
 	if (!Pgm2SprROM) return;
 	BurnLoadRomExt(Pgm2SprROM + 0x0000000, 3, 4, LD_GROUP(2));
@@ -1409,27 +1429,30 @@ static void orleg2dLoadRoms()
 	pgm2_decrypt_text_8bpp_to_4bpp(Pgm2TileROM, Pgm2TileROMLen);
 	Pgm2TileROMLen      = 0x0200000;
 
+	UINT32 *introm = (UINT32*)Pgm2IntROM;
+	introm[0x2db0 / 4] = BURN_ENDIAN_SWAP_INT32(0x00000000);
+
 	Pgm2SndROMLen       = 0x1000000;
-	Pgm2SndROM = (UINT8*)BurnMalloc(Pgm2SndROMLen);
-	if (!Pgm2SndROM) return;
-	BurnLoadRom(Pgm2SndROM, 7, 1);
+	if (!pgm2TryLoadSndCache(7, Pgm2SndROMLen, true)) {
+		Pgm2SndROM = (UINT8*)BurnMalloc(Pgm2SndROMLen);
+		if (!Pgm2SndROM) return;
+		BurnLoadRom(Pgm2SndROM, 7, 1);
+	}
 
 	Pgm2BgROMLen        = 0x1000000;
 	Pgm2MaskROMOffset   = 0x1000000;
 	Pgm2MaskROMLen      = 0x2000000;
 	Pgm2ColourROMOffset = 0x3000000;
 	Pgm2SprROMLen       = 0x1000000 + 0x2000000 + 0x4000000;
+	if (pgm2TryLoadSprCaches(4, -1, 0x1000000, 5, -1, 0x2000000, 6, -1, 0x4000000, true)) {
+		return;
+	}
 	Pgm2SprROM = (UINT8*)BurnMalloc(Pgm2SprROMLen);
 	if (!Pgm2SprROM) return;
 	BurnLoadRom(Pgm2SprROM + 0x0000000, 4, 1);
 	BurnLoadRom(Pgm2SprROM + 0x1000000, 5, 1);
 	BurnLoadRom(Pgm2SprROM + 0x3000000, 6, 1);
 	pgm2_decrypt_mask_swap_endian(Pgm2SprROM + 0x1000000, 0x2000000);
-
-	UINT32 *introm = (UINT32*)Pgm2IntROM;
-	// bprintf(0, _T("orleg2d: IntROM[0x2DB0] before patch = %08X\n"), BURN_ENDIAN_SWAP_INT32(introm[0x2DB0 / 4]));
-	introm[0x2db0 / 4] = BURN_ENDIAN_SWAP_INT32(0x00000000);
-	// bprintf(0, _T("orleg2d: IntROM[0x2DB0] after patch  = %08X\n"), BURN_ENDIAN_SWAP_INT32(introm[0x2DB0 / 4]));
 }
 
 static INT32 orleg2dInit()
@@ -1518,27 +1541,30 @@ static void kov2nldLoadRoms()
 	pgm2_decrypt_text_8bpp_to_4bpp(Pgm2TileROM, Pgm2TileROMLen);
 	Pgm2TileROMLen      = 0x0200000;
 
+	UINT32 *introm = (UINT32*)Pgm2IntROM;
+	introm[0x0da8 / 4] = BURN_ENDIAN_SWAP_INT32(0x00000000);
+
 	Pgm2SndROMLen       = 0x2000000;
-	Pgm2SndROM = (UINT8*)BurnMalloc(Pgm2SndROMLen);
-	if (!Pgm2SndROM) return;
-	BurnLoadRom(Pgm2SndROM, 7, 1);
+	if (!pgm2TryLoadSndCache(7, Pgm2SndROMLen, true)) {
+		Pgm2SndROM = (UINT8*)BurnMalloc(Pgm2SndROMLen);
+		if (!Pgm2SndROM) return;
+		BurnLoadRom(Pgm2SndROM, 7, 1);
+	}
 
 	Pgm2BgROMLen        = 0x1000000;
 	Pgm2MaskROMOffset   = 0x1000000;
 	Pgm2MaskROMLen      = 0x2000000;
 	Pgm2ColourROMOffset = 0x3000000;
 	Pgm2SprROMLen       = 0x1000000 + 0x2000000 + 0x4000000;
+	if (pgm2TryLoadSprCaches(4, -1, 0x1000000, 5, -1, 0x2000000, 6, -1, 0x4000000, true)) {
+		return;
+	}
 	Pgm2SprROM = (UINT8*)BurnMalloc(Pgm2SprROMLen);
 	if (!Pgm2SprROM) return;
 	BurnLoadRom(Pgm2SprROM + 0x0000000, 4, 1);
 	BurnLoadRom(Pgm2SprROM + 0x1000000, 5, 1);
 	BurnLoadRom(Pgm2SprROM + 0x3000000, 6, 1);
 	pgm2_decrypt_mask_swap_endian(Pgm2SprROM + 0x1000000, 0x2000000);
-
-	UINT32 *introm = (UINT32*)Pgm2IntROM;
-	// bprintf(0, _T("kov2nld: IntROM[0x0DA8] before patch = %08X\n"), BURN_ENDIAN_SWAP_INT32(introm[0x0DA8 / 4]));
-	introm[0x0da8 / 4] = BURN_ENDIAN_SWAP_INT32(0x00000000);
-	// bprintf(0, _T("kov2nld: IntROM[0x0DA8] after patch = %08X\n"), BURN_ENDIAN_SWAP_INT32(introm[0x0DA8 / 4]));
 }
 
 static INT32 kov2nldInit()
@@ -1628,26 +1654,31 @@ static void kov3dLoadRoms()
 	pgm2_decrypt_text_8bpp_to_4bpp(Pgm2TileROM, Pgm2TileROMLen);
 	Pgm2TileROMLen      = 0x0200000;
 
+	UINT32 *introm = (UINT32*)Pgm2IntROM;
+	introm[0x2a8c / 4] = BURN_ENDIAN_SWAP_INT32(0x00000000);
+	introm[0x2a90 / 4] = BURN_ENDIAN_SWAP_INT32(0x00000000);
+
 	Pgm2SndROMLen       = 0x4000000;
-	Pgm2SndROM = (UINT8*)BurnMalloc(Pgm2SndROMLen);
-	if (!Pgm2SndROM) return;
-	BurnLoadRom(Pgm2SndROM, 7, 1);
+	if (!pgm2TryLoadSndCache(7, Pgm2SndROMLen, true)) {
+		Pgm2SndROM = (UINT8*)BurnMalloc(Pgm2SndROMLen);
+		if (!Pgm2SndROM) return;
+		BurnLoadRom(Pgm2SndROM, 7, 1);
+	}
 
 	Pgm2BgROMLen        = 0x2000000;
 	Pgm2MaskROMOffset   = 0x2000000;
 	Pgm2MaskROMLen      = 0x4000000;
 	Pgm2ColourROMOffset = 0x6000000;
 	Pgm2SprROMLen       = 0x2000000 + 0x4000000 + 0x8000000;
+	if (pgm2TryLoadSprCaches(4, -1, 0x2000000, 5, -1, 0x4000000, 6, -1, 0x8000000, true)) {
+		return;
+	}
 	Pgm2SprROM = (UINT8*)BurnMalloc(Pgm2SprROMLen);
 	if (!Pgm2SprROM) return;
 	BurnLoadRom(Pgm2SprROM + 0x0000000, 4, 1);
 	BurnLoadRom(Pgm2SprROM + 0x2000000, 5, 1);
 	BurnLoadRom(Pgm2SprROM + 0x6000000, 6, 1);
 	pgm2_decrypt_mask_swap_endian(Pgm2SprROM + 0x2000000, 0x4000000);
-
-	UINT32 *introm = (UINT32*)Pgm2IntROM;
-	introm[0x2a8c / 4] = BURN_ENDIAN_SWAP_INT32(0x00000000);
-	introm[0x2a90 / 4] = BURN_ENDIAN_SWAP_INT32(0x00000000);
 }
 
 static INT32 kov3dInit()
@@ -1733,42 +1764,43 @@ STD_ROM_FN(ddpdojtd)
 
 static void ddpdojtdLoadRoms()
 {
-// bprintf(0, _T("ddpdojtdLoadRoms: start, Pgm2RomPreDecrypted=%d\n"), Pgm2RomPreDecrypted);
 	if (!pgm2LoadRom(&Pgm2IntROM,  &Pgm2IntROMLen,  0x00004000, 0)) return;
 	if (Pgm2RomBoardRAM && Pgm2RomBoardRAMSize >= 0x00200000) {
 		BurnLoadRom(Pgm2RomBoardRAM, 1, 1);
-// bprintf(0, _T("ddpdojtdLoadRoms: board ROM loaded, first 4 bytes: %02X %02X %02X %02X\n"),
-//		 Pgm2RomBoardRAM[0], Pgm2RomBoardRAM[1], Pgm2RomBoardRAM[2], Pgm2RomBoardRAM[3]);
 	}
 	Pgm2ArmROMLen       = 0x00200000;
 	Pgm2ArmROM = (UINT8*)BurnMalloc(Pgm2ArmROMLen);
 	if (!Pgm2ArmROM) return;
 	BurnLoadRom(Pgm2ArmROM + 0x00000000, 2, 1);
-// bprintf(0, _T("ddpdojtdLoadRoms: main ROM loaded, Pgm2RomPreDecrypted=%d\n"), Pgm2RomPreDecrypted);
 	if (!pgm2LoadRom(&Pgm2TileROM, &Pgm2TileROMLen, 0x00400000, 3)) return;
 	pgm2_decrypt_text_8bpp_to_4bpp(Pgm2TileROM, Pgm2TileROMLen);
 	Pgm2TileROMLen      = 0x0200000;
 
+	UINT32 *introm = (UINT32*)Pgm2IntROM;
+	introm[0x0b5c / 4] = BURN_ENDIAN_SWAP_INT32(0x00000000);
+	introm[0x0b94 / 4] = BURN_ENDIAN_SWAP_INT32(0x00000000);
+
 	Pgm2SndROMLen       = 0x1000000;
-	Pgm2SndROM = (UINT8*)BurnMalloc(Pgm2SndROMLen);
-	if (!Pgm2SndROM) return;
-	BurnLoadRom(Pgm2SndROM, 7, 1);
+	if (!pgm2TryLoadSndCache(7, Pgm2SndROMLen, true)) {
+		Pgm2SndROM = (UINT8*)BurnMalloc(Pgm2SndROMLen);
+		if (!Pgm2SndROM) return;
+		BurnLoadRom(Pgm2SndROM, 7, 1);
+	}
 
 	Pgm2BgROMLen        = 0x2000000;
 	Pgm2MaskROMOffset   = 0x2000000;
 	Pgm2MaskROMLen      = 0x1000000;
 	Pgm2ColourROMOffset = 0x3000000;
 	Pgm2SprROMLen       = 0x2000000 + 0x1000000 + 0x2000000;
+	if (pgm2TryLoadSprCaches(4, -1, 0x2000000, 5, -1, 0x1000000, 6, -1, 0x2000000, true)) {
+		return;
+	}
 	Pgm2SprROM = (UINT8*)BurnMalloc(Pgm2SprROMLen);
 	if (!Pgm2SprROM) return;
 	BurnLoadRom(Pgm2SprROM + 0x0000000, 4, 1);
 	BurnLoadRom(Pgm2SprROM + 0x2000000, 5, 1);
 	BurnLoadRom(Pgm2SprROM + 0x3000000, 6, 1);
 	pgm2_decrypt_mask_swap_endian(Pgm2SprROM + 0x2000000, 0x1000000);
-
-	UINT32 *introm = (UINT32*)Pgm2IntROM;
-	introm[0x0b5c / 4] = BURN_ENDIAN_SWAP_INT32(0x00000000);
-	introm[0x0b94 / 4] = BURN_ENDIAN_SWAP_INT32(0x00000000);
 }
 
 static INT32 ddpdojtdInit()
@@ -1823,24 +1855,29 @@ static void kof98umhdLoadRoms()
 	pgm2_decrypt_text_8bpp_to_4bpp(Pgm2TileROM, Pgm2TileROMLen);
 	Pgm2TileROMLen      = 0x0200000;
 
+	UINT32 *introm = (UINT32*)Pgm2IntROM;
+	introm[0x0b40 / 4] = BURN_ENDIAN_SWAP_INT32(0x00000000);
+
 	Pgm2SndROMLen       = 0x8000000;
-	Pgm2SndROM = (UINT8*)BurnMalloc(Pgm2SndROMLen);
-	if (!Pgm2SndROM) return;
-	BurnLoadRom(Pgm2SndROM, 6, 1);
+	if (!pgm2TryLoadSndCache(6, Pgm2SndROMLen, true)) {
+		Pgm2SndROM = (UINT8*)BurnMalloc(Pgm2SndROMLen);
+		if (!Pgm2SndROM) return;
+		BurnLoadRom(Pgm2SndROM, 6, 1);
+	}
 
 	Pgm2BgROMLen        = 0;
 	Pgm2MaskROMOffset   = 0;
 	Pgm2MaskROMLen      = 0x8000000;
 	Pgm2ColourROMOffset = 0x8000000;
 	Pgm2SprROMLen       = 0x8000000 + 0x20000000;
+	if (pgm2TryLoadSprCaches(-1, -1, 0, 4, -1, 0x8000000, 5, -1, 0x20000000, true)) {
+		return;
+	}
 	Pgm2SprROM = (UINT8*)BurnMalloc(Pgm2SprROMLen);
 	if (!Pgm2SprROM) return;
 	BurnLoadRom(Pgm2SprROM + 0x0000000, 4, 1);
 	BurnLoadRom(Pgm2SprROM + 0x8000000, 5, 1);
 	pgm2_decrypt_mask_swap_endian(Pgm2SprROM + 0x0000000, 0x8000000);
-
-	UINT32 *introm = (UINT32*)Pgm2IntROM;
-	introm[0x0b40 / 4] = BURN_ENDIAN_SWAP_INT32(0x00000000);
 }
 
 static INT32 kof98umhdInit()
