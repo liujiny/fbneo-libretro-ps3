@@ -11,26 +11,70 @@
 #define PAGE_SHIFT  12
 #define PAGE_MASK   0xFFF
 #define PAGE_COUNT  (1 << (ADDR_BITS - PAGE_SHIFT))
-#define PAGE_WADD    (PAGE_COUNT)
+#define L1_BITS     10
+#define L2_BITS     10
+#define L1_COUNT    (1 << L1_BITS)
+#define L2_COUNT    (1 << L2_BITS)
+#define L2_MASK     (L2_COUNT - 1)
 #define MAXHANDLER  32
-#define PFN(x)  (((x) >> PAGE_SHIFT) & 0xFFFFF)
+#define PFN(x)      (((x) >> PAGE_SHIFT) & 0xFFFFFu)
 
-template<typename T>
-inline T tms_fast_read(UINT8 *ptr, UINT32 adr) {
-    return *((T*)  ((UINT8*) ptr + TOBYTE(adr & PAGE_MASK)));
+#define TMS34_TLB_SIZE    64u
+#define TMS34_TLB_MASK    (TMS34_TLB_SIZE - 1u)
+#define TMS34_TLB_INVALID 0xFFFFFFFFu
+
+struct Tms34TlbEntry
+{
+    UINT32 tag;
+    UINT8 *ptr;
+};
+
+static Tms34TlbEntry s_tms34_tlb[2][TMS34_TLB_SIZE];
+
+static inline void tms34_tlb_flush()
+{
+    for (UINT32 i = 0; i < TMS34_TLB_SIZE; i++) {
+        s_tms34_tlb[0][i].tag = TMS34_TLB_INVALID;
+        s_tms34_tlb[0][i].ptr = NULL;
+        s_tms34_tlb[1][i].tag = TMS34_TLB_INVALID;
+        s_tms34_tlb[1][i].ptr = NULL;
+    }
 }
 
-template<typename T>
-inline void tms_fast_write(UINT8 *xptr, UINT32 adr, T value) {
-    T *ptr = ((T*)  ((UINT8*) xptr + TOBYTE(adr & PAGE_MASK)));
-    *ptr = value;
+static inline UINT32 tms34_tlb_hash(UINT32 pfn)
+{
+    return (pfn ^ (pfn >> 6)) & TMS34_TLB_MASK;
+}
+
+static inline UINT16 tms_ld16le(const UINT8 *base, UINT32 off)
+{
+#if (defined(__PS3__) || defined(__PSL1GHT__)) && defined(WORDS_BIGENDIAN)
+    UINT32 v;
+    __asm__("lhbrx %0,%1,%2" : "=r"(v) : "b"(base), "r"(off), "m"(*(const UINT16 *)(base + off)));
+    return (UINT16)v;
+#else
+    return BURN_ENDIAN_SWAP_INT16(*(const UINT16 *)(base + off));
+#endif
+}
+
+static inline void tms_st16le(UINT8 *base, UINT32 off, UINT16 val)
+{
+#if (defined(__PS3__) || defined(__PSL1GHT__)) && defined(WORDS_BIGENDIAN)
+    __asm__("sthbrx %1,%2,%3" : "=m"(*(UINT16 *)(base + off)) : "r"((UINT32)val), "b"(base), "r"(off));
+#else
+    *(UINT16 *)(base + off) = BURN_ENDIAN_SWAP_INT16(val);
+#endif
 }
 
 struct TMS34010MemoryMap
 {
 	INT32 CPU_TYPE;
 
-    UINT8 *map[PAGE_COUNT * 2];
+    /* 2-level page table (rw=0 READ, rw=1 WRITE).
+     * Each l1[rw][i] is either:
+     *   (uintptr_t)e < MAXHANDLER  -> uniform handler ID for all 1024 L2 pages
+     *   (uintptr_t)e >= MAXHANDLER -> heap-allocated UINT8 *[L2_COUNT] table */
+    UINT8 **l1[2][L1_COUNT];
 	UINT8 *context;
 
     pTMS34010ReadHandler read[MAXHANDLER];
@@ -40,12 +84,6 @@ struct TMS34010MemoryMap
 };
 
 #ifdef __PS3__
-/*
- * The page-pointer tables are 32 MiB on the 32-bit PPU build
- * (MAX_CPUS * PAGE_COUNT * 2 * sizeof(UINT8*)).  They are only needed by
- * TMS340x0 drivers, so keep them out of the permanent PS3 .bss and create
- * them when a TMS CPU is actually initialised.
- */
 static TMS34010MemoryMap *MapStore = NULL;
 #else
 static TMS34010MemoryMap MapStore[MAX_CPUS];
@@ -54,6 +92,51 @@ static TMS34010MemoryMap *g_mmap = NULL;
 static INT32 active_cpu = -1;
 static INT32 total_cpus = 0;
 static INT32 context_size = 0;
+
+static void tms34_free_map(TMS34010MemoryMap *m)
+{
+    if (!m) return;
+    for (INT32 rw = 0; rw < 2; rw++) {
+        for (INT32 i = 0; i < L1_COUNT; i++) {
+            if ((uintptr_t)m->l1[rw][i] >= MAXHANDLER) {
+                free(m->l1[rw][i]);
+            }
+            m->l1[rw][i] = NULL;
+        }
+    }
+}
+
+static UINT8 **tms34_ensure_l2(INT32 rw, UINT32 l1_idx)
+{
+    UINT8 **cur = g_mmap->l1[rw][l1_idx];
+    if ((uintptr_t)cur >= MAXHANDLER) {
+        return cur;
+    }
+    UINT8 **l2 = (UINT8 **)malloc(L2_COUNT * sizeof(UINT8 *));
+    if (!l2) {
+        bprintf(PRINT_ERROR, _T("TMS34010: out of memory allocating L2 page table.\n"));
+        return NULL;
+    }
+    UINT8 *fill = (UINT8 *)cur;
+    for (INT32 i = 0; i < L2_COUNT; i++) {
+        l2[i] = fill;
+    }
+    g_mmap->l1[rw][l1_idx] = l2;
+    return l2;
+}
+
+static inline UINT8 *tms34_lookup(INT32 rw, UINT32 pfn)
+{
+    Tms34TlbEntry *e = &s_tms34_tlb[rw][tms34_tlb_hash(pfn)];
+    if (__builtin_expect(e->tag == pfn, 1)) {
+        return e->ptr;
+    }
+    UINT8 **l1e = g_mmap->l1[rw][pfn >> L2_BITS];
+    UINT8 *pr = ((uintptr_t)l1e < MAXHANDLER) ? (UINT8 *)l1e : l1e[pfn & L2_MASK];
+    e->tag = pfn;
+    e->ptr = pr;
+    return pr;
+}
 
 static UINT16 default_read(UINT32 address) { return 0; }
 static void default_write(UINT32 address, UINT16 value) {}
@@ -76,6 +159,7 @@ void TMS34010Open(INT32 nCpu)
 
 	g_mmap = &MapStore[nCpu];
 	active_cpu = nCpu;
+	tms34_tlb_flush();
 
 	if (g_mmap->context) {
 		tms34010_set_context(g_mmap->context);
@@ -154,13 +238,15 @@ static void TMS34010Init_Internal(INT32 nCpu, INT32 nType)
 				bprintf(PRINT_ERROR, _T("TMS34010Init_Internal: unable to allocate map store.\n"));
 				return;
 			}
+		} else {
+			for (INT32 i = 0; i < MAX_CPUS; i++) tms34_free_map(&MapStore[i]);
+			memset(MapStore, 0, MAX_CPUS * sizeof(TMS34010MemoryMap));
 		}
-	#endif
-	#ifdef __PS3__
-		memset(MapStore, 0, MAX_CPUS * sizeof(TMS34010MemoryMap));
 	#else
+		for (INT32 i = 0; i < MAX_CPUS; i++) tms34_free_map(&MapStore[i]);
 		memset(&MapStore, 0, sizeof(MapStore));
 	#endif
+		tms34_tlb_flush();
 	}
 
 	total_cpus = nCpu + 1;
@@ -209,12 +295,14 @@ void TMS34010Exit()
 	for (INT32 i = 0; i < total_cpus; i++) {
 		TMS34010Open(i);
 		tms34010_exit();
+		tms34_free_map(g_mmap);
 		BurnFree(g_mmap->context);
 		TMS34010Close();
 	}
 
 	total_cpus = 0;
 	active_cpu = -1;
+	tms34_tlb_flush();
 	#ifdef __PS3__
 		free(MapStore);
 		MapStore = NULL;
@@ -355,10 +443,9 @@ UINT16 TMS34010HostRead(INT32 reg)
 UINT8 TMS34010ReadByte(UINT32 address)
 {
 	address <<= 3;
-    UINT8 *pr = g_mmap->map[PFN(address)];
-    if ((uintptr_t)pr >= MAXHANDLER) {
-        // address is bit-address
-        return tms_fast_read<UINT8>(pr,address);
+    UINT8 *pr = tms34_lookup(0, PFN(address));
+    if (__builtin_expect((uintptr_t)pr >= MAXHANDLER, 1)) {
+        return pr[TOBYTE(address & PAGE_MASK)];
     } else {
         return g_mmap->read[(uintptr_t)pr](address);
     }
@@ -367,10 +454,9 @@ UINT8 TMS34010ReadByte(UINT32 address)
 UINT16 TMS34010ReadWord(UINT32 address)
 {
 	address <<= 3;
-    UINT8 *pr = g_mmap->map[PFN(address)];
-    if ((uintptr_t)pr >= MAXHANDLER) {
-        // address is bit-address
-        return BURN_ENDIAN_SWAP_INT16(tms_fast_read<UINT16>(pr,address));
+    UINT8 *pr = tms34_lookup(0, PFN(address));
+    if (__builtin_expect((uintptr_t)pr >= MAXHANDLER, 1)) {
+        return tms_ld16le(pr, TOBYTE(address & PAGE_MASK));
     } else {
         return g_mmap->read[(uintptr_t)pr](address);
 	}
@@ -379,24 +465,22 @@ UINT16 TMS34010ReadWord(UINT32 address)
 void TMS34010WriteByte(UINT32 address, UINT8 value)
 {
 	address <<= 3;
-    UINT8 *pr = g_mmap->map[PAGE_WADD + PFN(address)];
-    if ((uintptr_t)pr >= MAXHANDLER) {
-        // address is bit-address
-        return tms_fast_write<UINT8>(pr,address, value);
+    UINT8 *pr = tms34_lookup(1, PFN(address));
+    if (__builtin_expect((uintptr_t)pr >= MAXHANDLER, 1)) {
+        pr[TOBYTE(address & PAGE_MASK)] = value;
     } else {
-        return g_mmap->write[(uintptr_t)pr](address, value);
+        g_mmap->write[(uintptr_t)pr](address, value);
     }
 }
 
 void TMS34010WriteWord(UINT32 address, UINT16 value)
 {
 	address <<= 3;
-    UINT8 *pr = g_mmap->map[PAGE_WADD + PFN(address)];
-    if ((uintptr_t)pr >= MAXHANDLER) {
-        // address is bit-address
-        return tms_fast_write<UINT16>(pr,address, BURN_ENDIAN_SWAP_INT16(value));
+    UINT8 *pr = tms34_lookup(1, PFN(address));
+    if (__builtin_expect((uintptr_t)pr >= MAXHANDLER, 1)) {
+        tms_st16le(pr, TOBYTE(address & PAGE_MASK), value);
     } else {
-        return g_mmap->write[(uintptr_t)pr](address, value);
+        g_mmap->write[(uintptr_t)pr](address, value);
     }
 }
 
@@ -404,91 +488,116 @@ void TMS34010WriteCheat(UINT32 address, UINT8 value) // for cheat-engine
 {
 	address <<= 3; // cheat.dat format is not in bit-address. *kludge*
 
-    UINT8 *pr = g_mmap->map[PAGE_WADD + PFN(address)];
+    UINT8 *pr = tms34_lookup(1, PFN(address));
     if ((uintptr_t)pr >= MAXHANDLER) {
-        // address is bit-address
-		tms_fast_write<UINT8>(pr,address, value);
+        pr[TOBYTE(address & PAGE_MASK)] = value;
     } else {
-		g_mmap->write[(uintptr_t)pr](address, value);
+        g_mmap->write[(uintptr_t)pr](address, value);
 	}
 
-	pr = g_mmap->map[PFN(address)];
+    pr = tms34_lookup(0, PFN(address));
     if ((uintptr_t)pr >= MAXHANDLER) {
-        // address is bit-address
-		tms_fast_write<UINT8>(pr,address, value);
+        pr[TOBYTE(address & PAGE_MASK)] = value;
 	}
 }
 
 static void TMS34010MapReset()
 {
-    for (int page = 0; page < PAGE_COUNT; page++) {
-        g_mmap->map[page] = NULL;
-        g_mmap->map[page + PAGE_WADD] = NULL;
-    }
+    tms34_free_map(g_mmap);
     for (int handler = 0; handler < MAXHANDLER; handler++) {
         g_mmap->read[handler] = default_read;
         g_mmap->write[handler] = default_write;
     }
+    tms34_tlb_flush();
+}
+
+static void tms34_set_range_uniform(UINT8 *val, UINT32 start, UINT32 end, UINT8 type)
+{
+    if (end < start) return;
+    const UINT32 start_page = PFN(start);
+    const UINT32 end_page = PFN(end);
+
+    for (INT32 rw = 0; rw < 2; rw++) {
+        if (rw == 0 && !(type & MAP_READ)) continue;
+        if (rw == 1 && !(type & MAP_WRITE)) continue;
+
+        UINT32 page = start_page;
+        while (page <= end_page) {
+            const UINT32 l1_idx = page >> L2_BITS;
+            const UINT32 sub_start = page & L2_MASK;
+            const UINT32 rem_in_l1 = L2_COUNT - sub_start;
+            const UINT32 rem_total = (end_page - page) + 1u;
+            const UINT32 count = (rem_total < rem_in_l1) ? rem_total : rem_in_l1;
+
+            if (sub_start == 0 && count == L2_COUNT) {
+                if ((uintptr_t)g_mmap->l1[rw][l1_idx] >= MAXHANDLER) {
+                    free(g_mmap->l1[rw][l1_idx]);
+                }
+                g_mmap->l1[rw][l1_idx] = (UINT8 **)val;
+            } else {
+                UINT8 **cur = g_mmap->l1[rw][l1_idx];
+                if ((uintptr_t)cur < MAXHANDLER && (UINT8 *)cur == val) {
+                    /* Already uniform with the same handler ID: avoid L2 allocation */
+                } else {
+                    UINT8 **l2 = tms34_ensure_l2(rw, l1_idx);
+                    if (l2) {
+                        for (UINT32 j = 0; j < count; j++) {
+                            l2[sub_start + j] = val;
+                        }
+                    }
+                }
+            }
+            page += count;
+        }
+    }
+    tms34_tlb_flush();
 }
 
 void TMS34010MapMemory(UINT8 *mem, UINT32 start, UINT32 end, UINT8 type)
 {
-    const int max_pages = (PFN(end) - PFN(start)) + 1;
+    if (end < start) return;
+    const UINT32 start_page = PFN(start);
+    const UINT32 end_page = PFN(end);
 
-    int page = PFN(start);
-    for (int i = 0; i < max_pages; i++, page++) {
+    for (INT32 rw = 0; rw < 2; rw++) {
+        if (rw == 0 && !(type & MAP_READ)) continue;
+        if (rw == 1 && !(type & MAP_WRITE)) continue;
 
-        if (type & MAP_READ)
-            g_mmap->map[page] = mem + (PAGE_SIZE_8 * i);
+        UINT32 page = start_page;
+        UINT32 offset_pages = 0;
+        while (page <= end_page) {
+            const UINT32 l1_idx = page >> L2_BITS;
+            const UINT32 sub_start = page & L2_MASK;
+            const UINT32 rem_in_l1 = L2_COUNT - sub_start;
+            const UINT32 rem_total = (end_page - page) + 1u;
+            const UINT32 count = (rem_total < rem_in_l1) ? rem_total : rem_in_l1;
 
-        if (type & MAP_WRITE)
-            g_mmap->map[page + PAGE_WADD] = mem + (PAGE_SIZE_8 * i);
+            UINT8 **l2 = tms34_ensure_l2(rw, l1_idx);
+            if (l2) {
+                for (UINT32 j = 0; j < count; j++) {
+                    l2[sub_start + j] = mem + ((size_t)(offset_pages + j) * PAGE_SIZE_8);
+                }
+            }
+            page += count;
+            offset_pages += count;
+        }
     }
+    tms34_tlb_flush();
 }
 
 void TMS34010UnmapMemory(UINT32 start, UINT32 end, UINT8 type)
 {
-    const int max_pages = (PFN(end) - PFN(start)) + 1;
-
-    int page = PFN(start);
-    for (int i = 0; i < max_pages; i++, page++) {
-
-        if (type & MAP_READ)
-            g_mmap->map[page] = NULL;
-
-        if (type & MAP_WRITE)
-            g_mmap->map[page + PAGE_WADD] = NULL;
-    }
+    tms34_set_range_uniform(NULL, start, end, type);
 }
 
 void TMS34010MapHandler(uintptr_t num, UINT32 start, UINT32 end, UINT8 type)
 {
-    const int max_pages = (PFN(end) - PFN(start)) + 1;
-
-    int page = PFN(start);
-    for (int i = 0; i < max_pages; i++, page++) {
-
-        if (type & MAP_READ)
-            g_mmap->map[page] = (UINT8*) num;
-
-        if (type & MAP_WRITE)
-            g_mmap->map[page + PAGE_WADD] = (UINT8*) num;
-    }
+    tms34_set_range_uniform((UINT8 *)num, start, end, type);
 }
 
 void TMS34010UnmapHandler(INT32 start, UINT32 end, UINT8 type)
 {
-    const int max_pages = (PFN(end) - PFN(start)) + 1;
-
-    int page = PFN(start);
-    for (int i = 0; i < max_pages; i++, page++) {
-
-        if (type & MAP_READ)
-            g_mmap->map[page] = (UINT8*) NULL;
-
-        if (type & MAP_WRITE)
-            g_mmap->map[page + PAGE_WADD] = (UINT8*) NULL;
-    }
+    tms34_set_range_uniform(NULL, (UINT32)start, end, type);
 }
 
 int TMS34010SetReadHandler(UINT32 num, pTMS34010ReadHandler handler)
