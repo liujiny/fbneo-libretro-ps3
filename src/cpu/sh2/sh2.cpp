@@ -186,6 +186,16 @@ typedef UINT32 sh2_u32_a;
 #define SH2_LIKELY(x) (x)
 #endif
 
+#define SH2_IDLE_SLOTS    (16)
+#define SH2_IDLE_SLOT(pc) (((pc) >> 1) & (SH2_IDLE_SLOTS - 1))
+
+typedef struct
+{
+	UINT32 pc, gen, touched, total;
+	INT32 icount;
+	UINT32 regs[22];
+} SH2IDLE;
+
 typedef struct
 {
 	UINT32    tag;
@@ -200,6 +210,8 @@ typedef struct
 	unsigned char * readop_pr;
 	int suspend;
 	UINT32 any_timer_active;
+	INT32 slow;
+	INT32 event_icount;
 	UINT32 cps3_rom_hack_pc1;
 	UINT32 cps3_rom_hack_pc2;
 	pSh2ReadLongHandler cps3_rom_hack_cb;
@@ -213,6 +225,9 @@ typedef struct
 	pSh2WriteLongHandler WriteLong[SH2_MAXHANDLER];
 	Sh2DataTlbEntry dtlb_r[SH2_DTLB_SIZE];
 	Sh2DataTlbEntry dtlb_w[SH2_DTLB_SIZE];
+	SH2IDLE idle[SH2_IDLE_SLOTS];
+	INT32 idle_wait[SH2_IDLE_SLOTS];
+	UINT32 idle_gen;
 	unsigned char * MemMap[SH2_PAGE_COUNT * 3];
 } SH2EXT;
 
@@ -222,6 +237,7 @@ static SH2EXT * Sh2Ext = NULL;
 static SH2_INLINE void sh2_sync_timer_flag(SH2EXT *ext)
 {
 	ext->any_timer_active = (UINT32)(ext->sh2.timer_active | ext->sh2.dma_timer_active[0] | ext->sh2.dma_timer_active[1]);
+	ext->slow = 1;
 }
 
 static SH2_INLINE UINT32 sh2_dtlb_hash(UINT32 page)
@@ -323,7 +339,7 @@ cpu_core_config Sh2Config =
 	Sh2Scan,
 	Sh2Exit,
 	0xffffffff,
-	0
+	1 // big endian
 };
 
 /* SH-2 Memory Map:
@@ -708,6 +724,9 @@ void Sh2Reset(unsigned int pc, unsigned r15)
 	
 	sh2_dtlb_flush_ext(pSh2Ext);
 	pSh2Ext->any_timer_active = 0;
+	pSh2Ext->slow = 1;
+	pSh2Ext->idle_gen++;
+	memset(pSh2Ext->idle_wait, 0, sizeof(pSh2Ext->idle_wait));
 	change_pc(sh2->pc & AM);
 
 	sh2->internal_irq_level = -1;
@@ -768,7 +787,18 @@ SH2_INLINE unsigned short cpu_readop16(unsigned int A)
 #endif
 
 // ------------------------------------------------------
-// M4: 128-entry Big-Endian Inline Data TLB (direct-mapped R/W split, pure-RAM/ROM only)
+// M4: 64-entry Big-Endian Inline Data TLB (direct-mapped R/W split, pure-RAM/ROM only)
+
+static UINT32 sh2_mem_touched = 0; // incremented by slow-path handler reads
+static void sh2_idle_check(UINT32 bpc, UINT32 last);
+
+// after a short backward branch at bpc - 2 (delay slot included in the loop when slot is 1)
+#define SH2_IDLE_CHECK(disp, bpc, slot) \
+	if ((UINT32)((disp) + 32) < 32 && --pSh2Ext->idle_wait[SH2_IDLE_SLOT(bpc)] < 0) sh2_idle_check((bpc), (bpc) - 2 + (slot) * 2)
+
+// backward branch not taken: the loop was left, its next iteration isn't the following one
+#define SH2_IDLE_EXIT(d, bpc) \
+	if ((INT8)(d) < 0) pSh2Ext->idle[SH2_IDLE_SLOT(bpc)].gen = pSh2Ext->idle_gen - 1
 
 static UINT8 SH2_NOINLINE sh2_rb_slow(UINT32 A)
 {
@@ -784,6 +814,7 @@ static UINT8 SH2_NOINLINE sh2_rb_slow(UINT32 A)
 #endif
 		return *(const UINT8 *)(bias + (uintptr_t)A);
 	}
+	sh2_mem_touched++;
 	return pSh2Ext->ReadByte[(uintptr_t)pr](A);
 }
 
@@ -801,6 +832,7 @@ static UINT16 SH2_NOINLINE sh2_rw_slow(UINT32 A)
 #endif
 		return *(const sh2_u16_a *)(bias + (uintptr_t)A);
 	}
+	sh2_mem_touched++;
 	return pSh2Ext->ReadWord[(uintptr_t)pr](A);
 }
 
@@ -815,6 +847,7 @@ static UINT32 SH2_NOINLINE sh2_rl_slow(UINT32 A)
 		e->bias = bias;
 		return *(const sh2_u32_a *)(bias + (uintptr_t)A);
 	}
+	sh2_mem_touched++;
 	return pSh2Ext->ReadLong[(uintptr_t)pr](A);
 }
 
@@ -871,8 +904,10 @@ static void SH2_NOINLINE sh2_wl_slow(UINT32 A, UINT32 V)
 
 SH2_INLINE UINT8 RB(UINT32 A)
 {
-	if (__builtin_expect(A == pSh2Ext->cps3_idle_ram_addr && sh2->pc == pSh2Ext->cps3_idle_pc_addr, 0))
+	if (__builtin_expect(A == pSh2Ext->cps3_idle_ram_addr && sh2->pc == pSh2Ext->cps3_idle_pc_addr, 0)) {
 		pSh2Ext->suspend = 1;
+		pSh2Ext->slow = 1;
+	}
 	UINT32 page = A >> SH2_SHIFT;
 	const Sh2DataTlbEntry * e = &pSh2Ext->dtlb_r[sh2_dtlb_hash(page)];
 	if (SH2_LIKELY(e->tag == page)) {
@@ -886,8 +921,10 @@ SH2_INLINE UINT8 RB(UINT32 A)
 
 SH2_INLINE UINT16 RW(UINT32 A)
 {
-	if (__builtin_expect(A == pSh2Ext->cps3_idle_ram_addr && sh2->pc == pSh2Ext->cps3_idle_pc_addr, 0))
+	if (__builtin_expect(A == pSh2Ext->cps3_idle_ram_addr && sh2->pc == pSh2Ext->cps3_idle_pc_addr, 0)) {
 		pSh2Ext->suspend = 1;
+		pSh2Ext->slow = 1;
+	}
 	UINT32 page = A >> SH2_SHIFT;
 	const Sh2DataTlbEntry * e = &pSh2Ext->dtlb_r[sh2_dtlb_hash(page)];
 	if (SH2_LIKELY(e->tag == page)) {
@@ -916,12 +953,16 @@ SH2_INLINE UINT16 OPRW(UINT32 A)
 
 SH2_INLINE UINT32 RL(UINT32 A)
 {
-	if (__builtin_expect(A == pSh2Ext->cps3_idle_ram_addr && sh2->pc == pSh2Ext->cps3_idle_pc_addr, 0))
+	if (__builtin_expect(A == pSh2Ext->cps3_idle_ram_addr && sh2->pc == pSh2Ext->cps3_idle_pc_addr, 0)) {
 		pSh2Ext->suspend = 1;
+		pSh2Ext->slow = 1;
+	}
 	if (__builtin_expect((sh2->pc == pSh2Ext->cps3_rom_hack_pc2 || sh2->pc == pSh2Ext->cps3_rom_hack_pc1) &&
 	                     ((A & 0x1f000000u) == 0x06000000u), 0)) {
-		if (pSh2Ext->cps3_rom_hack_cb)
+		if (pSh2Ext->cps3_rom_hack_cb) {
+			sh2_mem_touched++;
 			return pSh2Ext->cps3_rom_hack_cb(A);
+		}
 	}
 	UINT32 page = A >> SH2_SHIFT;
 	const Sh2DataTlbEntry * e = &pSh2Ext->dtlb_r[sh2_dtlb_hash(page)];
@@ -973,6 +1014,9 @@ SH2_INLINE void WL(UINT32 A, UINT32 V)
 SH2_INLINE void sh2_exception(/*const char *message,*/ int irqline)
 {
 	int vector;
+
+	pSh2Ext->idle_gen++;
+	pSh2Ext->slow = 1;
 
 	if (irqline != 16)
 	{
@@ -1174,11 +1218,17 @@ SH2_INLINE void BF(UINT32 d)
 {
 	if ((sh2->sr & T) == 0)
 	{
+		UINT32 bpc = sh2->pc;
 		INT32 disp = ((INT32)d << 24) >> 24;
-		sh2->pc = sh2->ea = sh2->pc + disp * 2 + 2;
+		sh2->pc = sh2->ea = bpc + disp * 2 + 2;
 		change_pc(sh2->pc & AM);
 		sh2->sh2_icount -= 2;
 		sh2->sh2_total_cycles += 2;
+		SH2_IDLE_CHECK(disp, bpc, 0);
+	}
+	else
+	{
+		SH2_IDLE_EXIT(d, sh2->pc);
 	}
 }
 
@@ -1190,11 +1240,17 @@ SH2_INLINE void BFS(UINT32 d)
 {
 	if ((sh2->sr & T) == 0)
 	{
+		UINT32 bpc = sh2->pc;
 		INT32 disp = ((INT32)d << 24) >> 24;
-		sh2->delay = sh2->pc;
-		sh2->pc = sh2->ea = sh2->pc + disp * 2 + 2;
+		sh2->delay = bpc;
+		sh2->pc = sh2->ea = bpc + disp * 2 + 2;
 		sh2->sh2_icount--;
 		sh2->sh2_total_cycles += 1;
+		SH2_IDLE_CHECK(disp, bpc, 1);
+	}
+	else
+	{
+		SH2_IDLE_EXIT(d, sh2->pc);
 	}
 }
 
@@ -1204,6 +1260,7 @@ SH2_INLINE void BFS(UINT32 d)
  */
 SH2_INLINE void BRA(UINT32 d)
 {
+	UINT32 bpc = sh2->pc;
 	INT32 disp = ((INT32)d << 20) >> 20;
 
 #if BUSY_LOOP_HACKS
@@ -1220,10 +1277,11 @@ SH2_INLINE void BRA(UINT32 d)
 		}
 	}
 #endif
-	sh2->delay = sh2->pc;
-	sh2->pc = sh2->ea = sh2->pc + disp * 2 + 2;
+	sh2->delay = bpc;
+	sh2->pc = sh2->ea = bpc + disp * 2 + 2;
 	sh2->sh2_icount--;
 	sh2->sh2_total_cycles += 1;
+	SH2_IDLE_CHECK(disp, bpc, 1);
 }
 
 /*  code                 cycles  t-bit
@@ -1274,11 +1332,17 @@ SH2_INLINE void BT(UINT32 d)
 {
 	if ((sh2->sr & T) != 0)
 	{
+		UINT32 bpc = sh2->pc;
 		INT32 disp = ((INT32)d << 24) >> 24;
-		sh2->pc = sh2->ea = sh2->pc + disp * 2 + 2;
+		sh2->pc = sh2->ea = bpc + disp * 2 + 2;
 		change_pc(sh2->pc & AM);
 		sh2->sh2_icount -= 2;
 		sh2->sh2_total_cycles += 2;
+		SH2_IDLE_CHECK(disp, bpc, 0);
+	}
+	else
+	{
+		SH2_IDLE_EXIT(d, sh2->pc);
 	}
 }
 
@@ -1290,11 +1354,17 @@ SH2_INLINE void BTS(UINT32 d)
 {
 	if ((sh2->sr & T) != 0)
 	{
+		UINT32 bpc = sh2->pc;
 		INT32 disp = ((INT32)d << 24) >> 24;
-		sh2->delay = sh2->pc;
-		sh2->pc = sh2->ea = sh2->pc + disp * 2 + 2;
+		sh2->delay = bpc;
+		sh2->pc = sh2->ea = bpc + disp * 2 + 2;
 		sh2->sh2_icount--;
 		sh2->sh2_total_cycles += 1;
+		SH2_IDLE_CHECK(disp, bpc, 1);
+	}
+	else
+	{
+		SH2_IDLE_EXIT(d, sh2->pc);
 	}
 }
 
@@ -1696,6 +1766,8 @@ SH2_INLINE void JMP(UINT32 m)
 {
 	sh2->delay = sh2->pc;
 	sh2->pc = sh2->ea = sh2->r[m];
+	sh2->sh2_icount--;
+	sh2->sh2_total_cycles += 1;
 }
 
 /*  JSR     @Rm */
@@ -1714,6 +1786,7 @@ static SH2_NOINLINE void LDCSR(UINT32 m)
 {
 	sh2->sr = sh2->r[m] & FLAGS;
 	sh2->test_irq = 1;
+	pSh2Ext->slow = 1;
 }
 
 /*  LDC     Rm,GBR */
@@ -1737,6 +1810,7 @@ static SH2_NOINLINE void LDCMSR(UINT32 m)
 	sh2->sh2_icount -= 2;
 	sh2->sh2_total_cycles += 2;
 	sh2->test_irq = 1;
+	pSh2Ext->slow = 1;
 }
 
 /*  LDC.L   @Rm+,GBR */
@@ -2330,6 +2404,7 @@ static SH2_NOINLINE void RTE(void)
 	sh2->sh2_icount -= 3;
 	sh2->sh2_total_cycles += 3;
 	sh2->test_irq = 1;
+	pSh2Ext->slow = 1;
 }
 
 /*  RTS */
@@ -3024,6 +3099,15 @@ static void sh2_recalc_irq(void)
 		}
 	}
 
+	// division unit overflow
+	if ((sh2->m[0x42] & 3) == 3) {
+		level = (sh2->m[0x38] >> 12) & 15;
+		if (level > irq) {
+			irq = level;
+			vector = sh2->m[0x43] & 0x7f;
+		}
+	}
+
 	// DMA irqs
 	if((sh2->m[0x63] & 6) == 6) {
 		level = (sh2->m[0x38] >> 8) & 15;
@@ -3045,6 +3129,7 @@ static void sh2_recalc_irq(void)
 	sh2->internal_irq_level = irq;
 	sh2->internal_irq_vector = vector;
 	sh2->test_irq = 1;
+	pSh2Ext->slow = 1;
 }
 
 static void sh2_timer_callback()
@@ -3219,9 +3304,39 @@ static void sh2_dmac_check(int dma)
 }
 
 
+// overflow: the quotient is the maximum value if positive, the minimum if negative (SH7604 manual 10.3.3).
+static void sh2_div_overflow(INT32 negative)
+{
+	sh2->m[0x42] |= 1;
+	sh2->m[0x44] = 0x7fffffff;
+	sh2->m[0x45] = negative ? 0x80000000u : 0x7fffffffu;
+	sh2_recalc_irq();
+}
+
+static void sh2_div64()
+{
+	INT32 divisor = (INT32)sh2->m[0x40];
+	INT64 dividend = (INT64)(((UINT64)sh2->m[0x44] << 32) | sh2->m[0x45]);
+	INT32 neg = ((INT32)(sh2->m[0x44] ^ (UINT32)divisor)) < 0;
+
+	if (divisor == 0 || ((UINT64)dividend == ((UINT64)1 << 63) && divisor == -1)) {
+		sh2_div_overflow(neg);
+		return;
+	}
+
+	INT64 q = dividend / divisor;
+	if (q != (INT32)q) {
+		sh2_div_overflow(neg);
+		return;
+	}
+	sh2->m[0x44] = (UINT32)(dividend % divisor);
+	sh2->m[0x45] = (UINT32)q;
+}
+
 static void sh2_internal_w(UINT32 offset, UINT32 data, UINT32 mem_mask)
 {
 	UINT32 old = sh2->m[offset];
+	pSh2Ext->slow = 1;
 	COMBINE_DATA(sh2->m+offset);
 
 	//  if(offset != 0x20)
@@ -3281,27 +3396,22 @@ static void sh2_internal_w(UINT32 offset, UINT32 data, UINT32 mem_mask)
 		// Division box
 	case 0x40: // DVSR
 		break;
-	case 0x41: // DVDNT
+	case 0x41: // DVDNT: 32/32 division
 		{
-			INT32 a = sh2->m[0x41];
-			INT32 b = sh2->m[0x40];
-//			LOG(("SH2 #%d div+mod %d/%d\n", cpu_getactivecpu(), a, b));
-			if (b)
-			{
-				sh2->m[0x45] = a / b;
-				sh2->m[0x44] = a % b;
-			}
-			else
-			{
-				sh2->m[0x42] |= 0x00010000;
-				sh2->m[0x45] = 0x7fffffff;
-				sh2->m[0x44] = 0x7fffffff;
-				sh2_recalc_irq();
+			INT32 a = (INT32)sh2->m[0x41];
+			INT32 b = (INT32)sh2->m[0x40];
+			if (b == 0) {
+				sh2_div_overflow(a < 0);
+			} else if (a == (INT32)0x80000000 && b == -1) {
+				sh2_div_overflow(0);
+			} else {
+				sh2->m[0x45] = (UINT32)(a / b);
+				sh2->m[0x44] = (UINT32)(a % b);
 			}
 			break;
 		}
-	case 0x42: // DVCR
-		sh2->m[0x42] = (sh2->m[0x42] & ~0x00001000) | (old & sh2->m[0x42] & 0x00010000);
+	case 0x42: // DVCR: OVF (bit 0) can only be cleared, OVFIE is bit 1 (manual 10.2.3)
+		sh2->m[0x42] = (sh2->m[0x42] & 2) | (old & sh2->m[0x42] & 1);
 		sh2_recalc_irq();
 		break;
 	case 0x43: // VCRDIV
@@ -3309,36 +3419,9 @@ static void sh2_internal_w(UINT32 offset, UINT32 data, UINT32 mem_mask)
 		break;
 	case 0x44: // DVDNTH
 		break;
-	case 0x45: // DVDNTL
-		{
-			INT64 a = sh2->m[0x45] | ((UINT64)(sh2->m[0x44]) << 32);
-			INT64 b = (INT32)sh2->m[0x40];
-//			LOG(("SH2 #%d div+mod %lld/%lld\n", cpu_getactivecpu(), a, b));
-			if (b)
-			{
-				INT64 q = a / b;
-				if (q != (INT32)q)
-				{
-					sh2->m[0x42] |= 0x00010000;
-					sh2->m[0x45] = 0x7fffffff;
-					sh2->m[0x44] = 0x7fffffff;
-					sh2_recalc_irq();
-				}
-				else
-				{
-					sh2->m[0x45] = q;
-					sh2->m[0x44] = a % b;
-				}
-			}
-			else
-			{
-				sh2->m[0x42] |= 0x00010000;
-				sh2->m[0x45] = 0x7fffffff;
-				sh2->m[0x44] = 0x7fffffff;
-				sh2_recalc_irq();
-			}
-			break;
-		}
+	case 0x45: // DVDNTL: 64/32 division
+		sh2_div64();
+		break;
 
 		// DMA controller
 	case 0x60: // SAR0
@@ -3389,6 +3472,7 @@ static void sh2_internal_w(UINT32 offset, UINT32 data, UINT32 mem_mask)
 
 static UINT32 sh2_internal_r(UINT32 offset, UINT32 /*mem_mask*/)
 {
+	pSh2Ext->slow = 1;
 	//  logerror("sh2_internal_r:  Read %08x (%x) @ %08x\n", 0xfffffe00+offset*4, offset, mem_mask);
 	//bprintf(0, _T("sh2_internal_r:  Read %08x (%x) @ %08x\n"), 0xfffffe00+offset*4, offset, mem_mask);
 	
@@ -3425,6 +3509,180 @@ static UINT32 sh2_internal_r(UINT32 offset, UINT32 /*mem_mask*/)
 
 // -------------------------------------------------------
 
+// while suspended (Sh2BurnUntilInt) nothing happens until an internal timer (frt, dma) fires:
+// returns the number of empty steps before the next event or the end of the run
+static INT32 sh2_suspend_skip()
+{
+	INT32 eat = sh2->sh2_eat_cycles;
+	if (eat <= 0 || sh2->sh2_icount <= 0) return 0;
+
+	INT32 steps = (sh2->sh2_icount + eat - 1) / eat;
+	if (pSh2Ext->any_timer_active) {
+		UINT32 now = sh2_GetTotalCycles();
+		if (sh2->dma_timer_active[0]) {
+			UINT32 e = now - sh2->dma_timer_base[0];
+			if (e >= sh2->dma_timer_cycles[0]) return 0;
+			UINT32 k = (sh2->dma_timer_cycles[0] - e + eat - 1) / eat - 1;
+			if (k < (UINT32)steps) steps = (INT32)k;
+		}
+		if (sh2->dma_timer_active[1]) {
+			UINT32 e = now - sh2->dma_timer_base[1];
+			if (e >= sh2->dma_timer_cycles[1]) return 0;
+			UINT32 k = (sh2->dma_timer_cycles[1] - e + eat - 1) / eat - 1;
+			if (k < (UINT32)steps) steps = (INT32)k;
+		}
+		if (sh2->timer_active) {
+			UINT32 e = now - sh2->timer_base;
+			if (e >= sh2->timer_cycles) return 0;
+			UINT32 k = (sh2->timer_cycles - e + eat - 1) / eat - 1;
+			if (k < (UINT32)steps) steps = (INT32)k;
+		}
+	}
+	return steps;
+}
+
+// checks that a loop running from pc to last never writes to memory and never leaves this range
+static INT32 sh2_idle_loop_ok(UINT32 pc, UINT32 last)
+{
+	if (pc > last || (last - pc) > 64u) return 0;
+	// code fetched through a handler can't be checked
+	if ((uintptr_t)pSh2Ext->MemMap[((pc & AM) >> SH2_SHIFT) + SH2_WADD * 2] < SH2_MAXHANDLER) return 0;
+	if ((uintptr_t)pSh2Ext->MemMap[((last & AM) >> SH2_SHIFT) + SH2_WADD * 2] < SH2_MAXHANDLER) return 0;
+
+	for (UINT32 a = pc; a <= last; a += 2) {
+		UINT16 op = OPRW(a & AM);
+		INT32 bad = 0, disp = 0, branch = 0;
+
+		switch (op >> 12) {
+			case 0x0: bad = ((op & 0x0f) >= 3 && (op & 0x0f) <= 6) || (op & 0xff) == 0x0b || (op & 0xff) == 0x1b || (op & 0xff) == 0x2b; break; // stores, bsrf, braf, rts, sleep, rte
+			case 0x1: bad = 1; break;
+			case 0x2: bad = (op & 0x0f) <= 6; break;
+			case 0x4: switch (op & 0xff) { case 0x02: case 0x03: case 0x12: case 0x13: case 0x22: case 0x23: case 0x0b: case 0x1b: case 0x2b: bad = 1; } break; // sts.l/stc.l @-rn, jsr, tas.b, jmp
+			case 0x8:
+				switch ((op >> 8) & 0x0f) {
+					case 0x0: case 0x1: bad = 1; break;
+					case 0x9: case 0xb: case 0xd: case 0xf: branch = 1; disp = (INT8)(op & 0xff); break;
+				}
+				break;
+			case 0xa: branch = 1; disp = ((INT32)((UINT32)op << 20)) >> 20; break;
+			case 0xb: bad = 1; break;
+			case 0xc: bad = ((op >> 8) & 0x0f) <= 3 || ((op >> 8) & 0x0f) >= 0x0d; break;
+			case 0xf: bad = 1; break;
+		}
+
+		if (branch) {
+			UINT32 t = a + 4 + disp * 2;
+			if (t < pc || t > last) bad = 1;
+		}
+		if (bad) return 0;
+	}
+
+	return 1;
+}
+
+static void sh2_idle_store(SH2IDLE *l, UINT32 bpc)
+{
+	memcpy(l->regs, sh2->r, 16 * sizeof(UINT32));
+	l->regs[16] = sh2->sr; l->regs[17] = sh2->gbr; l->regs[18] = sh2->vbr; l->regs[19] = sh2->pr;
+	l->regs[20] = sh2->mach; l->regs[21] = sh2->macl;
+	l->pc = bpc;
+	l->gen = pSh2Ext->idle_gen;
+	l->touched = sh2_mem_touched;
+	l->icount = sh2->sh2_icount;
+	l->total = sh2->sh2_total_cycles;
+}
+
+static SH2_NOINLINE void sh2_idle_check(UINT32 bpc, UINT32 last)
+{
+	SH2EXT *e = pSh2Ext;
+	INT32 slot = SH2_IDLE_SLOT(bpc);
+	SH2IDLE *l = &e->idle[slot];
+	UINT32 target = sh2->pc;
+
+	if (sh2->test_irq) {
+		l->gen = e->idle_gen - 1;
+		e->idle_wait[slot] = 32;
+		return;
+	}
+
+	if (l->pc != bpc || l->gen != e->idle_gen) {
+		sh2_idle_store(l, bpc);
+		e->idle_wait[slot] = 0;
+		return;
+	}
+
+	if (l->touched != sh2_mem_touched || memcmp(sh2->r, l->regs, 16 * sizeof(UINT32)) != 0 ||
+		l->regs[16] != sh2->sr || l->regs[17] != sh2->gbr || l->regs[18] != sh2->vbr || l->regs[19] != sh2->pr ||
+		l->regs[20] != sh2->mach || l->regs[21] != sh2->macl || l->icount <= sh2->sh2_icount || !sh2_idle_loop_ok(target, last)) {
+		// not an idle loop, delay subsequent checks
+		l->gen = e->idle_gen - 1;
+		e->idle_wait[slot] = 256;
+		return;
+	}
+
+	INT32 di = l->icount - sh2->sh2_icount;
+	UINT32 dt = sh2->sh2_total_cycles - l->total;
+	INT32 k = (sh2->sh2_icount - 1) / di - 1;
+
+	if (e->any_timer_active && k > 0) {
+		UINT32 now = sh2_GetTotalCycles();
+		if (sh2->dma_timer_active[0]) {
+			UINT32 el = now - sh2->dma_timer_base[0];
+			INT32 kt = (el >= sh2->dma_timer_cycles[0]) ? -1 : (INT32)((sh2->dma_timer_cycles[0] - el - 1) / di) - 1;
+			if (kt < k) k = kt;
+		}
+		if (sh2->dma_timer_active[1]) {
+			UINT32 el = now - sh2->dma_timer_base[1];
+			INT32 kt = (el >= sh2->dma_timer_cycles[1]) ? -1 : (INT32)((sh2->dma_timer_cycles[1] - el - 1) / di) - 1;
+			if (kt < k) k = kt;
+		}
+		if (sh2->timer_active) {
+			UINT32 el = now - sh2->timer_base;
+			INT32 kt = (el >= sh2->timer_cycles) ? -1 : (INT32)((sh2->timer_cycles - el - 1) / di) - 1;
+			if (kt < k) k = kt;
+		}
+	}
+
+	if (k > 0) {
+		sh2->sh2_icount -= k * di;
+		sh2->sh2_total_cycles += k * dt;
+	}
+
+	sh2_idle_store(l, bpc);
+	e->idle_wait[slot] = 0;
+}
+
+// per-instruction checks (interrupts, dma timers, frt) are only needed when
+// something happens (slow) or when the next timer event can be reached (event_icount)
+static void sh2_update_events()
+{
+	pSh2Ext->slow = pSh2Ext->suspend || sh2->test_irq || sh2->end_run;
+	INT64 r = 0x7fffffff;
+
+	if (pSh2Ext->any_timer_active) {
+		UINT32 now = sh2_GetTotalCycles();
+		if (sh2->dma_timer_active[0]) {
+			UINT32 el = now - sh2->dma_timer_base[0];
+			INT64 d = (el >= sh2->dma_timer_cycles[0]) ? 0 : (INT64)(sh2->dma_timer_cycles[0] - el);
+			if (d < r) r = d;
+		}
+		if (sh2->dma_timer_active[1]) {
+			UINT32 el = now - sh2->dma_timer_base[1];
+			INT64 d = (el >= sh2->dma_timer_cycles[1]) ? 0 : (INT64)(sh2->dma_timer_cycles[1] - el);
+			if (d < r) r = d;
+		}
+		if (sh2->timer_active) {
+			UINT32 el = now - sh2->timer_base;
+			INT64 d = (el >= sh2->timer_cycles) ? 0 : (INT64)(sh2->timer_cycles - el);
+			if (d < r) r = d;
+		}
+	}
+
+	INT64 ev = (INT64)sh2->sh2_icount - r;
+	if (ev < -0x40000000) ev = -0x40000000;
+	pSh2Ext->event_icount = (INT32)ev;
+}
+
 int Sh2Run(int cycles)
 {
 #if defined FBNEO_DEBUG
@@ -3435,13 +3693,20 @@ int Sh2Run(int cycles)
 	sh2->sh2_cycles_to_run = cycles;
 	sh2->end_run = 0;
 
-	do
+	pSh2Ext->idle_gen++;
+	pSh2Ext->slow = 1;
+
+	for (;;)
 	{
-		if (__builtin_expect(pSh2Ext->suspend != 0, 0)) {
-			if (cps3speedhack && !sh2->test_irq && !pSh2Ext->any_timer_active) {
-				sh2->sh2_total_cycles += sh2->sh2_icount;
-				sh2->sh2_icount = 0;
-				break;
+		if (__builtin_expect(pSh2Ext->slow && pSh2Ext->suspend != 0, 0)) {
+			if (!sh2->test_irq) {
+				INT32 skip = sh2_suspend_skip();
+				if (skip > 0) {
+					sh2->sh2_total_cycles += skip;
+					sh2->sh2_icount -= skip * sh2->sh2_eat_cycles;
+					if (sh2->sh2_icount > 0 && !sh2->end_run) continue;
+					break;
+				}
 			}
 		} else {
 			UINT16 opcode;
@@ -3507,6 +3772,13 @@ int Sh2Run(int cycles)
 				default: op1111(opcode); break;
 			}
 #endif
+
+			if (__builtin_expect(!pSh2Ext->slow && (sh2->sh2_icount - sh2->sh2_eat_cycles) > pSh2Ext->event_icount, 1)) {
+				sh2->sh2_total_cycles++;
+				sh2->sh2_icount -= sh2->sh2_eat_cycles;
+				if (sh2->sh2_icount > 0) continue;
+				break;
+			}
 		}
 
 		if (__builtin_expect(sh2->test_irq != 0, 0) && !sh2->delay)
@@ -3535,9 +3807,11 @@ int Sh2Run(int cycles)
 				if ((cy - sh2->timer_base) >= sh2->timer_cycles)
 					sh2_timer_callback();
 		}
-		
-		
-	} while( sh2->sh2_icount > 0 && !sh2->end_run );
+
+		sh2_update_events();
+
+		if (sh2->sh2_icount <= 0 || sh2->end_run) break;
+	}
 
 	cycles = cycles - sh2->sh2_icount;
 
@@ -3568,9 +3842,10 @@ static void Sh2SetIRQLine_Internal(const int line, int state)
 		sh2->pending_irq |= 1 << line;
 		sh2->irq_line_hold[line] = hold;
 
-		if(sh2->delay)
+		if(sh2->delay) {
 			sh2->test_irq = 1;
-		else
+			pSh2Ext->slow = 1;
+		} else
 			CHECK_PENDING_IRQ(/*"sh2_set_irq_line"*/);
 
 		pSh2Ext->suspend = 0;
@@ -3622,6 +3897,7 @@ void Sh2BurnUntilInt(int)
 #endif
 
 	pSh2Ext->suspend = 1;
+	pSh2Ext->slow = 1;
 }
 
 void Sh2SetCps3RomHack(unsigned int pc1, unsigned int pc2, pSh2ReadLongHandler cb)
@@ -3646,6 +3922,7 @@ void Sh2StopRun()
 #endif
 
 	sh2->end_run = 1;
+	pSh2Ext->slow = 1;
 }
 
 INT32 Sh2TotalCycles()
@@ -3684,6 +3961,7 @@ void Sh2Idle(int cycles)
 
 	sh2->sh2_total_cycles += cycles;
 	sh2->cycle_counts += cycles;
+	pSh2Ext->slow = 1;
 }
 
 void __fastcall Sh2WriteByte(unsigned int a, unsigned char d)
@@ -3737,6 +4015,8 @@ int Sh2Scan(int nAction)
 			if (nAction & ACB_WRITE) {
 				sh2_dtlb_flush_ext(&Sh2Ext[i]);
 				sh2_sync_timer_flag(&Sh2Ext[i]);
+				Sh2Ext[i].idle_gen++;
+				memset(Sh2Ext[i].idle_wait, 0, sizeof(Sh2Ext[i].idle_wait));
 #if FAST_OP_FETCH
 				change_pc(sh2->pc & AM); // re-load the opbase
 #endif
