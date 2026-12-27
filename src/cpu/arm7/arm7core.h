@@ -388,7 +388,9 @@ enum
 #define GET_REGISTER(reg)       GetRegister(reg)
 #define SET_REGISTER(reg, val)  SetRegister(reg, val)
 #define ARM7_CHECKIRQ do { \
-    if (__builtin_expect((ARM7.pendingIrq | ARM7.pendingFiq | ARM7.pendingAbtD | ARM7.pendingAbtP | ARM7.pendingUnd | ARM7.pendingSwi) != 0, 0)) \
+    if (__builtin_expect(((ARM7.pendingIrq & (UINT8)(~(GET_CPSR >> 7) & 1u)) | \
+                          (ARM7.pendingFiq & (UINT8)(~(GET_CPSR >> 6) & 1u)) | \
+                          ARM7.pendingAbtD | ARM7.pendingAbtP | ARM7.pendingUnd | ARM7.pendingSwi) != 0, 0)) \
         arm7_check_irq_state(); \
 } while (0)
 

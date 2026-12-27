@@ -45,28 +45,34 @@ void Arm9SetReadLongHandler(UINT32 (*read)(UINT32));
 void Arm9SetIdleLoopAddress(UINT32 address);
 
 #if defined(__PS3__)
-extern UINT32 g_arm9_tlb_tag[3];
-extern UINT8 *g_arm9_tlb_ptr[3];
+#define ARM9_TLB_ENTRIES 128
+#define ARM9_TLB_MASK    (ARM9_TLB_ENTRIES - 1)
+extern UINT32 g_arm9_tlb_tag[3][ARM9_TLB_ENTRIES];
+extern UINT8 *g_arm9_tlb_ptr[3][ARM9_TLB_ENTRIES];
 extern UINT32 g_arm9_idle_loop;
 
 static inline UINT16 arm9_ppc_ld16(const UINT8 *base, UINT32 off)
 {
+#ifdef WORDS_BIGENDIAN
+	UINT32 v;
+	__asm__("lhbrx %0,%1,%2" : "=r"(v) : "b"(base), "r"(off), "m"(*(const UINT16 *)(base + off)));
+	return (UINT16)v;
+#else
 	UINT16 v;
 	__builtin_memcpy(&v, base + (uintptr_t)off, sizeof(v));
-#ifdef WORDS_BIGENDIAN
-	return BURN_ENDIAN_SWAP_INT16(v);
-#else
 	return v;
 #endif
 }
 
 static inline UINT32 arm9_ppc_ld32(const UINT8 *base, UINT32 off)
 {
+#ifdef WORDS_BIGENDIAN
+	UINT32 v;
+	__asm__("lwbrx %0,%1,%2" : "=r"(v) : "b"(base), "r"(off), "m"(*(const UINT32 *)(base + off)));
+	return v;
+#else
 	UINT32 v;
 	__builtin_memcpy(&v, base + (uintptr_t)off, sizeof(v));
-#ifdef WORDS_BIGENDIAN
-	return BURN_ENDIAN_SWAP_INT32(v);
-#else
 	return v;
 #endif
 }
@@ -74,21 +80,19 @@ static inline UINT32 arm9_ppc_ld32(const UINT8 *base, UINT32 off)
 static inline void arm9_ppc_st16(UINT8 *base, UINT32 off, UINT16 val)
 {
 #ifdef WORDS_BIGENDIAN
-	UINT16 v = BURN_ENDIAN_SWAP_INT16(val);
+	__asm__("sthbrx %1,%2,%3" : "=m"(*(UINT16 *)(base + off)) : "r"((UINT32)val), "b"(base), "r"(off));
 #else
-	UINT16 v = val;
+	__builtin_memcpy(base + (uintptr_t)off, &val, sizeof(val));
 #endif
-	__builtin_memcpy(base + (uintptr_t)off, &v, sizeof(v));
 }
 
 static inline void arm9_ppc_st32(UINT8 *base, UINT32 off, UINT32 val)
 {
 #ifdef WORDS_BIGENDIAN
-	UINT32 v = BURN_ENDIAN_SWAP_INT32(val);
+	__asm__("stwbrx %1,%2,%3" : "=m"(*(UINT32 *)(base + off)) : "r"(val), "b"(base), "r"(off));
 #else
-	UINT32 v = val;
+	__builtin_memcpy(base + (uintptr_t)off, &val, sizeof(val));
 #endif
-	__builtin_memcpy(base + (uintptr_t)off, &v, sizeof(v));
 }
 #endif
 

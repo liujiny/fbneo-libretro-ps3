@@ -26,17 +26,38 @@
 
 static UINT8 **membase_l1[3][L1_COUNT];
 #if defined(__PS3__)
-UINT32 g_arm9_tlb_tag[3] = { 0xffffffffu, 0xffffffffu, 0xffffffffu };
-UINT8 *g_arm9_tlb_ptr[3] = { NULL, NULL, NULL };
+UINT32 g_arm9_tlb_tag[3][ARM9_TLB_ENTRIES];
+UINT8 *g_arm9_tlb_ptr[3][ARM9_TLB_ENTRIES];
 UINT32 g_arm9_idle_loop = ~0u;
-#define s_arm9_last_page_tag g_arm9_tlb_tag
-#define s_arm9_last_page_ptr g_arm9_tlb_ptr
 #define Arm9IdleLoop g_arm9_idle_loop
+
+static inline void arm9_tlb_invalidate(void)
+{
+	for (INT32 t = 0; t < 3; t++) {
+		for (INT32 i = 0; i < ARM9_TLB_ENTRIES; i++) {
+			g_arm9_tlb_tag[t][i] = 0xffffffffu;
+			g_arm9_tlb_ptr[t][i] = NULL;
+		}
+	}
+}
+
+static inline UINT8* arm9_get_page(INT32 type, UINT32 addr)
+{
+	UINT32 page = addr >> PAGE_SHIFT;
+	UINT32 idx = page & ARM9_TLB_MASK;
+	if (__builtin_expect(g_arm9_tlb_tag[type][idx] == page, 1)) {
+		return g_arm9_tlb_ptr[type][idx];
+	}
+	UINT8 **l2 = membase_l1[type][page >> L2_SHIFT];
+	UINT8 *res = l2 ? l2[page & L2_MASK] : NULL;
+	g_arm9_tlb_tag[type][idx] = page;
+	g_arm9_tlb_ptr[type][idx] = res;
+	return res;
+}
 #else
 static UINT32 s_arm9_last_page_tag[3] = { 0xffffffffu, 0xffffffffu, 0xffffffffu };
 static UINT8 *s_arm9_last_page_ptr[3] = { NULL, NULL, NULL };
 static UINT32 Arm9IdleLoop = ~0u;
-#endif
 
 static inline void arm9_tlb_invalidate(void)
 {
@@ -60,6 +81,7 @@ static inline UINT8* arm9_get_page(INT32 type, UINT32 addr)
 	s_arm9_last_page_ptr[type] = res;
 	return res;
 }
+#endif
 
 static void (*pWriteLongHandler)(UINT32, UINT32) = NULL;
 static void (*pWriteWordHandler)(UINT32, UINT16) = NULL;
