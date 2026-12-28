@@ -241,13 +241,32 @@ inline static UINT8 pal3bit(UINT8 bits)
 	return (bits << 5) | (bits << 2) | (bits >> 1);
 }
 
+static UINT16 s_gen_pal_shadow[CRAM_SIZE];
+static INT32  s_gen_pal_valid = 0;
+
+INT32 GenesisVdpIsDisplayEnabled()
+{
+	return (GenesisVdpRegs[1] & 0x40) != 0;
+}
+
 void GenesisPaletteRecalc()
 {
+	if (s_gen_pal_valid) {
+		for (INT32 i = 0; i < CRAM_SIZE; i++) {
+			UINT16 data = GenesisPaletteRaw[i];
+			if (data != s_gen_pal_shadow[i]) {
+				s_gen_pal_shadow[i] = data;
+				GenesisPalette[i + GenesisPaletteBase] = BurnHighCol(pal3bit(data >> 1), pal3bit(data >> 5), pal3bit(data >> 9), 0);
+			}
+		}
+		return;
+	}
 	for (INT32 i = 0; i < CRAM_SIZE; i++) {
 		UINT16 data = GenesisPaletteRaw[i];
-
+		s_gen_pal_shadow[i] = data;
 		GenesisPalette[i + GenesisPaletteBase] = BurnHighCol(pal3bit(data >> 1), pal3bit(data >> 5), pal3bit(data >> 9), 0);
 	}
+	s_gen_pal_valid = 1;
 }
 
 static void VDPDataWrite(UINT16 data)
@@ -270,6 +289,7 @@ static void VDPDataWrite(UINT16 data)
 			//System16Palette[offset + 0x1800 /*GenesisPaletteBase*/] = BurnHighCol(pal3bit(data >> 1), pal3bit(data >> 5), pal3bit(data >> 9), 0);
 			GenesisPalette[offset + GenesisPaletteBase] = BurnHighCol(pal3bit(data >> 1), pal3bit(data >> 5), pal3bit(data >> 9), 0);
 			GenesisPaletteRaw[offset] = data;
+			s_gen_pal_shadow[offset] = data;
 			break;
 		}
 		
@@ -358,6 +378,7 @@ void GenesisVDPReset()
 	memset(VdpVRAM, 0, VRAM_SIZE);
 	memset(VdpVSRAM, 0, VSRAM_SIZE);
 	memset(GenesisPaletteRaw, 0, CRAM_SIZE * sizeof(UINT16));
+	s_gen_pal_valid = 0;
 
 	// Reset VDP
 	for (INT32 i = 0; i < 24; i++) {
@@ -412,6 +433,7 @@ void GenesisVDPScan()
 	ScanVar(GenesisPaletteRaw, CRAM_SIZE * sizeof(UINT16), "GenVDPPalette");
 
 	SCAN_VAR(GenesisVdpRegs);
+	s_gen_pal_valid = 0;
 
 	SCAN_VAR(VdpBgColour);
 	SCAN_VAR(VdpScrollABase);

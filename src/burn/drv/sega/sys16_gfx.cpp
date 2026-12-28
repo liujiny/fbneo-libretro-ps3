@@ -1,5 +1,23 @@
 #include "sys16.h"
 
+#if defined(__PS3__) || defined(__PSL1GHT__)
+static inline UINT16 s16_ld16le(const UINT16 *p)
+{
+	UINT16 v;
+	__asm__("lhbrx %0, 0, %1" : "=r"(v) : "b"(p), "m"(*(const char (*)[2])p));
+	return v;
+}
+#else
+static inline UINT16 s16_ld16le(const UINT16 *p) { return BURN_ENDIAN_SWAP_INT16(*p); }
+#endif
+
+static UINT16 s16_pal_shadow[0x2000];
+static INT32  s16_pal_valid = 0;
+static UINT8 *s18_tile_nz = NULL;
+static const UINT8 *s18_tile_nz_src = NULL;
+static UINT32 s18_tile_nz_num = 0;
+static UINT8  s18_spr_row_dirty[256];
+
 INT32 System16SpriteBanks[16];
 INT32 System16TileBanks[8];
 INT32 System16OldTileBanks[8];
@@ -71,6 +89,7 @@ void System16GfxScan(INT32 nAction)
 		SCAN_VAR(System16AVideoEnableDelayed);
 
 		if (nAction & ACB_WRITE) {
+			s16_pal_valid = 0;
 			if (((BurnDrvGetHardwareCode() & HARDWARE_PUBLIC_MASK) == HARDWARE_SEGA_SYSTEM16A) || ((BurnDrvGetHardwareCode() & HARDWARE_PUBLIC_MASK) == HARDWARE_SEGA_HANGON))  {
 				System16RecalcBgTileMap = 1;
 				System16RecalcFgTileMap = 1;
@@ -246,6 +265,10 @@ void System16TileMapsExit()
 	BurnFree(pSys16FgAltTileMapPri1);
 
 	BurnFree(pSpriteBitmap);
+	BurnFree(s18_tile_nz);
+	s18_tile_nz_src = NULL;
+	s18_tile_nz_num = 0;
+	s16_pal_valid = 0;
 
 	AltModeKludge = 0;
 }
@@ -3047,21 +3070,33 @@ Genesis VDP Rendering
 
 static void System18DrawVDP(INT32 prio)
 {
-	INT32 x, y;
-
-	for (y = 0; y < 224; y++)
+	const UINT8 pbits = (UINT8)prio;
+	for (INT32 y = 0; y < 224; y++)
 	{
-		UINT16 *src = pTempDraw + (y * 512);
+		const UINT16 *src = pTempDraw + (y * 512);
 		UINT16 *dst = pTransDraw + (y * 320);
 		UINT8  *pri = pPrioDraw + (y * 320);
 
-		for (x = 0; x < 320; x++)
-		{
-			UINT16 pix = src[x];
-			if (pix != 0xffff)
+		if ((((uintptr_t)src) & 7u) == 0) {
+			const UINT64 *src64 = (const UINT64 *)src;
+			for (INT32 x = 0; x < 320; x += 4)
 			{
-				dst[x] = pix;
-				pri[x] |= prio;
+				if (src64[x >> 2] == 0xffffffffffffffffULL)
+					continue;
+				UINT16 p0 = src[x + 0]; if (p0 != 0xffff) { dst[x + 0] = p0; pri[x + 0] |= pbits; }
+				UINT16 p1 = src[x + 1]; if (p1 != 0xffff) { dst[x + 1] = p1; pri[x + 1] |= pbits; }
+				UINT16 p2 = src[x + 2]; if (p2 != 0xffff) { dst[x + 2] = p2; pri[x + 2] |= pbits; }
+				UINT16 p3 = src[x + 3]; if (p3 != 0xffff) { dst[x + 3] = p3; pri[x + 3] |= pbits; }
+			}
+		} else {
+			for (INT32 x = 0; x < 320; x++)
+			{
+				UINT16 pix = src[x];
+				if (pix != 0xffff)
+				{
+					dst[x] = pix;
+					pri[x] |= pbits;
+				}
 			}
 		}
 	}
@@ -3089,6 +3124,7 @@ static INT32 rgbclamp(INT32 in)
 
 void System16PaletteInit()
 {
+	s16_pal_valid = 0;
 	static const INT32 resistances_normal[6] = { 3900, 2000, 1000, 1000/2, 1000/4, 0 };
 	double weights_normal[6];
 	compute_resistor_weights(0, 255, -1.0, 6, resistances_normal, weights_normal, 0, 0, 0, NULL, NULL, 0, 0, 0, NULL, NULL, 0, 0);
@@ -3116,6 +3152,7 @@ void System16PaletteInit()
 
 void System16PaletteExit()
 {
+	s16_pal_valid = 0;
 	memset(System16PaletteNormal, 0, 32 * sizeof(UINT8));
 	memset(System16PaletteShadow, 0, 32 * sizeof(UINT8));
 	memset(System16PaletteHilight, 0, 32 * sizeof(UINT8));
@@ -3123,21 +3160,38 @@ void System16PaletteExit()
 
 static INT32 System16CalcPalette()
 {
-	INT32 i;
+	const INT32 entries = System16PaletteEntries;
+	const UINT16 *palRam = (const UINT16 *)System16PaletteRam;
 
-	for (i = 0; i < System16PaletteEntries * 2; i +=2) {
-		INT32 r, g, b;
-		INT32 nColour = (System16PaletteRam[i + 1] << 8) | System16PaletteRam[i + 0];
-	
-		r = ((nColour >> 12) & 0x01) | ((nColour << 1) & 0x1e);
-		g = ((nColour >> 13) & 0x01) | ((nColour >> 3) & 0x1e);
-		b = ((nColour >> 14) & 0x01) | ((nColour >> 7) & 0x1e);
-		
-		System16Palette[i / 2] = BurnHighCol(System16PaletteNormal[r], System16PaletteNormal[g], System16PaletteNormal[b], 0);
-		System16Palette[(i / 2) + System16PaletteEntries] = BurnHighCol(System16PaletteShadow[r], System16PaletteShadow[g], System16PaletteShadow[b], 0);
-		System16Palette[(i / 2) + (System16PaletteEntries * 2)] = BurnHighCol(System16PaletteHilight[r], System16PaletteHilight[g], System16PaletteHilight[b], 0);
+	if (s16_pal_valid && entries <= 0x2000) {
+		for (INT32 i = 0; i < entries; i++) {
+			UINT16 raw = palRam[i];
+			if (raw == s16_pal_shadow[i]) continue;
+			s16_pal_shadow[i] = raw;
+			UINT16 nColour = BURN_ENDIAN_SWAP_INT16(raw);
+			INT32 r = ((nColour >> 12) & 0x01) | ((nColour << 1) & 0x1e);
+			INT32 g = ((nColour >> 13) & 0x01) | ((nColour >> 3) & 0x1e);
+			INT32 b = ((nColour >> 14) & 0x01) | ((nColour >> 7) & 0x1e);
+			System16Palette[i] = BurnHighCol(System16PaletteNormal[r], System16PaletteNormal[g], System16PaletteNormal[b], 0);
+			System16Palette[i + entries] = BurnHighCol(System16PaletteShadow[r], System16PaletteShadow[g], System16PaletteShadow[b], 0);
+			System16Palette[i + (entries * 2)] = BurnHighCol(System16PaletteHilight[r], System16PaletteHilight[g], System16PaletteHilight[b], 0);
+		}
+		return 0;
 	}
-	
+
+	for (INT32 i = 0; i < entries; i++) {
+		UINT16 raw = palRam[i];
+		if (i < 0x2000) s16_pal_shadow[i] = raw;
+		UINT16 nColour = BURN_ENDIAN_SWAP_INT16(raw);
+		INT32 r = ((nColour >> 12) & 0x01) | ((nColour << 1) & 0x1e);
+		INT32 g = ((nColour >> 13) & 0x01) | ((nColour >> 3) & 0x1e);
+		INT32 b = ((nColour >> 14) & 0x01) | ((nColour >> 7) & 0x1e);
+		System16Palette[i] = BurnHighCol(System16PaletteNormal[r], System16PaletteNormal[g], System16PaletteNormal[b], 0);
+		System16Palette[i + entries] = BurnHighCol(System16PaletteShadow[r], System16PaletteShadow[g], System16PaletteShadow[b], 0);
+		System16Palette[i + (entries * 2)] = BurnHighCol(System16PaletteHilight[r], System16PaletteHilight[g], System16PaletteHilight[b], 0);
+	}
+	if (entries <= 0x2000) s16_pal_valid = 1;
+
 	return 0;
 }
 
@@ -3472,11 +3526,276 @@ static void System18RenderTextLayer(INT32 PriorityDraw, INT32 tpri)
 	}
 }
 
+static void System18EnsureTileNz()
+{
+	if (s18_tile_nz && s18_tile_nz_src == System16Tiles && s18_tile_nz_num == System16NumTiles)
+		return;
+	BurnFree(s18_tile_nz);
+	s18_tile_nz_src = System16Tiles;
+	s18_tile_nz_num = System16NumTiles;
+	if (!System16Tiles || !System16NumTiles) return;
+	s18_tile_nz = (UINT8 *)BurnMalloc(System16NumTiles);
+	if (!s18_tile_nz) return;
+	for (UINT32 c = 0; c < System16NumTiles; c++) {
+		const UINT64 *p64 = (const UINT64 *)(System16Tiles + (c << 6));
+		UINT64 acc = p64[0] | p64[1] | p64[2] | p64[3] | p64[4] | p64[5] | p64[6] | p64[7];
+		s18_tile_nz[c] = (acc != 0) ? 1 : 0;
+	}
+}
+
+enum {
+	S18_TILE_BG_COMBINED = 0, // opaque + pri0 + pri1 in one pass (writes all pixels & prio)
+	S18_TILE_OPAQUE      = 1, // opaque only (writes all pixels, prio=0)
+	S18_TILE_TRANS_BOTH  = 2, // transparent pri0 + pri1 in one pass
+	S18_TILE_TRANS_PRI0  = 3, // transparent pri0 only
+	S18_TILE_TRANS_PRI1  = 4  // transparent pri1 only
+};
+
+static inline void System18DecodeTile(UINT16 attr, UINT32 tileMask, INT32 bankShift, INT32 bankMask,
+	INT32 colorOff, UINT32 *outCode, UINT16 *outPal, INT32 *outPri)
+{
+	*outPri = (attr >> 15) & 1;
+	UINT32 code = attr & 0x1fffu;
+	if (bankShift)
+		code = ((UINT32)System16TileBanks[code >> bankShift] << bankShift) | (code & (UINT32)bankMask);
+	else
+		code = (UINT32)(System16TileBanks[code / System16TileBankSize] * System16TileBankSize + (INT32)(code % System16TileBankSize));
+	*outCode = code & tileMask;
+	INT32 colour = (attr >> 6) & 0x7f;
+	*outPal = (UINT16)((colour << 3) | colorOff);
+}
+
+static void System18RenderTileLayerDirect(INT32 Page, INT32 Mode, UINT8 Pri0, UINT8 Pri1)
+{
+	const UINT16 *TextRam  = (const UINT16 *)System16TextRam;
+	const UINT16 *VideoRam = (const UINT16 *)System16TileRam;
+	const UINT8  *Tiles    = System16Tiles;
+	const UINT8  *TileNz   = s18_tile_nz;
+	const UINT32  tileMask = System16NumTiles - 1;
+	const INT32   colorOff = System16TilemapColorOffset;
+	const INT32   bankShift = (System16TileBankSize == 0x400) ? 10 : ((System16TileBankSize == 0x1000) ? 12 : 0);
+	const INT32   bankMask  = System16TileBankSize - 1;
+	const INT32   xScroll   = System16ScrollX[Page];
+	const INT32   yScroll   = System16ScrollY[Page];
+	const INT32   flip      = System16ScreenFlip;
+	const INT32   w         = nScreenWidth;
+	const INT32   h         = nScreenHeight;
+
+	if (yScroll & 0x8000) {
+		/* Column scroll mode */
+		for (INT32 y = 0; y < h; y++) {
+			UINT16 *pDest = pTransDraw + (y * w);
+			UINT8  *pPrio = pPrioDraw  + (y * w);
+			INT32 rowIdx  = flip ? ((216 - y) / 8) : (y / 8);
+			UINT16 rowScr = s16_ld16le(&TextRam[0xf80/2 + 0x40/2 * Page + rowIdx]);
+			INT32 useAlt  = (rowScr & 0x8000) != 0;
+			INT32 xEff    = useAlt ? System16ScrollX[Page + 2] : ((xScroll & 0x8000) ? (INT32)rowScr : xScroll);
+			UINT16 effPg  = (UINT16)System16Page[useAlt ? (Page + 2) : Page];
+
+			for (INT32 x = 0; x < w; x++) {
+				INT32 yEff = useAlt ? System16ScrollY[Page + 2]
+				                    : (INT32)s16_ld16le(&TextRam[0xf16/2 + 0x40/2 * Page + (x + 9) / 16]);
+				INT32 ySrc = (flip ? (((216 + System16ScreenFlipYoffs) - y) + yEff) : (y + yEff)) & 0x1ff;
+				INT32 xSrc = (flip ? (((312 + System16ScreenFlipXoffs) - x) - xEff + 192) : (x - xEff + 192)) & 0x3ff;
+				INT32 tp   = ((ySrc >> 7) & 2) | ((xSrc >> 9) & 1);
+				UINT32 act = (effPg >> (tp * 4)) & 0x0fu;
+				UINT16 attr = s16_ld16le(&VideoRam[(act << 11) + (((ySrc >> 3) & 31) << 6) + ((xSrc >> 3) & 63)]);
+				UINT32 code; UINT16 pal; INT32 pri;
+				System18DecodeTile(attr, tileMask, bankShift, bankMask, colorOff, &code, &pal, &pri);
+				UINT8 px = Tiles[(code << 6) + ((ySrc & 7) << 3) + (xSrc & 7)];
+
+				if (Mode == S18_TILE_BG_COMBINED) {
+					pDest[x] = pal | px;
+					pPrio[x] = px ? (pri ? Pri1 : Pri0) : 0;
+				} else if (Mode == S18_TILE_OPAQUE) {
+					pDest[x] = pal | px;
+					pPrio[x] = 0;
+				} else if (Mode == S18_TILE_TRANS_BOTH) {
+					if (px) { pDest[x] = pal | px; pPrio[x] |= (pri ? Pri1 : Pri0); }
+				} else if (Mode == S18_TILE_TRANS_PRI0) {
+					if (pri == 0 && px) { pDest[x] = pal | px; pPrio[x] |= Pri0; }
+				} else {
+					if (pri == 1 && px) { pDest[x] = pal | px; pPrio[x] |= Pri1; }
+				}
+			}
+		}
+		return;
+	}
+
+	/* Normal / row-scroll fast path: 8-pixel tile-span inner loop */
+	for (INT32 y = 0; y < h; y++) {
+		UINT16 *pDest = pTransDraw + (y * w);
+		UINT8  *pPrio = pPrioDraw  + (y * w);
+		INT32 rowIdx  = flip ? ((216 - y) / 8) : (y / 8);
+		UINT16 rowScr = s16_ld16le(&TextRam[0xf80/2 + 0x40/2 * Page + rowIdx]);
+		INT32 useAlt  = (rowScr & 0x8000) != 0;
+		INT32 xEff    = useAlt ? System16ScrollX[Page + 2] : ((xScroll & 0x8000) ? (INT32)rowScr : xScroll);
+		INT32 yEff    = useAlt ? System16ScrollY[Page + 2] : yScroll;
+		UINT16 effPg  = (UINT16)System16Page[useAlt ? (Page + 2) : Page];
+
+		INT32 ySrc = (flip ? (((216 + System16ScreenFlipYoffs) - y) + yEff) : (y + yEff)) & 0x1ff;
+		INT32 tyTile = (ySrc >> 3) & 31;
+		INT32 tyPx   = (ySrc & 7) << 3;
+		INT32 qyShift = (ySrc & 0x100) ? 8 : 0;
+		const UINT16 *vrow0 = VideoRam + (((effPg >> qyShift) & 0x0fu) << 11) + (tyTile << 6);
+		const UINT16 *vrow1 = VideoRam + (((effPg >> (qyShift + 4)) & 0x0fu) << 11) + (tyTile << 6);
+
+		if (!flip) {
+			INT32 sx = (192 - xEff) & 0x3ff;
+			INT32 rem = w;
+			while (rem > 0) {
+				INT32 txPx = sx & 7;
+				INT32 span = 8 - txPx;
+				if (span > rem) span = rem;
+				const UINT16 *vrow = (sx & 0x200) ? vrow1 : vrow0;
+				UINT16 attr = s16_ld16le(&vrow[(sx >> 3) & 63]);
+				UINT32 code; UINT16 pal; INT32 pri;
+				System18DecodeTile(attr, tileMask, bankShift, bankMask, colorOff, &code, &pal, &pri);
+
+				if (Mode == S18_TILE_BG_COMBINED) {
+					if (TileNz && !TileNz[code]) {
+						for (INT32 i = 0; i < span; i++) { pDest[i] = pal; pPrio[i] = 0; }
+					} else {
+						const UINT8 *trow = Tiles + (code << 6) + tyPx + txPx;
+						const UINT8 pv = pri ? Pri1 : Pri0;
+						for (INT32 i = 0; i < span; i++) {
+							UINT8 px = trow[i];
+							pDest[i] = pal | px;
+							pPrio[i] = px ? pv : 0;
+						}
+					}
+				} else if (Mode == S18_TILE_OPAQUE) {
+					if (TileNz && !TileNz[code]) {
+						for (INT32 i = 0; i < span; i++) { pDest[i] = pal; pPrio[i] = 0; }
+					} else {
+						const UINT8 *trow = Tiles + (code << 6) + tyPx + txPx;
+						for (INT32 i = 0; i < span; i++) { pDest[i] = pal | trow[i]; pPrio[i] = 0; }
+					}
+				} else if (Mode == S18_TILE_TRANS_BOTH) {
+					if (!TileNz || TileNz[code]) {
+						const UINT8 *trow = Tiles + (code << 6) + tyPx + txPx;
+						const UINT8 pv = pri ? Pri1 : Pri0;
+						for (INT32 i = 0; i < span; i++) {
+							UINT8 px = trow[i];
+							if (px) { pDest[i] = pal | px; pPrio[i] |= pv; }
+						}
+					}
+				} else if (Mode == S18_TILE_TRANS_PRI0) {
+					if (pri == 0 && (!TileNz || TileNz[code])) {
+						const UINT8 *trow = Tiles + (code << 6) + tyPx + txPx;
+						for (INT32 i = 0; i < span; i++) {
+							UINT8 px = trow[i];
+							if (px) { pDest[i] = pal | px; pPrio[i] |= Pri0; }
+						}
+					}
+				} else {
+					if (pri == 1 && (!TileNz || TileNz[code])) {
+						const UINT8 *trow = Tiles + (code << 6) + tyPx + txPx;
+						for (INT32 i = 0; i < span; i++) {
+							UINT8 px = trow[i];
+							if (px) { pDest[i] = pal | px; pPrio[i] |= Pri1; }
+						}
+					}
+				}
+
+				sx = (sx + span) & 0x3ff;
+				pDest += span;
+				pPrio += span;
+				rem -= span;
+			}
+		} else {
+			INT32 sx = ((312 + System16ScreenFlipXoffs) - xEff + 192) & 0x3ff;
+			for (INT32 x = 0; x < w; x++) {
+				const UINT16 *vrow = (sx & 0x200) ? vrow1 : vrow0;
+				UINT16 attr = s16_ld16le(&vrow[(sx >> 3) & 63]);
+				UINT32 code; UINT16 pal; INT32 pri;
+				System18DecodeTile(attr, tileMask, bankShift, bankMask, colorOff, &code, &pal, &pri);
+				UINT8 px = Tiles[(code << 6) + tyPx + (sx & 7)];
+				if (Mode == S18_TILE_BG_COMBINED) {
+					pDest[x] = pal | px;
+					pPrio[x] = px ? (pri ? Pri1 : Pri0) : 0;
+				} else if (Mode == S18_TILE_OPAQUE) {
+					pDest[x] = pal | px;
+					pPrio[x] = 0;
+				} else if (Mode == S18_TILE_TRANS_BOTH) {
+					if (px) { pDest[x] = pal | px; pPrio[x] |= (pri ? Pri1 : Pri0); }
+				} else if (Mode == S18_TILE_TRANS_PRI0) {
+					if (pri == 0 && px) { pDest[x] = pal | px; pPrio[x] |= Pri0; }
+				} else {
+					if (pri == 1 && px) { pDest[x] = pal | px; pPrio[x] |= Pri1; }
+				}
+				sx = (sx - 1) & 0x3ff;
+			}
+		}
+	}
+}
+
+static void System18RenderTextLayerFast(INT32 enPri0, INT32 enPri1)
+{
+	const UINT16 *TextRam = (const UINT16 *)System16TextRam;
+	const UINT8  *Tiles   = System16Tiles;
+	const UINT8  *TileNz  = s18_tile_nz;
+	const UINT32  tileMask = System16NumTiles - 1;
+	const UINT32  bankBase = (UINT32)(System16TileBanks[0] * System16TileBankSize);
+	const INT32   colorOff = System16TilemapColorOffset;
+	const INT32   flip     = System16ScreenFlip;
+	const INT32   w        = nScreenWidth;
+
+	/* Visible 320x224 region maps strictly to mx = 24..63, my = 0..27 */
+	for (INT32 my = 0; my < 28; my++) {
+		const UINT16 *row = TextRam + (my << 6);
+		for (INT32 mx = 24; mx < 64; mx++) {
+			UINT16 raw = s16_ld16le(&row[mx]);
+			INT32 pri = (raw >> 15) & 1;
+			if (pri == 0 ? !enPri0 : !enPri1) continue;
+			UINT32 code = ((UINT32)(raw & 0x1ffu) + bankBase) & tileMask;
+			if (TileNz && !TileNz[code]) continue;
+			UINT16 pal = (UINT16)((((raw >> 9) & 0x07u) << 3) | (UINT32)colorOff);
+			UINT8  tpri = pri ? 8 : 4;
+			const UINT8 *src = Tiles + (code << 6);
+
+			if (!flip) {
+				INT32 dx = (mx - 24) << 3;
+				INT32 dy = my << 3;
+				UINT16 *dst = pTransDraw + dy * w + dx;
+				UINT8  *pr  = pPrioDraw  + dy * w + dx;
+				for (INT32 iy = 0; iy < 8; iy++, dst += w, pr += w, src += 8) {
+					UINT8 p;
+					if ((p = src[0])) { dst[0] = pal | p; pr[0] |= tpri; }
+					if ((p = src[1])) { dst[1] = pal | p; pr[1] |= tpri; }
+					if ((p = src[2])) { dst[2] = pal | p; pr[2] |= tpri; }
+					if ((p = src[3])) { dst[3] = pal | p; pr[3] |= tpri; }
+					if ((p = src[4])) { dst[4] = pal | p; pr[4] |= tpri; }
+					if ((p = src[5])) { dst[5] = pal | p; pr[5] |= tpri; }
+					if ((p = src[6])) { dst[6] = pal | p; pr[6] |= tpri; }
+					if ((p = src[7])) { dst[7] = pal | p; pr[7] |= tpri; }
+				}
+			} else {
+				INT32 dx = 312 - ((mx - 24) << 3);
+				INT32 dy = 216 - (my << 3);
+				UINT16 *dst = pTransDraw + (dy + 7) * w + dx;
+				UINT8  *pr  = pPrioDraw  + (dy + 7) * w + dx;
+				for (INT32 iy = 0; iy < 8; iy++, dst -= w, pr -= w, src += 8) {
+					UINT8 p;
+					if ((p = src[0])) { dst[7] = pal | p; pr[7] |= tpri; }
+					if ((p = src[1])) { dst[6] = pal | p; pr[6] |= tpri; }
+					if ((p = src[2])) { dst[5] = pal | p; pr[5] |= tpri; }
+					if ((p = src[3])) { dst[4] = pal | p; pr[4] |= tpri; }
+					if ((p = src[4])) { dst[3] = pal | p; pr[3] |= tpri; }
+					if ((p = src[5])) { dst[2] = pal | p; pr[2] |= tpri; }
+					if ((p = src[6])) { dst[1] = pal | p; pr[1] |= tpri; }
+					if ((p = src[7])) { dst[0] = pal | p; pr[0] |= tpri; }
+				}
+			}
+		}
+	}
+}
+
 inline static void System18DrawPixel(INT32 x, INT32 pix, INT32 colour, UINT16* pPixel)
 {
 	x += System16SpriteXOffset;
-	if (x >= 0 && x <= 319 && pix != 0 && pix != 15) {
-		pPixel[x] = pix | colour;
+	if ((UINT32)x <= 319u && pix != 0 && pix != 15) {
+		pPixel[x] = (UINT16)(pix | colour);
 	}
 }
 
@@ -3490,39 +3809,42 @@ static void System18RenderSpriteLayer()
 	numbanks = System16SpriteRomSize / 0x20000;
 
 	for (data = (UINT16*)System16SpriteRam; data < (UINT16*)System16SpriteRam + System16SpriteRamSize / 2; data += 8) {
-		if (BURN_ENDIAN_SWAP_INT16(data[2]) & 0x8000) break;
-		INT32 bottom  = BURN_ENDIAN_SWAP_INT16(data[0]) >> 8;
-		INT32 top     = BURN_ENDIAN_SWAP_INT16(data[0]) & 0xff;
-		INT32 xpos    = (BURN_ENDIAN_SWAP_INT16(data[1]) & 0x1ff) - 0xb8;
-		INT32 hide    = BURN_ENDIAN_SWAP_INT16(data[2]) & 0x4000;
-		INT32 flip    = BURN_ENDIAN_SWAP_INT16(data[2]) & 0x100;
-		INT32 pitch   = (INT8)(BURN_ENDIAN_SWAP_INT16(data[2]) & 0xff);
-		UINT16 addr   = BURN_ENDIAN_SWAP_INT16(data[3]);
-		INT32 bank    = System16SpriteBanks[(BURN_ENDIAN_SWAP_INT16(data[4]) >> 8) & 0xf];
-		INT32 color   = ((BURN_ENDIAN_SWAP_INT16(data[4]) & 0xff) << 4);// | ((BURN_ENDIAN_SWAP_INT16(data[1]) & 0x1e00) << 3); <- this is for yboard, only
+		const UINT16 d2 = s16_ld16le(&data[2]);
+		if (d2 & 0x8000) break;
+		const UINT16 d0 = s16_ld16le(&data[0]);
+		const UINT16 d1 = s16_ld16le(&data[1]);
+		const UINT16 d3 = s16_ld16le(&data[3]);
+		const UINT16 d4 = s16_ld16le(&data[4]);
+		UINT16 d5       = s16_ld16le(&data[5]);
 
-		INT32 vzoom   = (BURN_ENDIAN_SWAP_INT16(data[5]) >> 5) & 0x1f;
-		INT32 hzoom   = BURN_ENDIAN_SWAP_INT16(data[5]) & 0x1f;
+		INT32 bottom  = d0 >> 8;
+		INT32 top     = d0 & 0xff;
+		INT32 xpos    = (d1 & 0x1ff) - 0xb8;
+		INT32 hide    = d2 & 0x4000;
+		INT32 flip    = d2 & 0x100;
+		INT32 pitch   = (INT8)(d2 & 0xff);
+		UINT16 addr   = d3;
+		INT32 bank    = System16SpriteBanks[(d4 >> 8) & 0xf];
+		INT32 color   = ((d4 & 0xff) << 4);
+
+		INT32 vzoom   = (d5 >> 5) & 0x1f;
+		INT32 hzoom   = d5 & 0x1f;
 		const UINT16 *spritedata;
 		INT32 x, y, pix, xdelta = 1;
 
-		/* initialize the end address to the start address */
-		//data[7] = addr;
-		UINT16 d7 = addr; // data[7] cache
+		UINT16 d7 = addr;
 
-		/* if hidden, or top greater than/equal to bottom, or invalid bank, punt */
 		if (hide || (top >= bottom) || bank == 255) {
-			data[7] = BURN_ENDIAN_SWAP_INT16(d7); // un-cache d7
+			data[7] = BURN_ENDIAN_SWAP_INT16(d7);
 			continue;
 		}
 
-		/* clamp to within the memory region size */
 		if (numbanks)
 			bank %= numbanks;
 		spritedata = spritebase + 0x10000 * bank;
 
-		/* reset the yzoom counter */
-		data[5] &= BURN_ENDIAN_SWAP_INT16(0x03ff);
+		/* reset the yzoom counter in register */
+		d5 &= 0x03ff;
 
 		if (System16ScreenFlip) {
 			INT32 temp = top;
@@ -3532,136 +3854,250 @@ static void System18RenderSpriteLayer()
 			xdelta = -1;
 		}
 
-		/* loop from top to bottom */
+		const INT32 xoffs = System16SpriteXOffset;
+
 		for (y = top; y < bottom; y++) {
-			/* advance a row */
 			addr += pitch;
 
-			/* accumulate zoom factors; if we carry into the high bit, skip an extra row */
-			data[5] += BURN_ENDIAN_SWAP_INT16(vzoom << 10);
-			if (data[5] & BURN_ENDIAN_SWAP_INT16(0x8000)) {
+			d5 = (UINT16)(d5 + (vzoom << 10));
+			if (d5 & 0x8000) {
 				addr += pitch;
-				data[5] &= BURN_ENDIAN_SWAP_INT16(~0x8000);
+				d5 &= (UINT16)~0x8000;
 			}
 
-			/* skip drawing if not within the cliprect */
-			if (y >= 0 && y <= 223) {
+			if ((UINT32)y <= 223u) {
+				s18_spr_row_dirty[y] = 1;
 				UINT16* pPixel = pSpriteBitmap + (y * 320);
-				int xacc;
 
-				/* compute the initial X zoom accumulator; this is verified on the real PCB */
-				xacc = 4 * hzoom;
-
-				/* non-flipped case */
-				if (!flip) {
-					/* start at the word before because we preincrement below */
-					//data[7] = addr - 1;
-					d7 = addr - 1;
-					for (x = xpos; ((xpos - x) & 0x1ff) != 1; ) {
-						UINT16 pixels = BURN_ENDIAN_SWAP_INT16(spritedata[++d7]);
-
-						/* draw four pixels */
-						pix = (pixels >> 12) & 0xf; xacc = (xacc & 0x3f) + hzoom; if (xacc < 0x40) { System18DrawPixel(x, pix, color, pPixel); x += xdelta; }
-						pix = (pixels >>  8) & 0xf; xacc = (xacc & 0x3f) + hzoom; if (xacc < 0x40) { System18DrawPixel(x, pix, color, pPixel); x += xdelta; }
-						pix = (pixels >>  4) & 0xf; xacc = (xacc & 0x3f) + hzoom; if (xacc < 0x40) { System18DrawPixel(x, pix, color, pPixel); x += xdelta; }
-						pix = (pixels >>  0) & 0xf; xacc = (xacc & 0x3f) + hzoom; if (xacc < 0x40) { System18DrawPixel(x, pix, color, pPixel); x += xdelta; }
-
-						/* stop if the last pixel in the group was 0xf */
-						if (pix == 15) break;
+				if (hzoom == 0) {
+					if (!flip) {
+						d7 = addr - 1;
+						for (x = xpos; ((xpos - x) & 0x1ff) != 1; ) {
+							UINT16 pixels = s16_ld16le(&spritedata[++d7]);
+							if (pixels == 0) { x += xdelta * 4; continue; }
+							INT32 xa = x + xoffs;
+							if (xdelta == 1 && (UINT32)xa <= 316u) {
+								UINT32 p0 = (pixels >> 12) & 0xf; if (p0 && p0 != 15) pPixel[xa + 0] = (UINT16)(p0 | color);
+								UINT32 p1 = (pixels >>  8) & 0xf; if (p1 && p1 != 15) pPixel[xa + 1] = (UINT16)(p1 | color);
+								UINT32 p2 = (pixels >>  4) & 0xf; if (p2 && p2 != 15) pPixel[xa + 2] = (UINT16)(p2 | color);
+								UINT32 p3 = (pixels      ) & 0xf; if (p3 && p3 != 15) pPixel[xa + 3] = (UINT16)(p3 | color);
+								x += 4;
+								if (p3 == 15) break;
+							} else {
+								pix = (pixels >> 12) & 0xf; System18DrawPixel(x, pix, color, pPixel); x += xdelta;
+								pix = (pixels >>  8) & 0xf; System18DrawPixel(x, pix, color, pPixel); x += xdelta;
+								pix = (pixels >>  4) & 0xf; System18DrawPixel(x, pix, color, pPixel); x += xdelta;
+								pix = (pixels >>  0) & 0xf; System18DrawPixel(x, pix, color, pPixel); x += xdelta;
+								if (pix == 15) break;
+							}
+						}
+					} else {
+						d7 = addr + 1;
+						for (x = xpos; ((xpos - x) & 0x1ff) != 1; ) {
+							UINT16 pixels = s16_ld16le(&spritedata[--d7]);
+							if (pixels == 0) { x += xdelta * 4; continue; }
+							INT32 xa = x + xoffs;
+							if (xdelta == 1 && (UINT32)xa <= 316u) {
+								UINT32 p0 = (pixels      ) & 0xf; if (p0 && p0 != 15) pPixel[xa + 0] = (UINT16)(p0 | color);
+								UINT32 p1 = (pixels >>  4) & 0xf; if (p1 && p1 != 15) pPixel[xa + 1] = (UINT16)(p1 | color);
+								UINT32 p2 = (pixels >>  8) & 0xf; if (p2 && p2 != 15) pPixel[xa + 2] = (UINT16)(p2 | color);
+								UINT32 p3 = (pixels >> 12) & 0xf; if (p3 && p3 != 15) pPixel[xa + 3] = (UINT16)(p3 | color);
+								x += 4;
+								if (p3 == 15) break;
+							} else {
+								pix = (pixels >>  0) & 0xf; System18DrawPixel(x, pix, color, pPixel); x += xdelta;
+								pix = (pixels >>  4) & 0xf; System18DrawPixel(x, pix, color, pPixel); x += xdelta;
+								pix = (pixels >>  8) & 0xf; System18DrawPixel(x, pix, color, pPixel); x += xdelta;
+								pix = (pixels >> 12) & 0xf; System18DrawPixel(x, pix, color, pPixel); x += xdelta;
+								if (pix == 15) break;
+							}
+						}
 					}
 				} else {
-					/* start at the word after because we predecrement below */
-					//data[7] = addr + 1;
-					d7 = addr + 1;
-					for (x = xpos; ((xpos - x) & 0x1ff) != 1; ) {
-						UINT16 pixels = BURN_ENDIAN_SWAP_INT16(spritedata[--d7]);
-
-						/* draw four pixels */
-						pix = (pixels >>  0) & 0xf; xacc = (xacc & 0x3f) + hzoom; if (xacc < 0x40) { System18DrawPixel(x, pix, color, pPixel); x += xdelta; }
-						pix = (pixels >>  4) & 0xf; xacc = (xacc & 0x3f) + hzoom; if (xacc < 0x40) { System18DrawPixel(x, pix, color, pPixel); x += xdelta; }
-						pix = (pixels >>  8) & 0xf; xacc = (xacc & 0x3f) + hzoom; if (xacc < 0x40) { System18DrawPixel(x, pix, color, pPixel); x += xdelta; }
-						pix = (pixels >> 12) & 0xf; xacc = (xacc & 0x3f) + hzoom; if (xacc < 0x40) { System18DrawPixel(x, pix, color, pPixel); x += xdelta; }
-
-						/* stop if the last pixel in the group was 0xf */
-						if (pix == 15) break;
+					int xacc = 4 * hzoom;
+					if (!flip) {
+						d7 = addr - 1;
+						for (x = xpos; ((xpos - x) & 0x1ff) != 1; ) {
+							UINT16 pixels = s16_ld16le(&spritedata[++d7]);
+							pix = (pixels >> 12) & 0xf; xacc = (xacc & 0x3f) + hzoom; if (xacc < 0x40) { System18DrawPixel(x, pix, color, pPixel); x += xdelta; }
+							pix = (pixels >>  8) & 0xf; xacc = (xacc & 0x3f) + hzoom; if (xacc < 0x40) { System18DrawPixel(x, pix, color, pPixel); x += xdelta; }
+							pix = (pixels >>  4) & 0xf; xacc = (xacc & 0x3f) + hzoom; if (xacc < 0x40) { System18DrawPixel(x, pix, color, pPixel); x += xdelta; }
+							pix = (pixels >>  0) & 0xf; xacc = (xacc & 0x3f) + hzoom; if (xacc < 0x40) { System18DrawPixel(x, pix, color, pPixel); x += xdelta; }
+							if (pix == 15) break;
+						}
+					} else {
+						d7 = addr + 1;
+						for (x = xpos; ((xpos - x) & 0x1ff) != 1; ) {
+							UINT16 pixels = s16_ld16le(&spritedata[--d7]);
+							pix = (pixels >>  0) & 0xf; xacc = (xacc & 0x3f) + hzoom; if (xacc < 0x40) { System18DrawPixel(x, pix, color, pPixel); x += xdelta; }
+							pix = (pixels >>  4) & 0xf; xacc = (xacc & 0x3f) + hzoom; if (xacc < 0x40) { System18DrawPixel(x, pix, color, pPixel); x += xdelta; }
+							pix = (pixels >>  8) & 0xf; xacc = (xacc & 0x3f) + hzoom; if (xacc < 0x40) { System18DrawPixel(x, pix, color, pPixel); x += xdelta; }
+							pix = (pixels >> 12) & 0xf; xacc = (xacc & 0x3f) + hzoom; if (xacc < 0x40) { System18DrawPixel(x, pix, color, pPixel); x += xdelta; }
+							if (pix == 15) break;
+						}
 					}
 				}
 			}
 		}
+
+		data[5] = BURN_ENDIAN_SWAP_INT16(d5);
 	}
 }
 
 
 INT32 System18Render()
 {
-	BurnTransferClear();
-
-	// clear sprite mixer buffer
-	memset(pSpriteBitmap, 0xff, nScreenHeight * nScreenWidth * sizeof(UINT16));
-
-	// tiles_generic priority mixer: mix-all
 	GenericTilesPRIMASK = 0xff;
 
 	if (!System16VideoEnable) {
+		BurnTransferClear();
 		return 0;
 	}
+
+	System18EnsureTileNz();
 
 	INT32 VDPLayer = (System18VdpMixing >> 1) & 3;
 	INT32 VDPPri = (System18VdpMixing & 1) ? (1 << VDPLayer) : 0;
 
 	System16BUpdateTileValues();
-	System16BCreateTileMaps();
 
 	System16CalcPalette();
 	GenesisPaletteRecalc();
 
 	INT32 VDP_Enable = System18VdpEnable;
-	if (~nSpriteEnable & 0x80) VDP_Enable = 0;
+	if ((~nSpriteEnable & 0x80) || !GenesisVdpIsDisplayEnabled()) VDP_Enable = 0;
 
-	if (VDP_Enable) UpdateSystem18VDP();
+	if (VDP_Enable) {
+		UpdateSystem18VDP();
+	}
 
-	if (nBurnLayer & 1) System18RenderTileLayer(1, 0, 0, 0);
-	if (nBurnLayer & 1) System18RenderTileLayer(1, 1, 0, 0);
-	if (VDP_Enable && VDPLayer == 0) System18DrawVDP(VDPPri);
+	if (!(VDP_Enable && VDPLayer == 0) && (nBurnLayer & 7) == 7) {
+		/* Single-pass BG opaque + pri0 + pri1 writes every pixel & priority (no BurnTransferClear needed) */
+		System18RenderTileLayerDirect(1, S18_TILE_BG_COMBINED, 1, 2);
+	} else {
+		if (!(nBurnLayer & 1)) BurnTransferClear();
+		if (nBurnLayer & 1) System18RenderTileLayerDirect(1, S18_TILE_OPAQUE, 0, 0);
+		if (VDP_Enable && VDPLayer == 0) {
+			System18DrawVDP(VDPPri);
+		}
+		if ((nBurnLayer & 6) == 6) {
+			System18RenderTileLayerDirect(1, S18_TILE_TRANS_BOTH, 1, 2);
+		} else {
+			if (nBurnLayer & 2) System18RenderTileLayerDirect(1, S18_TILE_TRANS_PRI0, 1, 2);
+			if (nBurnLayer & 4) System18RenderTileLayerDirect(1, S18_TILE_TRANS_PRI1, 1, 2);
+		}
+	}
 
-	if (nBurnLayer & 2) System18RenderTileLayer(1, 0, 1, 1);
-	if (nBurnLayer & 4) System18RenderTileLayer(1, 1, 1, 2);
-	if (VDP_Enable && VDPLayer == 1) System18DrawVDP(VDPPri);
+	if (VDP_Enable && VDPLayer == 1) {
+		System18DrawVDP(VDPPri);
+	}
 
-	if (nBurnLayer & 8)    System18RenderTileLayer(0, 0, 1, 2);
-	if (nSpriteEnable & 1) System18RenderTileLayer(0, 1, 1, 4);
-	if (VDP_Enable && VDPLayer == 2) System18DrawVDP(VDPPri);
+	if ((nBurnLayer & 8) && (nSpriteEnable & 1)) {
+		System18RenderTileLayerDirect(0, S18_TILE_TRANS_BOTH, 2, 4);
+	} else {
+		if (nBurnLayer & 8)    System18RenderTileLayerDirect(0, S18_TILE_TRANS_PRI0, 2, 4);
+		if (nSpriteEnable & 1) System18RenderTileLayerDirect(0, S18_TILE_TRANS_PRI1, 2, 4);
+	}
 
-	if (nSpriteEnable & 2) System18RenderTextLayer(0, 4);
-	if (nSpriteEnable & 4) System18RenderTextLayer(1, 8);
-	if (VDP_Enable && VDPLayer == 3) System18DrawVDP(VDPPri);
+	if (VDP_Enable && VDPLayer == 2) {
+		System18DrawVDP(VDPPri);
+	}
 
-	if (nSpriteEnable & 8) System18RenderSpriteLayer();
+	if (nSpriteEnable & 6) {
+		System18RenderTextLayerFast((nSpriteEnable & 2) != 0, (nSpriteEnable & 4) != 0);
+	}
 
-	for (INT32 y = 0; y < nScreenHeight; y++) {
-		for (INT32 x = 0; x < nScreenWidth; x++) {
-			UINT16* pPixel = pSpriteBitmap + (y * 320);
-			UINT8*    pPri = pPrioDraw  + (y * nScreenWidth);
-			UINT16*  pDest = pTransDraw + (y * 320);
-			UINT16 *PalRAM = (UINT16*)System16PaletteRam;
+	if (VDP_Enable && VDPLayer == 3) {
+		System18DrawVDP(VDPPri);
+	}
 
-			UINT16 pix = pPixel[x];
-			INT32 pri = (pix >> 10) & 3;
+	memset(s18_spr_row_dirty, 0, sizeof(s18_spr_row_dirty));
+	if (nSpriteEnable & 8) {
+		memset(pSpriteBitmap, 0xff, (size_t)(nScreenHeight * nScreenWidth) * sizeof(UINT16));
+		System18RenderSpriteLayer();
+	}
 
-			if (pix != 0xffff) {
-				if ((1<<pri) > pPri[x]) {
+	const UINT16 *PalRAM = (const UINT16 *)System16PaletteRam;
+	const INT32 palEntries = System16PaletteEntries;
+	const INT32 palMask    = palEntries - 1;
+	const INT32 sprPalOff  = System16SpritePalOffset;
+	const INT32 w = nScreenWidth;
+	const INT32 h = nScreenHeight;
 
-					if ((pix & 0x3f0) == 0x3f0) {
-						pDest[x] += (BURN_ENDIAN_SWAP_INT16(PalRAM[pPixel[x]]) & 0x8000) ? (System16PaletteEntries * 2) : System16PaletteEntries;
-					} else {
-						pDest[x] = ((pix & 0x3ff) | System16SpritePalOffset);
+	if (nBurnBpp == 2 && pBurnDraw != NULL && w == 320) {
+		/* Fused sprite composite + direct RGB565 output to pBurnDraw */
+		const UINT32 *pal = System16Palette;
+		pBurnDrvPalette = System16Palette;
+		UINT8 *pOutRow = pBurnDraw;
+
+		for (INT32 y = 0; y < h; y++, pOutRow += nBurnPitch) {
+			const UINT16 *pSrc = pTransDraw + (y * 320);
+			UINT16 *pOut = (UINT16 *)pOutRow;
+
+			if (!s18_spr_row_dirty[y]) {
+				for (INT32 x = 0; x < 320; x += 4) {
+					pOut[x + 0] = (UINT16)pal[pSrc[x + 0]];
+					pOut[x + 1] = (UINT16)pal[pSrc[x + 1]];
+					pOut[x + 2] = (UINT16)pal[pSrc[x + 2]];
+					pOut[x + 3] = (UINT16)pal[pSrc[x + 3]];
+				}
+				continue;
+			}
+
+			const UINT16 *pPixel = pSpriteBitmap + (y * 320);
+			const UINT8  *pPri   = pPrioDraw     + (y * 320);
+			const UINT64 *pPix64 = (const UINT64 *)pPixel;
+			const bool aligned64 = (((uintptr_t)pPixel) & 7u) == 0;
+
+			for (INT32 x = 0; x < 320; x += 4) {
+				if (aligned64 && pPix64[x >> 2] == 0xffffffffffffffffULL) {
+					pOut[x + 0] = (UINT16)pal[pSrc[x + 0]];
+					pOut[x + 1] = (UINT16)pal[pSrc[x + 1]];
+					pOut[x + 2] = (UINT16)pal[pSrc[x + 2]];
+					pOut[x + 3] = (UINT16)pal[pSrc[x + 3]];
+					continue;
+				}
+				for (INT32 k = 0; k < 4; k++) {
+					INT32 cx = x + k;
+					UINT16 idx = pSrc[cx];
+					UINT16 pix = pPixel[cx];
+					if (pix != 0xffff) {
+						INT32 pri = (pix >> 10) & 3;
+						if ((1 << pri) > pPri[cx]) {
+							if ((pix & 0x3f0) == 0x3f0) {
+								if (idx < (UINT16)palEntries)
+									idx = (UINT16)(idx + ((s16_ld16le(&PalRAM[pix & palMask]) & 0x8000) ? (palEntries * 2) : palEntries));
+							} else {
+								idx = (UINT16)((pix & 0x3ff) | sprPalOff);
+							}
+						}
+					}
+					pOut[cx] = (UINT16)pal[idx];
+				}
+			}
+		}
+	} else {
+		for (INT32 y = 0; y < h; y++) {
+			if (!s18_spr_row_dirty[y]) continue;
+			const UINT16 *pPixel = pSpriteBitmap + (y * 320);
+			const UINT8  *pPri   = pPrioDraw     + (y * w);
+			UINT16 *pDest        = pTransDraw    + (y * 320);
+			for (INT32 x = 0; x < w; x++) {
+				UINT16 pix = pPixel[x];
+				if (pix != 0xffff) {
+					INT32 pri = (pix >> 10) & 3;
+					if ((1 << pri) > pPri[x]) {
+						if ((pix & 0x3f0) == 0x3f0) {
+							pDest[x] += (s16_ld16le(&PalRAM[pix & palMask]) & 0x8000) ? (palEntries * 2) : palEntries;
+						} else {
+							pDest[x] = (UINT16)((pix & 0x3ff) | sprPalOff);
+						}
 					}
 				}
 			}
 		}
+		BurnTransferCopy(System16Palette);
 	}
-
-	BurnTransferCopy(System16Palette);
 
 	BurnGunDrawTargets();
 

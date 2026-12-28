@@ -2228,6 +2228,9 @@ INT32 System16Init()
 			ZetSetWriteHandler(System18Z80Write);
 			ZetSetInHandler(System18Z80PortRead);
 			ZetSetOutHandler(System18Z80PortWrite);
+#if defined(__PS3__) || defined(__PSL1GHT__)
+			ZetSetStableStatusPoll(0x0000, 0x9fff, 0xff80);
+#endif
 			ZetClose();
 		}
 		

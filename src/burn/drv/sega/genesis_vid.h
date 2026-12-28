@@ -9,6 +9,7 @@ void GenesisVDPExit();
 void GenesisVDPScan();
 void GenesisVDPReset();
 void GenesisPaletteRecalc();
+INT32 GenesisVdpIsDisplayEnabled();
 
 UINT16 GenesisVDPRead(UINT32 offset);
 void GenesisVDPWrite(UINT32 offset, UINT16 data);
