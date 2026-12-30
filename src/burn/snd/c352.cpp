@@ -88,149 +88,179 @@ void c352_set_sync(INT32 (*pCPUCyclesCB)(), INT32 nCPUMhz)
 	stream.set_buffered(pCPUCyclesCB, nCPUMhz);
 }
 
-static inline INT8 read_byte(INT32 pos)
-{
-	if (m_rom_nb2_map) {
-		if ((UINT32)pos >= 0x1000000) {
-			return 0;
-		}
-		/* Namco NB-2 (machbrkr / outfxiesja): 2x 2 MiB ROM banks mirrored into
-		 * 16 MiB C352 address space without duplicating the 4 MiB ROM to 16 MiB. */
-		if (pos & 0x200000) {
-			if (pos & 0xc00000) {
-				return 0;
-			}
-		} else {
-			pos = ((pos & 0x800000) >> 2) | (pos & 0x1fffff);
-		}
-	}
-
-	if ((UINT32)pos >= (UINT32)m_romsize) {
-		return 0;
-	}
-
-	return m_rom[pos];
-}
-
-static void fetch_sample(c352_voice_t& v)
-{
-	v.last_sample = v.sample;
-
-	if (v.flags & C352_FLG_NOISE)
-	{
-		m_random = (m_random >> 1) ^ ((-(m_random & 1)) & 0xfff6);
-		v.sample = m_random;
-	}
-	else
-	{
-		INT8 s = (INT8)read_byte(v.pos);
-
-		if (v.flags & C352_FLG_MULAW)
-			v.sample = m_mulawtab[s & 0xff];
-		else
-			v.sample = s << 8;
-
-		UINT16 pos = v.pos & 0xffff;
-
-		if ((v.flags & C352_FLG_LOOP) && v.flags & C352_FLG_REVERSE)
-		{
-			// backwards>forwards
-			if ((v.flags & C352_FLG_LDIR) && pos == v.wave_loop)
-				v.flags &= ~C352_FLG_LDIR;
-			// forwards>backwards
-			else if (!(v.flags & C352_FLG_LDIR) && pos == v.wave_end)
-				v.flags |= C352_FLG_LDIR;
-
-			v.pos += (v.flags & C352_FLG_LDIR) ? -1 : 1;
-		}
-		else if (pos == v.wave_end)
-		{
-			if ((v.flags & C352_FLG_LINK) && (v.flags & C352_FLG_LOOP))
-			{
-				v.pos = (v.wave_start << 16) | v.wave_loop;
-				v.flags |= C352_FLG_LOOPHIST;
-			}
-			else if (v.flags & C352_FLG_LOOP)
-			{
-				v.pos = (v.pos & 0xff0000) | v.wave_loop;
-				v.flags |= C352_FLG_LOOPHIST;
-			}
-			else
-			{
-				v.flags |= C352_FLG_KEYOFF;
-				v.flags &= ~C352_FLG_BUSY;
-				v.sample = 0;
-			}
-		}
-		else
-		{
-			v.pos += (v.flags & C352_FLG_REVERSE) ? -1 : 1;
-		}
-	}
-}
-
-static void ramp_volume(c352_voice_t &v, int ch, UINT8 val)
-{
-	INT16 vol_delta = v.curr_vol[ch] - val;
-	if (vol_delta != 0)
-		v.curr_vol[ch] += (vol_delta > 0) ? -1 : 1;
-}
-
 static void c352_update_INT(INT16 **streams, INT32 samples)
 {
 	INT16 *buffer_fl = streams[0];
 	INT16 *buffer_fr = streams[1];
-	//INT16 *buffer_rl = outputs[2];
-	//INT16 *buffer_rr = outputs[3];
 
-	for (int i = 0; i < samples; i++)
+	int active[32];
+	int num_active = 0;
+
+	for (int j = 0; j < 32; j++)
 	{
-		long out[4] = { 0, 0, 0, 0 };
+		if (m_c352_v[j].flags & C352_FLG_BUSY)
+			active[num_active++] = j;
+	}
 
-		for (int j = 0; j < 32; j++)
+	if (num_active == 0)
+	{
+		memset(buffer_fl, 0, (size_t)samples * sizeof(INT16));
+		memset(buffer_fr, 0, (size_t)samples * sizeof(INT16));
+		return;
+	}
+
+	INT32 mix_l[512];
+	INT32 mix_r[512];
+	const INT8 *const rom = m_rom;
+	const UINT32 romsize = (UINT32)m_romsize;
+	const INT32 nb2_map = m_rom_nb2_map;
+	const INT16 *const mulaw = m_mulawtab;
+
+	INT32 done = 0;
+	while (done < samples)
+	{
+		INT32 chunk = samples - done;
+		if (chunk > 512) chunk = 512;
+
+		memset(mix_l, 0, (size_t)chunk * sizeof(INT32));
+		memset(mix_r, 0, (size_t)chunk * sizeof(INT32));
+
+		for (int k = 0; k < num_active; k++)
 		{
-			c352_voice_t &v = m_c352_v[j];
-			INT16 s = 0;
+			c352_voice_t &v = m_c352_v[active[k]];
+			UINT16 flags = v.flags;
+			if (!(flags & C352_FLG_BUSY))
+				continue;
 
-			if (v.flags & C352_FLG_BUSY)
+			UINT32 pos = v.pos;
+			UINT32 counter = v.counter;
+			INT32 sample = v.sample;
+			INT32 last_sample = v.last_sample;
+			const UINT32 freq = v.freq;
+			const UINT16 wave_end = v.wave_end;
+			const UINT16 wave_loop = v.wave_loop;
+			const UINT16 wave_start = v.wave_start;
+			const INT32 tgt_l = v.vol_f >> 8;
+			const INT32 tgt_r = v.vol_f & 0xff;
+			INT32 vol_l = v.curr_vol[0];
+			INT32 vol_r = v.curr_vol[1];
+			const bool no_filter = (flags & C352_FLG_FILTER) != 0;
+			const bool phase_l = (flags & C352_FLG_PHASEFL) != 0;
+			const bool phase_r = (flags & C352_FLG_PHASEFR) != 0;
+			const bool is_noise = (flags & C352_FLG_NOISE) != 0;
+			const bool is_mulaw = (flags & C352_FLG_MULAW) != 0;
+			const bool is_rev_loop = ((flags & C352_FLG_LOOP) && (flags & C352_FLG_REVERSE));
+			const INT32 pos_step = (flags & C352_FLG_REVERSE) ? -1 : 1;
+
+			for (INT32 i = 0; i < chunk; i++)
 			{
-				INT32 next_counter = v.counter + v.freq;
+				UINT32 next_counter = counter + freq;
 
-				if (next_counter & 0x10000)
+				if (next_counter & 0x10000u)
 				{
-					fetch_sample(v);
+					last_sample = sample;
+					if (is_noise)
+					{
+						m_random = (m_random >> 1) ^ ((-(m_random & 1)) & 0xfff6);
+						sample = (INT16)m_random;
+					}
+					else
+					{
+						INT8 raw = 0;
+						UINT32 rpos = pos;
+						if (nb2_map)
+						{
+							if (rpos < 0x1000000u)
+							{
+								if (rpos & 0x200000u)
+								{
+									if (!(rpos & 0xc00000u) && rpos < romsize)
+										raw = rom[rpos];
+								}
+								else
+								{
+									rpos = ((rpos & 0x800000u) >> 2) | (rpos & 0x1fffffu);
+									if (rpos < romsize)
+										raw = rom[rpos];
+								}
+							}
+						}
+						else if (rpos < romsize)
+						{
+							raw = rom[rpos];
+						}
+
+						sample = is_mulaw ? (INT32)mulaw[(UINT8)raw] : ((INT32)raw << 8);
+
+						UINT16 pos16 = (UINT16)(pos & 0xffffu);
+						if (!is_rev_loop)
+						{
+							if (pos16 == wave_end)
+							{
+								if ((flags & C352_FLG_LINK) && (flags & C352_FLG_LOOP))
+								{
+									pos = ((UINT32)wave_start << 16) | wave_loop;
+									flags |= C352_FLG_LOOPHIST;
+								}
+								else if (flags & C352_FLG_LOOP)
+								{
+									pos = (pos & 0xff0000u) | wave_loop;
+									flags |= C352_FLG_LOOPHIST;
+								}
+								else
+								{
+									flags |= C352_FLG_KEYOFF;
+									flags &= ~C352_FLG_BUSY;
+									sample = 0;
+								}
+							}
+							else
+							{
+								pos += pos_step;
+							}
+						}
+						else
+						{
+							if ((flags & C352_FLG_LDIR) && pos16 == wave_loop)
+								flags &= ~C352_FLG_LDIR;
+							else if (!(flags & C352_FLG_LDIR) && pos16 == wave_end)
+								flags |= C352_FLG_LDIR;
+							pos += (flags & C352_FLG_LDIR) ? -1 : 1;
+						}
+					}
 				}
 
-				if ((next_counter ^ v.counter) & 0x18000)
+				if ((next_counter ^ counter) & 0x18000u)
 				{
-					ramp_volume(v, 0, v.vol_f >> 8);
-					ramp_volume(v, 1, v.vol_f & 0xff);
-					ramp_volume(v, 2, v.vol_r >> 8);
-					ramp_volume(v, 3, v.vol_r & 0xff);
+					if (vol_l != tgt_l) vol_l += (vol_l > tgt_l) ? -1 : 1;
+					if (vol_r != tgt_r) vol_r += (vol_r > tgt_r) ? -1 : 1;
 				}
 
-				v.counter = next_counter & 0xffff;
+				counter = next_counter & 0xffffu;
 
-				s = v.sample;
+				INT32 s = no_filter ? sample : (last_sample + (((INT32)counter * (sample - last_sample)) >> 16));
+				mix_l[i] += ((phase_l ? -s : s) * vol_l) >> 8;
+				mix_r[i] += ((phase_r ? -s : s) * vol_r) >> 8;
 
-				// Interpolate samples
-				if ((v.flags & C352_FLG_FILTER) == 0)
-					s = v.last_sample + (v.counter * (v.sample - v.last_sample) >> 16);
+				if (!(flags & C352_FLG_BUSY))
+					break;
 			}
 
-			// Left
-			out[0] += (((v.flags & C352_FLG_PHASEFL) ? -s : s) * v.curr_vol[0]) >> 8;
-			out[2] += (((v.flags & C352_FLG_PHASERL) ? -s : s) * v.curr_vol[2]) >> 8;
-
-			// Right
-			out[1] += (((v.flags & C352_FLG_PHASEFR) ? -s : s) * v.curr_vol[1]) >> 8;
-			out[3] += (((v.flags & C352_FLG_PHASEFR) ? -s : s) * v.curr_vol[3]) >> 8;
+			v.pos = pos;
+			v.counter = counter;
+			v.sample = (INT16)sample;
+			v.last_sample = (INT16)last_sample;
+			v.curr_vol[0] = (UINT8)vol_l;
+			v.curr_vol[1] = (UINT8)vol_r;
+			v.flags = flags;
 		}
 
-		*buffer_fl++ = (INT16)(out[0] >> 3);
-		*buffer_fr++ = (INT16)(out[1] >> 3);
-		//*buffer_rl++ = (INT16)(out[2] >> 3);
-		//*buffer_rr++ = (INT16)(out[3] >> 3);
+		for (INT32 i = 0; i < chunk; i++)
+		{
+			buffer_fl[done + i] = (INT16)(mix_l[i] >> 3);
+			buffer_fr[done + i] = (INT16)(mix_r[i] >> 3);
+		}
+		done += chunk;
 	}
 }
 
@@ -246,9 +276,7 @@ void c352_update(INT16 *output, INT32 samples_len)
 
 UINT16 c352_read(unsigned long address)
 {
-	stream.update();
-
-	const int reg_map[8] =
+	static const int reg_map[8] =
 	{
 		offsetof(c352_voice_t, vol_f) / sizeof(UINT16),
 		offsetof(c352_voice_t, vol_r) / sizeof(UINT16),
@@ -260,21 +288,23 @@ UINT16 c352_read(unsigned long address)
 		offsetof(c352_voice_t, wave_loop) / sizeof(UINT16),
 	};
 
-	if (address < 0x100)
-		return *((UINT16*)&m_c352_v[address / 8] + reg_map[address % 8]);
+	if (address < 0x100) {
+		int ch = (int)(address >> 3);
+		int reg = (int)(address & 7);
+		/* Coalesce status polls to avoid per-sample 84 kHz stream syncs */
+		if (reg == 3 && (m_c352_v[ch].flags & C352_FLG_BUSY))
+			stream.update_min(32);
+		return *((UINT16*)&m_c352_v[ch] + reg_map[reg]);
+	}
 	else if (address == 0x200)
 		return m_control;
 	else
 		return 0;
-
-	return 0;
 }
 
 void c352_write(unsigned long address, unsigned short val)
 {
-	stream.update();
-
-	const int reg_map[8] =
+	static const int reg_map[8] =
 	{
 		offsetof(c352_voice_t, vol_f) / sizeof(UINT16),
 		offsetof(c352_voice_t, vol_r) / sizeof(UINT16),
@@ -288,15 +318,20 @@ void c352_write(unsigned long address, unsigned short val)
 
 	if (address < 0x100)
 	{
-		*((UINT16*)&m_c352_v[address / 8] + reg_map[address % 8]) = val;
+		int ch = (int)(address >> 3);
+		int reg = (int)(address & 7);
+		/* Coalesce burst parameter writes across channels into >=64-sample (~0.76ms) slices */
+		if ((m_c352_v[ch].flags & C352_FLG_BUSY) && (reg == 0 || reg == 2 || reg == 3))
+			stream.update_min(64);
+		*((UINT16*)&m_c352_v[ch] + reg_map[reg]) = val;
 	}
 	else if (address == 0x200)
 	{
 		m_control = val;
-		//logerror("C352 control register write: %04x\n",val);
 	}
 	else if (address == 0x202) // execute keyons/keyoffs
 	{
+		stream.update_min(16);
 		for (int i = 0; i < 32; i++)
 		{
 			if (m_c352_v[i].flags & C352_FLG_KEYON)
