@@ -84,52 +84,61 @@ static void draw_sprites()
 
 	INT32 i, j, pri;
 	static const INT32 primask[4] = { 0x0000, 0xff00, 0xff00 | 0xf0f0, 0xff00 | 0xf0f0 | 0xcccc };
-
-	UINT16 *src;
-	INT32 inc;
+	static const INT32 zoomtable[0x40] = {
+		0xAAC,0x800,0x668,0x554,0x494,0x400,0x390,0x334,0x2E8,0x2AC,0x278,0x248,0x224,0x200,0x1E0,0x1C8,
+		0x1B0,0x198,0x188,0x174,0x164,0x154,0x148,0x13C,0x130,0x124,0x11C,0x110,0x108,0x100,0x0F8,0x0F0,
+		0x0EC,0x0E4,0x0DC,0x0D8,0x0D4,0x0CC,0x0C8,0x0C4,0x0C0,0x0BC,0x0B8,0x0B4,0x0B0,0x0AC,0x0A8,0x0A4,
+		0x0A0,0x09C,0x098,0x094,0x090,0x08C,0x088,0x080,0x078,0x070,0x068,0x060,0x058,0x050,0x048,0x040
+	};
 
 	if (sprites == 0)
 		return;
 
+	const UINT16 vreg2 = BURN_ENDIAN_SWAP_INT16(m_videoregs[0x02/2]);
+	const INT32 rev_order = !(vreg2 & 0x8000);
+	const INT32 base_pri = (vreg2 & 0x0300) >> 8;
+	const INT32 alt_pri  = (vreg2 & 0x0c00) >> 10;
+	const INT32 pri_thresh = vreg2 & 0x1f;
+
+	/* Single-pass bucket sort into 32 priority buckets instead of 32 full scans */
+	INT16 bucket_head[0x20];
+	INT16 bucket_tail[0x20];
+	INT16 bucket_next[0x200];
+	UINT32 bucket_mask = 0;
+
 	for (i = 0; i < 0x20; i++)
+		bucket_head[i] = bucket_tail[i] = -1;
+
+	INT32 start_idx = rev_order ? (sprites - 1) : 0;
+	INT32 step_idx  = rev_order ? -1 : 1;
+	for (j = 0; j < sprites; j++)
 	{
-		if (!(BURN_ENDIAN_SWAP_INT16(m_videoregs[0x02/2]) & 0x8000))
-		{
-			src = m_spriteram + (sprites - 1) * (8 / 2);
-			inc = -(8 / 2);
+		INT32 idx = start_idx + j * step_idx;
+		UINT16 x0 = BURN_ENDIAN_SWAP_INT16(m_spriteram[idx * 4]);
+		INT32 curr_pri = (x0 & 0xf800) >> 11;
+		if (curr_pri == 0x1f) continue;
+
+		bucket_next[idx] = -1;
+		if (bucket_head[curr_pri] < 0) {
+			bucket_head[curr_pri] = (INT16)idx;
+			bucket_mask |= (1u << curr_pri);
 		} else {
-			src = m_spriteram;
-			inc = (8 / 2);
+			bucket_next[bucket_tail[curr_pri]] = (INT16)idx;
 		}
+		bucket_tail[curr_pri] = (INT16)idx;
+	}
 
-		for (j = 0; j < sprites; j++)
+	for (i = 0; i < 0x1f; i++)
+	{
+		if (!(bucket_mask & (1u << i))) continue;
+		pri = (rev_order && i > pri_thresh) ? alt_pri : base_pri;
+
+		for (INT32 idx = bucket_head[i]; idx >= 0; idx = bucket_next[idx])
 		{
-			INT32 x, y, attr, code, color, flipx, flipy, zoom, curr_pri, width, height;
+			UINT16 *src = m_spriteram + idx * 4;
+			INT32 x, y, attr, code, color, flipx, flipy, zoom, width, height;
 
-			static const INT32 zoomtable[0x40] = {
-				0xAAC,0x800,0x668,0x554,0x494,0x400,0x390,0x334,0x2E8,0x2AC,0x278,0x248,0x224,0x200,0x1E0,0x1C8,
-				0x1B0,0x198,0x188,0x174,0x164,0x154,0x148,0x13C,0x130,0x124,0x11C,0x110,0x108,0x100,0x0F8,0x0F0,
-				0x0EC,0x0E4,0x0DC,0x0D8,0x0D4,0x0CC,0x0C8,0x0C4,0x0C0,0x0BC,0x0B8,0x0B4,0x0B0,0x0AC,0x0A8,0x0A4,
-				0x0A0,0x09C,0x098,0x094,0x090,0x08C,0x088,0x080,0x078,0x070,0x068,0x060,0x058,0x050,0x048,0x040
-			};
-
-			x = BURN_ENDIAN_SWAP_INT16(src[0]);
-			curr_pri = (x & 0xf800) >> 11;
-
-			if ((curr_pri == 0x1f) || (curr_pri != i))
-			{
-				src += inc;
-				continue;
-			}
-
-			pri = (BURN_ENDIAN_SWAP_INT16(m_videoregs[0x02/2]) & 0x0300) >> 8;
-
-			if (!(BURN_ENDIAN_SWAP_INT16(m_videoregs[0x02/2]) & 0x8000))
-			{
-				if (curr_pri > (BURN_ENDIAN_SWAP_INT16(m_videoregs[0x02/2]) & 0x1f))
-					pri = (BURN_ENDIAN_SWAP_INT16(m_videoregs[0x02/2]) & 0x0c00) >> 10;
-			}
-
+			x     = BURN_ENDIAN_SWAP_INT16(src[0]);
 			y     = BURN_ENDIAN_SWAP_INT16(src[1]);
 			attr  = BURN_ENDIAN_SWAP_INT16(src[2]);
 			code  = BURN_ENDIAN_SWAP_INT16(src[3]);
@@ -159,165 +168,212 @@ static void draw_sprites()
 				if ((gfxstart + width * height - 1) >= gfx_size)
 					continue;
 
-				RenderZoomedPrioSprite(pTransDraw, gfx8x8x8 + gfxstart, 0, (color_start >> 4) << 8, 0xff, x, y, flipx, flipy, width, height, zoom, zoom, primask[pri]);
+				if (zoom == 0x10000)
+					RenderPrioSprite(pTransDraw, gfx8x8x8 + gfxstart, 0, (color_start >> 4) << 8, 0xff, x, y, flipx, flipy, width, height, primask[pri]);
+				else
+					RenderZoomedPrioSprite(pTransDraw, gfx8x8x8 + gfxstart, 0, (color_start >> 4) << 8, 0xff, x, y, flipx, flipy, width, height, zoom, zoom, primask[pri]);
 			}
 			else
 			{
 				if ((gfxstart + width / 2 * height - 1) >= gfx_size)
 					continue;
 
-				RenderZoomedPrioSprite(pTransDraw, gfx4x8x8 + 2 * gfxstart, 0, (color + color_start) << 4, 0xf, x, y, flipx, flipy, width, height, zoom, zoom, primask[pri]);
+				if (zoom == 0x10000)
+					RenderPrioSprite(pTransDraw, gfx4x8x8 + 2 * gfxstart, 0, (color + color_start) << 4, 0xf, x, y, flipx, flipy, width, height, primask[pri]);
+				else
+					RenderZoomedPrioSprite(pTransDraw, gfx4x8x8 + 2 * gfxstart, 0, (color + color_start) << 4, 0xf, x, y, flipx, flipy, width, height, zoom, zoom, primask[pri]);
 			}
-
-			src += inc;
 		}
 	}
 }
 
-
-static inline UINT8 get_tile_pix(UINT16 code, UINT8 x, UINT8 y, INT32 big, UINT16 *pix)
-{
-	UINT16 *tiletable = (UINT16*)TileRAM;
-
-	INT32 table_index = (code & 0x1ff0) >> 3;
-	UINT32 tile = (BURN_ENDIAN_SWAP_INT16(tiletable[table_index + 0]) << 16) + BURN_ENDIAN_SWAP_INT16(tiletable[table_index + 1]);
-
-	if (code & 0x8000)
-	{
-		*pix = code & 0x0fff;
-
-		if ((*pix & 0xf) != 0xf)
-			return 1;
-		else
-			return 0;
-	}
-	else if (((tile & 0x00f00000) == 0x00f00000) && (support_8bpp))
-	{
-		UINT32 tile2 = big ? ((((tile & 0xfffff) + (8*(code & 0xf))))) : ((((tile & 0xfffff) + (2*(code & 0xf)))));
-
-		tile2 *= (big) ? 0x80 : 0x20; // big is a guess
-
-		if (tile2 >= graphics_length) {
-			return 0;
-		}
-
-		const UINT8 *data = gfx8x8x8 + tile2;
-
-		switch (code & 0x6000)
-		{
-			case 0x0000: *pix = data[(y              * (big?16:8)) + x];              break;
-			case 0x2000: *pix = data[(((big?15:7)-y) * (big?16:8)) + x];              break;
-			case 0x4000: *pix = data[(y              * (big?16:8)) + ((big?15:7)-x)]; break;
-			case 0x6000: *pix = data[(((big?15:7)-y) * (big?16:8)) + ((big?15:7)-x)]; break;
-		}
-
-		if (*pix == 0xff) {
-			return 0;
-		}
-
-		*pix |= (tile & 0x0f000000) >> 16;
-
-		return 1;
-	}
-	else
-	{
-		UINT32 tile2 = big ? ((((tile & 0xfffff) + 4*(code & 0xf))) * 0x40) : ((((tile & 0xfffff) + (code & 0xf))) * 0x40);
-
-		if (tile2 >= (graphics_length*2)) {
-			return 0;
-		}
-
-		const UINT8 *data = gfx4x8x8 + tile2;
-
-		switch (code & 0x6000)
-		{
-			case 0x0000: *pix = data[(y              * (big?16:8)) + x];              break;
-			case 0x2000: *pix = data[(((big?15:7)-y) * (big?16:8)) + x];              break;
-			case 0x4000: *pix = data[(y              * (big?16:8)) + ((big?15:7)-x)]; break;
-			case 0x6000: *pix = data[(((big?15:7)-y) * (big?16:8)) + ((big?15:7)-x)]; break;
-		}
-
-		if (*pix == 0xf) {
-			return 0;
-		}
-
-		*pix |= (tile & 0x0ff00000) >> 16;
-
-		return 1;
-	}
-}
 
 static void draw_tilemap(UINT32 ,UINT32 pcode,int sx, int sy, int wx, int wy, int big, UINT16 *tilemapram, int layer)
 {
-	UINT8 * priority_bitmap = pPrioDraw;
+	UINT8 *priority_bitmap = pPrioDraw;
+	const UINT16 *tiletable = (const UINT16*)TileRAM;
 
-	int width  = big ? 4096 : 2048;
-	int height = big ? 4096 : 2048;
-
-	int scrwidth  = nScreenWidth;
-	int scrheight = nScreenHeight;
-
-	int windowwidth  = width >> 2;
-	int windowheight = height >> 3;
+	const int tile_shift = big ? 4 : 3;
+	const int tile_w     = big ? 16 : 8;
+	const int tile_mask  = tile_w - 1;
+	const int width      = big ? 4096 : 2048;
+	const int height     = big ? 4096 : 2048;
+	const int width_mask = width - 1;
+	const int height_mask = height - 1;
+	const int windowwidth = width >> 2;
+	const int windowheight = height >> 3;
+	const int win_w_mask = windowwidth - 1;
+	const int win_h_mask = windowheight - 1;
+	const int scrwidth   = nScreenWidth;
+	const int scrheight  = nScreenHeight;
+	const UINT8 pri_and  = (UINT8)(pcode >> 8);
+	const UINT8 pri_or   = (UINT8)pcode;
+	const UINT32 gfx4_limit = graphics_length * 2;
 
 	sx += tilemap_scrolldx[layer] * (flipscreen ? 1 : -1);
 
 	for (INT32 y = clip_min_y; y < clip_max_y; y++)
 	{
-		int scrolly = (sy+y-wy)&(windowheight-1);
-		int x;
-		UINT16 *dst;
-		UINT8 *priority_baseaddr;
-		int srcline = (wy+scrolly)&(height-1);
-		int srctilerow = srcline >> (big ? 4 : 3);
+		int scrolly = (sy + y - wy) & win_h_mask;
+		int srcline = (wy + scrolly) & height_mask;
+		int srctilerow = srcline >> tile_shift;
+		int py = srcline & tile_mask;
+		const UINT16 *row_tmap = tilemapram + (srctilerow << 8);
+		INT32 dy = flipscreen ? (scrheight - y - 1) : y;
+		UINT16 *dst = pTransDraw + (dy * scrwidth);
+		UINT8 *priority_baseaddr = priority_bitmap + (dy * scrwidth);
 
-		if (!flipscreen)
+		int x = 0;
+		while (x < scrwidth)
 		{
-			dst = pTransDraw + (y * nScreenWidth);
-			priority_baseaddr = priority_bitmap + (y * nScreenWidth);
+			int scrollx = (sx + x - wx) & win_w_mask;
+			int srccol = (wx + scrollx) & width_mask;
+			int px = srccol & tile_mask;
+			int span = tile_w - px;
+			int rem_win = windowwidth - scrollx;
+			int rem_scr = scrwidth - x;
+			if (span > rem_win) span = rem_win;
+			if (span > rem_scr) span = rem_scr;
 
-			for (x = 0; x < scrwidth; x++)
+			UINT16 code = BURN_ENDIAN_SWAP_INT16(row_tmap[srccol >> tile_shift]);
+
+			if (code & 0x8000)
 			{
-				int scrollx = (sx+x-wx)&(windowwidth-1);
-				int srccol = (wx+scrollx)&(width-1);
-				int srctilecol = srccol >> (big ? 4 : 3);
-				int tileoffs = srctilecol + srctilerow * 0x100;
-
-				UINT16 dat = 0;
-
-				UINT16 tile = BURN_ENDIAN_SWAP_INT16(tilemapram[tileoffs]);
-				UINT8 draw = get_tile_pix(tile, big ? (srccol&0xf) : (srccol&0x7), big ? (srcline&0xf) : (srcline&0x7), big, &dat);
-
-				if (draw)
+				UINT16 dat = code & 0x0fff;
+				if ((dat & 0xf) != 0xf)
 				{
-					dst[x] = dat;
-					priority_baseaddr[x] = (priority_baseaddr[x] & (pcode >> 8)) | pcode;
+					if (!flipscreen)
+					{
+						for (int k = 0; k < span; k++)
+						{
+							dst[x + k] = dat;
+							priority_baseaddr[x + k] = (priority_baseaddr[x + k] & pri_and) | pri_or;
+						}
+					}
+					else
+					{
+						for (int k = 0; k < span; k++)
+						{
+							dst[x + k] = dat;
+							INT32 fx = scrwidth - (x + k) - 1;
+							priority_baseaddr[fx] = (priority_baseaddr[fx] & pri_and) | pri_or;
+						}
+					}
+				}
+				x += span;
+				continue;
+			}
+
+			INT32 table_index = (code & 0x1ff0) >> 3;
+			UINT32 tile = ((UINT32)BURN_ENDIAN_SWAP_INT16(tiletable[table_index + 0]) << 16) +
+			              (UINT32)BURN_ENDIAN_SWAP_INT16(tiletable[table_index + 1]);
+			int row_y = (code & 0x2000) ? (tile_mask - py) : py;
+			int flip_x = (code & 0x4000) != 0;
+
+			if (((tile & 0x00f00000) == 0x00f00000) && support_8bpp)
+			{
+				UINT32 tile2 = big ? ((tile & 0xfffff) + (8 * (code & 0xf))) : ((tile & 0xfffff) + (2 * (code & 0xf)));
+				tile2 *= big ? 0x80 : 0x20;
+				if (tile2 < graphics_length)
+				{
+					const UINT8 *src_row = gfx8x8x8 + tile2 + (row_y << tile_shift);
+					UINT16 pal_or = (UINT16)((tile & 0x0f000000) >> 16);
+					if (!flipscreen)
+					{
+						if (!flip_x)
+						{
+							const UINT8 *s = src_row + px;
+							for (int k = 0; k < span; k++)
+							{
+								UINT8 p = s[k];
+								if (p != 0xff)
+								{
+									dst[x + k] = (UINT16)(p | pal_or);
+									priority_baseaddr[x + k] = (priority_baseaddr[x + k] & pri_and) | pri_or;
+								}
+							}
+						}
+						else
+						{
+							const UINT8 *s = src_row + (tile_mask - px);
+							for (int k = 0; k < span; k++)
+							{
+								UINT8 p = s[-k];
+								if (p != 0xff)
+								{
+									dst[x + k] = (UINT16)(p | pal_or);
+									priority_baseaddr[x + k] = (priority_baseaddr[x + k] & pri_and) | pri_or;
+								}
+							}
+						}
+					}
+					else
+					{
+						for (int k = 0; k < span; k++)
+						{
+							UINT8 p = src_row[flip_x ? (tile_mask - (px + k)) : (px + k)];
+							if (p != 0xff)
+							{
+								dst[x + k] = (UINT16)(p | pal_or);
+								INT32 fx = scrwidth - (x + k) - 1;
+								priority_baseaddr[fx] = (priority_baseaddr[fx] & pri_and) | pri_or;
+							}
+						}
+					}
 				}
 			}
-		}
-		else // flipped case
-		{
-			dst = pTransDraw + ((scrheight-y-1) * nScreenWidth);
-			priority_baseaddr = priority_bitmap + ((scrheight-y-1) * nScreenWidth);
-
-			for (x = 0; x < scrwidth; x++)
+			else
 			{
-				int scrollx = (sx+x-wx)&(windowwidth-1);
-				int srccol = (wx+scrollx)&(width-1);
-				int srctilecol = srccol >> (big ? 4 : 3);
-				int tileoffs = srctilecol + srctilerow * 0x100;
-
-				UINT16 dat = 0;
-
-				UINT16 tile = BURN_ENDIAN_SWAP_INT16(tilemapram[tileoffs]);
-				UINT8 draw = get_tile_pix(tile, big ? (srccol&0xf) : (srccol&0x7), big ? (srcline&0xf) : (srcline&0x7), big, &dat);
-
-				if (draw)
+				UINT32 tile2 = big ? (((tile & 0xfffff) + 4 * (code & 0xf)) * 0x40) : (((tile & 0xfffff) + (code & 0xf)) * 0x40);
+				if (tile2 < gfx4_limit)
 				{
-					dst[x] = dat;
-					priority_baseaddr[scrwidth-x-1] = (priority_baseaddr[scrwidth-x-1] & (pcode >> 8)) | pcode;
+					const UINT8 *src_row = gfx4x8x8 + tile2 + (row_y << tile_shift);
+					UINT16 pal_or = (UINT16)((tile & 0x0ff00000) >> 16);
+					if (!flipscreen)
+					{
+						if (!flip_x)
+						{
+							const UINT8 *s = src_row + px;
+							for (int k = 0; k < span; k++)
+							{
+								UINT8 p = s[k];
+								if (p != 0xf)
+								{
+									dst[x + k] = (UINT16)(p | pal_or);
+									priority_baseaddr[x + k] = (priority_baseaddr[x + k] & pri_and) | pri_or;
+								}
+							}
+						}
+						else
+						{
+							const UINT8 *s = src_row + (tile_mask - px);
+							for (int k = 0; k < span; k++)
+							{
+								UINT8 p = s[-k];
+								if (p != 0xf)
+								{
+									dst[x + k] = (UINT16)(p | pal_or);
+									priority_baseaddr[x + k] = (priority_baseaddr[x + k] & pri_and) | pri_or;
+								}
+							}
+						}
+					}
+					else
+					{
+						for (int k = 0; k < span; k++)
+						{
+							UINT8 p = src_row[flip_x ? (tile_mask - (px + k)) : (px + k)];
+							if (p != 0xf)
+							{
+								dst[x + k] = (UINT16)(p | pal_or);
+								INT32 fx = scrwidth - (x + k) - 1;
+								priority_baseaddr[fx] = (priority_baseaddr[fx] & pri_and) | pri_or;
+							}
+						}
+					}
 				}
 			}
+			x += span;
 		}
 	}
 }
