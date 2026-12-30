@@ -73,18 +73,39 @@ static UINT16 m_control; // control flags, purpose unknown.
 
 static INT8 *m_rom;
 static INT32 m_romsize;
+static INT32 m_rom_nb2_map;
 
 #include "stream.h"
 static Stream stream;
+
+void c352_set_nb2_rom_map(INT32 enable)
+{
+	m_rom_nb2_map = enable;
+}
 
 void c352_set_sync(INT32 (*pCPUCyclesCB)(), INT32 nCPUMhz)
 {
 	stream.set_buffered(pCPUCyclesCB, nCPUMhz);
 }
 
-static INT8 read_byte(INT32 pos)
+static inline INT8 read_byte(INT32 pos)
 {
-	if (pos >= m_romsize) {
+	if (m_rom_nb2_map) {
+		if ((UINT32)pos >= 0x1000000) {
+			return 0;
+		}
+		/* Namco NB-2 (machbrkr / outfxiesja): 2x 2 MiB ROM banks mirrored into
+		 * 16 MiB C352 address space without duplicating the 4 MiB ROM to 16 MiB. */
+		if (pos & 0x200000) {
+			if (pos & 0xc00000) {
+				return 0;
+			}
+		} else {
+			pos = ((pos & 0x800000) >> 2) | (pos & 0x1fffff);
+		}
+	}
+
+	if ((UINT32)pos >= (UINT32)m_romsize) {
 		return 0;
 	}
 
@@ -307,6 +328,7 @@ void c352_init(INT32 clock, INT32 divider, UINT8 *c352_rom, INT32 c352_romsize, 
 	m_sample_rate = clock / divider; //48384000/2/288 = 84000 (nb1) -dink
 	m_rom = (INT8*)c352_rom;
 	m_romsize = c352_romsize;
+	m_rom_nb2_map = 0;
 
 	stream.init(m_sample_rate, nBurnSoundRate, 2, AddToStream, c352_update_INT);
 
@@ -332,6 +354,7 @@ void c352_init(INT32 clock, INT32 divider, UINT8 *c352_rom, INT32 c352_romsize, 
 
 void c352_exit()
 {
+	m_rom_nb2_map = 0;
 	stream.exit();
 }
 
