@@ -1,7 +1,7 @@
 #include "sys16.h"
 #include "fd1094.h"
 
-#define S16_NUMCACHE 8
+#define S16_NUMCACHE_MAX 32
 
 static UINT8 *fd1094_key; // the memory region containing key
 static UINT16 *fd1094_cpuregion; // the CPU region with encrypted code
@@ -9,9 +9,10 @@ static UINT32  fd1094_cpuregionsize; // the size of this region in bytes
 static UINT32  fd1094_cpuregionmask;
 
 UINT16* fd1094_userregion; // a user region where the current decrypted state is put and executed from
-static UINT16* fd1094_cacheregion[S16_NUMCACHE]; // a cache region where S16_NUMCACHE states are stored to improve performance
-static INT32 fd1094_cached_states[S16_NUMCACHE]; // array of cached state numbers
+static UINT16* fd1094_cacheregion[S16_NUMCACHE_MAX]; // cache regions for decrypted FD1094 states
+static INT32 fd1094_cached_states[S16_NUMCACHE_MAX]; // array of cached state numbers
 static INT32 fd1094_current_cacheposition; // current position in cache array
+static INT32 s16_numcache = 8;
 
 static INT32 fd1094_state;
 static INT32 fd1094_selected_state;
@@ -52,7 +53,7 @@ static void fd1094_setstate_and_decrypt(INT32 state)
 	state = fd1094_set_state(fd1094_key,state);
 
 	/* first check the cache, if its cached we don't need to decrypt it, just copy */
-	for (i=0;i<S16_NUMCACHE;i++)
+	for (i=0;i<s16_numcache;i++)
 	{
 		if (fd1094_cached_states[i] == state)
 		{
@@ -116,10 +117,10 @@ static void fd1094_setstate_and_decrypt(INT32 state)
 	
 	fd1094_current_cacheposition++;
 
-	if (fd1094_current_cacheposition>=S16_NUMCACHE)
+	if (fd1094_current_cacheposition>=s16_numcache)
 	{
 #if 1 && defined FBNEO_DEBUG
-		bprintf(PRINT_NORMAL, _T("out of cache, performance may suffer, increase S16_NUMCACHE!\n"));
+		bprintf(PRINT_NORMAL, _T("out of cache, performance may suffer, increase S16_NUMCACHE_MAX!\n"));
 #endif
 		fd1094_current_cacheposition=0;
 	}
@@ -216,13 +217,28 @@ void fd1094_driver_init(INT32 nCPU)
 	if (!fd1094_key)
 		return;
 		
-	for (i=0;i<S16_NUMCACHE;i++)
-	{
-		fd1094_cacheregion[i]=(UINT16*)BurnMalloc(fd1094_cpuregionsize);
+	/* Size state cache to avoid FD1094 state thrashing (e.g. Cotton 512 KiB ROM)
+	 * while capping total cache RAM at ~16 MiB on PS3. */
+	if (fd1094_cpuregionsize <= 0x80000)
+		s16_numcache = 32;
+	else if (fd1094_cpuregionsize <= 0x100000)
+		s16_numcache = 16;
+	else
+		s16_numcache = 8;
+
+	for (i = 0; i < S16_NUMCACHE_MAX; i++) {
+		fd1094_cacheregion[i] = NULL;
+		fd1094_cached_states[i] = -1;
 	}
 
-	/* flush the cached state array */
-	for (i=0;i<S16_NUMCACHE;i++) fd1094_cached_states[i] = -1;
+	for (i = 0; i < s16_numcache; i++)
+	{
+		fd1094_cacheregion[i] = (UINT16*)BurnMalloc(fd1094_cpuregionsize);
+		if (!fd1094_cacheregion[i]) {
+			s16_numcache = (i > 0) ? i : 1;
+			break;
+		}
+	}
 	
 	fd1094_current_cacheposition = 0;
 	fd1094_state = -1;
@@ -235,10 +251,11 @@ void fd1094_exit()
 	System18Banking = false;
 	nFD1094CPU = 0;
 	
-	for (INT32 i = 0; i < S16_NUMCACHE; i++) {
+	for (INT32 i = 0; i < S16_NUMCACHE_MAX; i++) {
 		BurnFree(fd1094_cacheregion[i]);
 	}
 	
+	s16_numcache = 8;
 	fd1094_current_cacheposition = 0;
 }
 
