@@ -6217,37 +6217,50 @@ void RenderPrioSprite(UINT16 *dest, UINT8 *gfx, INT32 code, INT32 color, INT32 t
 	if (!Debug_GenericTilesInitted) bprintf(PRINT_ERROR, _T("RenderPrioSprite called without init\n"));
 #endif
 
-	if (sx < (nScreenWidthMin - (width - 1)) || sy < (nScreenHeightMin - (height - 1)) || sx >= nScreenWidthMax || sy >= nScreenHeightMax) return;
+	if (sx + width <= nScreenWidthMin || sy + height <= nScreenHeightMin || sx >= nScreenWidthMax || sy >= nScreenHeightMax) return;
 
-	UINT8 *gfx_base = gfx + (code * width * height);
+	const UINT8 *gfx_base = gfx + (code * width * height);
+	const UINT32 prio_mask = (UINT32)priority | (1u << 31);
+	const INT32 screenW = nScreenWidth;
 
-	priority |= 1 << 31;
+	const INT32 y_start = (sy < nScreenHeightMin) ? (nScreenHeightMin - sy) : 0;
+	const INT32 y_end   = (sy + height > nScreenHeightMax) ? (nScreenHeightMax - sy) : height;
+	const INT32 x_start = (sx < nScreenWidthMin) ? (nScreenWidthMin - sx) : 0;
+	const INT32 x_end   = (sx + width > nScreenWidthMax) ? (nScreenWidthMax - sx) : width;
 
-	INT32 flipx = fx ? (width - 1) : 0;
-	INT32 flipy = fy ? (height - 1) : 0;
-
-	for (INT32 y = 0; y < height; y++, sy++)
+	for (INT32 y = y_start; y < y_end; y++)
 	{
-		if (sy < nScreenHeightMin || sy >= nScreenHeightMax) continue;
+		const UINT8 *src = gfx_base + (fy ? (height - 1 - y) : y) * width;
+		UINT16 *dst = dest + (sy + y) * screenW + sx;
+		UINT8 *pri = pPrioDraw + (sy + y) * screenW + sx;
 
-		UINT16 *dst = dest + sy * nScreenWidth + sx;
-		UINT8 *pri = pPrioDraw + sy * nScreenWidth + sx;
-
-		for (INT32 x = 0; x < width; x++, sx++)
+		if (!fx)
 		{
-			if (sx < nScreenWidthMin || sx >= nScreenWidthMax) continue;
-
-			INT32 pxl = gfx_base[(y ^ flipy) * width + (x ^ flipx)];
-
-			if (pxl != t) {
-				if ((priority & (1 << pri[x])) == 0) {
-					dst[x] = pxl + color;
+			for (INT32 x = x_start; x < x_end; x++)
+			{
+				INT32 pxl = src[x];
+				if (pxl != t) {
+					if ((prio_mask & (1u << pri[x])) == 0) {
+						dst[x] = (UINT16)(pxl + color);
+					}
+					pri[x] = 0x1f;
 				}
-				pri[x] = 0x1f;
 			}
 		}
-
-		sx -= width;
+		else
+		{
+			const INT32 wm1 = width - 1;
+			for (INT32 x = x_start; x < x_end; x++)
+			{
+				INT32 pxl = src[wm1 - x];
+				if (pxl != t) {
+					if ((prio_mask & (1u << pri[x])) == 0) {
+						dst[x] = (UINT16)(pxl + color);
+					}
+					pri[x] = 0x1f;
+				}
+			}
+		}
 	}
 }
 
