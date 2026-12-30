@@ -163,8 +163,46 @@ struct Stream {
 		UINT32 last_sample = 0;
 		extern int counter;
 #endif
+		if (nChannels == 2 && !bAddStream && route == BURN_SND_ROUTE_BOTH && volume == 1.0f) {
+			const INT16 *buf0 = in_buffer[0];
+			const INT16 *buf1 = in_buffer[1];
+			for (INT32 i = 0; i < samples; i++, out_buffer += 2, nFractionalPosition += nSampleSize) {
+				INT32 source_pos = (nFractionalPosition >> 16) - 1;
+				INT32 left = nSampleSize;
+				INT32 partial_sam_vol = ((1 << 16) - (nFractionalPosition & 0xffff));
+				INT32 s0 = (buf0[source_pos] * partial_sam_vol) >> 8;
+				INT32 s1 = (buf1[source_pos] * partial_sam_vol) >> 8;
+				INT32 samples_sourced = partial_sam_vol >> 8;
+				source_pos++;
+				left -= partial_sam_vol;
+
+				while (left >= (1 << 16)) {
+					s0 += buf0[source_pos] << 8;
+					s1 += buf1[source_pos] << 8;
+					source_pos++;
+					samples_sourced += (1 << 8);
+					left -= (1 << 16);
+				}
+
+				if (source_pos < out_buffer_size) {
+					partial_sam_vol = (left & 0xffff) >> 8;
+					s0 += buf0[source_pos] * partial_sam_vol;
+					s1 += buf1[source_pos] * partial_sam_vol;
+					samples_sourced += partial_sam_vol;
+				}
+
+				if (samples_sourced > 0) {
+					out_buffer[0] = BURN_SND_CLIP(s0 / samples_sourced);
+					out_buffer[1] = BURN_SND_CLIP(s1 / samples_sourced);
+				} else {
+					out_buffer[0] = 0;
+					out_buffer[1] = 0;
+				}
+			}
+			return;
+		}
 		for (INT32 i = 0; i < samples; i++, out_buffer += 2, nFractionalPosition += nSampleSize) {
-			INT64 sample[MAX_CHANNELS];
+			INT32 sample[MAX_CHANNELS];
 			INT32 source_pos = (nFractionalPosition >> 16) - 1; // "-1" - we start at previous frame's carry-over sample.
 			INT32 samples_sourced = 0; // 24.8: 0x100 whole sample, 0x0xx fractional
 			INT32 left = nSampleSize; // 16.16  whole_samples.partial_sample
@@ -357,6 +395,25 @@ struct Stream {
 	void update()
 	{
 		UpdateStream(0);
+	}
+
+	void update_min(INT32 min_samples)
+	{
+		if (!pBurnSoundOut || buffered == 0) return;
+
+		INT32 framelen = samples_to_source(nBurnSoundLen);
+		INT32 position = SyncInternal(framelen);
+		if (position > framelen) position = framelen;
+
+		INT32 samples = position - nPosition;
+		if (samples < min_samples) return;
+
+		INT16 *mix[MAX_CHANNELS];
+		for (INT32 i = 0; i < nChannels; i++) {
+			mix[i] = soundbuf[i] + 1 + nPosition;
+		}
+		pUpdateStream(mix, samples);
+		nPosition += samples;
 	}
 
 	void set_debug(INT32 level)
