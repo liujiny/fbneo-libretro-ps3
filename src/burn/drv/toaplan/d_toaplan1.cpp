@@ -1728,6 +1728,9 @@ static UINT8 __fastcall toaplan1_tilemap_read_byte(UINT32 address)
 	return 0;
 }
 
+static UINT8 layer_pri_dirty[4] = { 1, 1, 1, 1 };
+static UINT16 layer_pri_mask[4] = { 0, 0, 0, 0 };
+
 static void __fastcall toaplan1_tilemap_write_word(UINT32 address, UINT16 data)
 {
 	switch (address & 0x001e)
@@ -1743,6 +1746,7 @@ static void __fastcall toaplan1_tilemap_write_word(UINT32 address, UINT16 data)
 		case 0x0004:
 		case 0x0006:
 			*((UINT16*)(DrvVidRAM + ((tileram_offs & 0x3fff) * 4) + (address & 2))) = BURN_ENDIAN_SWAP_INT16(data);
+			layer_pri_dirty[(tileram_offs >> 12) & 3] = 1;
 		return;
 
 		case 0x0010:
@@ -2260,6 +2264,7 @@ static void toaplan1YM3812IrqHandler(INT32, INT32 nStatus)
 static INT32 DrvDoReset()
 {
 	memset (AllRam, 0, RamEnd - AllRam);
+	layer_pri_dirty[0] = layer_pri_dirty[1] = layer_pri_dirty[2] = layer_pri_dirty[3] = 1;
 
 	SekOpen(0);
 	SekReset();
@@ -2927,18 +2932,37 @@ static INT32 RallybikDraw()
 	for (INT32 i = 0; i < 4; i++) {
 		GenericTilemapSetScrollX(i, (scroll[0+i*2] >> 7) - tiles_offsets_x);
 		GenericTilemapSetScrollY(i, (scroll[1+i*2] >> 7) - tiles_offsets_y);
+		if (layer_pri_dirty[i]) {
+			const UINT16 *ram = (const UINT16*)(DrvVidRAM + (i * 0x4000));
+			UINT16 mask = 0;
+			for (INT32 offs = 0; offs < 4096; offs++) {
+				UINT16 code = BURN_ENDIAN_SWAP_INT16(ram[offs * 2 + 1]);
+				if ((code & 0x8000) || DrvTransTable[code]) continue;
+				UINT16 attr = BURN_ENDIAN_SWAP_INT16(ram[offs * 2 + 0]);
+				mask |= (UINT16)(1u << (attr >> 12));
+			}
+			layer_pri_mask[i] = mask;
+			layer_pri_dirty[i] = 0;
+		}
 	}
 
 	BurnTransferClear();
 
 	if (nBurnLayer & 8) GenericTilemapDraw(0, pTransDraw, TMAP_FORCEOPAQUE);
 
+	UINT16 combined_mask = ((nBurnLayer & 1) ? layer_pri_mask[3] : 0) |
+	                       ((nBurnLayer & 2) ? layer_pri_mask[2] : 0) |
+	                       ((nBurnLayer & 4) ? layer_pri_mask[1] : 0) |
+	                       ((nBurnLayer & 8) ? layer_pri_mask[0] : 0);
+
 	for (INT32 priority = 1; priority < 16; priority++)
 	{
-		if (nBurnLayer & 1) GenericTilemapDraw(3, pTransDraw, TMAP_SET_GROUP(priority)|priority);
-		if (nBurnLayer & 2) GenericTilemapDraw(2, pTransDraw, TMAP_SET_GROUP(priority)|priority);
-		if (nBurnLayer & 4) GenericTilemapDraw(1, pTransDraw, TMAP_SET_GROUP(priority)|priority);
-		if (nBurnLayer & 8) GenericTilemapDraw(0, pTransDraw, TMAP_SET_GROUP(priority)|priority);
+		UINT16 pbit = (UINT16)(1u << priority);
+		if (!(combined_mask & pbit)) continue;
+		if ((nBurnLayer & 1) && (layer_pri_mask[3] & pbit)) GenericTilemapDraw(3, pTransDraw, TMAP_SET_GROUP(priority)|priority);
+		if ((nBurnLayer & 2) && (layer_pri_mask[2] & pbit)) GenericTilemapDraw(2, pTransDraw, TMAP_SET_GROUP(priority)|priority);
+		if ((nBurnLayer & 4) && (layer_pri_mask[1] & pbit)) GenericTilemapDraw(1, pTransDraw, TMAP_SET_GROUP(priority)|priority);
+		if ((nBurnLayer & 8) && (layer_pri_mask[0] & pbit)) GenericTilemapDraw(0, pTransDraw, TMAP_SET_GROUP(priority)|priority);
 	}
 
 	rallybik_draw_sprites();
@@ -2951,93 +2975,48 @@ static INT32 RallybikDraw()
 static void toaplan1_draw_sprite_custom(UINT32 code, UINT32 color, INT32 flipx, INT32 flipy, INT32 sx, INT32 sy, INT32 priority)
 {
 	sy -= sprite_y_adjust;
+	if (sx >= nScreenWidth || sy >= nScreenHeight || sx + 8 <= 0 || sy + 8 <= 0)
+		return;
 
-	INT32 pal_base = 0x400 + (color & 0x3f) * 0x10;
-	UINT8 *source_base = DrvGfxROM1 + (code * 0x40);
-	UINT8 *priority_bitmap = pPrioDraw;
+	const UINT16 pal_base = (UINT16)(0x400 + (color & 0x3f) * 0x10);
+	const UINT8 *source_base = DrvGfxROM1 + (code * 0x40);
+	const INT32 w = nScreenWidth;
 
-	int sprite_screen_height = ((1<<16)*8+0x8000)>>16;
-	int sprite_screen_width = ((1<<16)*8+0x8000)>>16;
+	const INT32 x0 = (sx < 0) ? -sx : 0;
+	const INT32 x1 = (sx + 8 > w) ? (w - sx) : 8;
+	const INT32 y0 = (sy < 0) ? -sy : 0;
+	const INT32 y1 = (sy + 8 > nScreenHeight) ? (nScreenHeight - sy) : 8;
 
-	if (sprite_screen_width && sprite_screen_height)
+	for (INT32 iy = y0; iy < y1; iy++)
 	{
-		int dx = (8<<16)/sprite_screen_width;
-		int dy = (8<<16)/sprite_screen_height;
+		const UINT8 *src = source_base + ((flipy ? (7 - iy) : iy) << 3);
+		UINT16 *dest = pTransDraw + ((sy + iy) * w) + sx;
+		UINT8 *pri = pPrioDraw + ((sy + iy) * w) + sx;
 
-		int ex = sx+sprite_screen_width;
-		int ey = sy+sprite_screen_height;
-
-		int x_index_base;
-		int y_index;
-
-		if( flipx )
+		if (!flipx)
 		{
-			x_index_base = (sprite_screen_width-1)*dx;
-			dx = -dx;
-		}
-		else
-		{
-			x_index_base = 0;
-		}
-
-		if( flipy )
-		{
-			y_index = (sprite_screen_height-1)*dy;
-			dy = -dy;
-		}
-		else
-		{
-			y_index = 0;
-		}
-
-		if( sx < 0/*clip.min_x*/)
-		{
-			int pixels = 0-sx; //clip.min_x-sx;
-			sx += pixels;
-			x_index_base += pixels*dx;
-		}
-
-		if( sy < 0/*clip.min_y*/)
-		{
-			int pixels = 0-sy; //clip.min_y-sy;
-			sy += pixels;
-			y_index += pixels*dy;
-		}
-
-		if( ex > nScreenWidth/*clip.max_x+1*/)
-		{
-			int pixels = ex-nScreenWidth; //clip.max_x-1;
-			ex -= pixels;
-		}
-
-		if( ey > nScreenHeight/*clip.max_y+1*/)
-		{
-			int pixels = ey-nScreenHeight; //clip.max_y-1;
-			ey -= pixels;
-		}
-
-		if( ex>sx )
-		{
-			for(INT32 y=sy; y<ey; y++ )
+			for (INT32 ix = x0; ix < x1; ix++)
 			{
-				const UINT8 *source = source_base + (y_index>>16) * 8;
-				UINT16 *dest = pTransDraw + (y * nScreenWidth);
-				uint8_t *pri = priority_bitmap + (y * nScreenWidth);
-
-				int x_index = x_index_base;
-				for(INT32 x=sx; x<ex; x++ )
+				UINT8 c = src[ix];
+				if (c)
 				{
-					int c = source[x_index>>16];
-					if( c != 0 )
-					{
-						if (pri[x] < priority)
-							dest[x] = pal_base+c;
-						pri[x] = 0xff; // mark it "already drawn"
-					}
-					x_index += dx;
+					if (pri[ix] < priority)
+						dest[ix] = (UINT16)(pal_base + c);
+					pri[ix] = 0xff; // mark it "already drawn"
 				}
-
-				y_index += dy;
+			}
+		}
+		else
+		{
+			for (INT32 ix = x0; ix < x1; ix++)
+			{
+				UINT8 c = src[7 - ix];
+				if (c)
+				{
+					if (pri[ix] < priority)
+						dest[ix] = (UINT16)(pal_base + c);
+					pri[ix] = 0xff; // mark it "already drawn"
+				}
 			}
 		}
 	}
@@ -3064,6 +3043,7 @@ static void draw_sprites()
 			INT32 sizeram_ptr = (attrib >> 6) & 0x3f;
 			INT32 sprite_sizex = (BURN_ENDIAN_SWAP_INT16(size[sizeram_ptr])       & 0x0f) * 8;
 			INT32 sprite_sizey = ((BURN_ENDIAN_SWAP_INT16(size[sizeram_ptr]) >> 4) & 0x0f) * 8;
+			if (!sprite_sizex || !sprite_sizey) continue;
 
 			INT32 sx_base = (BURN_ENDIAN_SWAP_INT16(source[offs + 2]) >> 7) & 0x1ff;
 			INT32 sy_base = (BURN_ENDIAN_SWAP_INT16(source[offs + 3]) >> 7) & 0x1ff;
@@ -3107,18 +3087,37 @@ static INT32 DrvDraw()
 	for (INT32 i = 0; i < 4; i++) {
 		GenericTilemapSetScrollX(i, (scroll[0+i*2] >> 7) - tiles_offsets_x);
 		GenericTilemapSetScrollY(i, (scroll[1+i*2] >> 7) - tiles_offsets_y);
+		if (layer_pri_dirty[i]) {
+			const UINT16 *ram = (const UINT16*)(DrvVidRAM + (i * 0x4000));
+			UINT16 mask = 0;
+			for (INT32 offs = 0; offs < 4096; offs++) {
+				UINT16 code = BURN_ENDIAN_SWAP_INT16(ram[offs * 2 + 1]);
+				if ((code & 0x8000) || DrvTransTable[code]) continue;
+				UINT16 attr = BURN_ENDIAN_SWAP_INT16(ram[offs * 2 + 0]);
+				mask |= (UINT16)(1u << (attr >> 12));
+			}
+			layer_pri_mask[i] = mask;
+			layer_pri_dirty[i] = 0;
+		}
 	}
 
 	BurnTransferClear();
 
 	if (nBurnLayer & 8) GenericTilemapDraw(0, pTransDraw, TMAP_FORCEOPAQUE);
 
+	UINT16 combined_mask = ((nBurnLayer & 1) ? layer_pri_mask[3] : 0) |
+	                       ((nBurnLayer & 2) ? layer_pri_mask[2] : 0) |
+	                       ((nBurnLayer & 4) ? layer_pri_mask[1] : 0) |
+	                       ((nBurnLayer & 8) ? layer_pri_mask[0] : 0);
+
 	for (INT32 priority = 1; priority < 16; priority++)
 	{
-		if (nBurnLayer & 1) GenericTilemapDraw(3, pTransDraw, TMAP_SET_GROUP(priority)|priority);
-		if (nBurnLayer & 2) GenericTilemapDraw(2, pTransDraw, TMAP_SET_GROUP(priority)|priority);
-		if (nBurnLayer & 4) GenericTilemapDraw(1, pTransDraw, TMAP_SET_GROUP(priority)|priority);
-		if (nBurnLayer & 8) GenericTilemapDraw(0, pTransDraw, TMAP_SET_GROUP(priority)|priority);
+		UINT16 pbit = (UINT16)(1u << priority);
+		if (!(combined_mask & pbit)) continue;
+		if ((nBurnLayer & 1) && (layer_pri_mask[3] & pbit)) GenericTilemapDraw(3, pTransDraw, TMAP_SET_GROUP(priority)|priority);
+		if ((nBurnLayer & 2) && (layer_pri_mask[2] & pbit)) GenericTilemapDraw(2, pTransDraw, TMAP_SET_GROUP(priority)|priority);
+		if ((nBurnLayer & 4) && (layer_pri_mask[1] & pbit)) GenericTilemapDraw(1, pTransDraw, TMAP_SET_GROUP(priority)|priority);
+		if ((nBurnLayer & 8) && (layer_pri_mask[0] & pbit)) GenericTilemapDraw(0, pTransDraw, TMAP_SET_GROUP(priority)|priority);
 	}
 
 	draw_sprites();
@@ -3249,6 +3248,10 @@ static INT32 DrvScan(INT32 nAction, INT32 *pnMin)
 		}
 
 		SCAN_VAR(nCyclesExtra);
+
+		if (nAction & ACB_WRITE) {
+			layer_pri_dirty[0] = layer_pri_dirty[1] = layer_pri_dirty[2] = layer_pri_dirty[3] = 1;
+		}
 	}
 
 	return 0;
