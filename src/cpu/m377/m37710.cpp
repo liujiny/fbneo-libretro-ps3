@@ -59,7 +59,8 @@
 #define M37710_DEBUG    (0) // enables verbose logging for peripherals, etc.
 
 // forwards
-static void m37710_clock_timers(INT32 clkcnt);
+static void m37710_flush_timers();
+static void m37710_update_timer_next();
 static void m37710i_interrupt_software(UINT32 vector);
 static void m37710i_set_execution_mode(UINT32 mode);
 static void m37710_set_irq_line(int line, int state);
@@ -82,13 +83,15 @@ void m37710i_set_reg_p(UINT32 value);
 // Can be mapped externally using M377MapMemory():
 // Internal ROM resides @ 0x00c000 - 0x00ffff
 
-#define page_size	0x80
-#define page_mask	0x7f
+#define page_size	0x1000
+#define page_mask	0xfff
+#define page_shift	12
 #define address_mask 0xffffff
 
 static UINT8 **mem[3];
 static UINT8 *mem_flags;
 static UINT8 *internal_ram = NULL;
+static UINT32 internal_ram_end = 0x280;
 
 #define MEM_ENDISWAP    1  // mem_flags
 
@@ -132,12 +135,14 @@ void M377SetReadWordHandler(UINT16 (*read)(UINT32))
 
 void M377MapMemory(UINT8 *ptr, UINT32 start, UINT32 end, UINT32 flags)
 {
-	for (UINT32 i = start; i < end; i+= page_size)
+	if (start < 0x1000) return;
+	for (UINT32 i = start; i < end; i += page_size)
 	{
-		if (flags & 1) mem[0][i/page_size] = (ptr == NULL) ? NULL : (ptr + (i - start));
-		if (flags & 2) mem[1][i/page_size] = (ptr == NULL) ? NULL : (ptr + (i - start));
-		if (flags & 4) mem[2][i/page_size] = (ptr == NULL) ? NULL : (ptr + (i - start));
-		mem_flags[i/page_size] = (flags & 0x8000) ? MEM_ENDISWAP : 0;
+		UINT32 pg = i >> page_shift;
+		if (flags & 1) mem[0][pg] = (ptr == NULL) ? NULL : (ptr + (i - start));
+		if (flags & 2) mem[1][pg] = (ptr == NULL) ? NULL : (ptr + (i - start));
+		if (flags & 4) mem[2][pg] = (ptr == NULL) ? NULL : (ptr + (i - start));
+		mem_flags[pg] = (flags & 0x8000) ? MEM_ENDISWAP : 0;
 	}
 }
 
@@ -163,15 +168,23 @@ static UINT16 program_read_word_16le(UINT32 a)
 {
 	a &= address_mask;
 
-	// Internal Registers
-	if (a < 0x80) {
-		UINT16 ret;
-		ret  = (m37710_internal_r(a + 0) << 0) & 0x00ff;
-		ret |= (m37710_internal_r(a + 1) << 8) & 0xff00;
-		return ret;
+	// Internal Registers & Internal RAM (direct fast path; avoids 3 MiB page table)
+	if (a < internal_ram_end) {
+		if (a < 0x80) {
+			UINT16 ret;
+			ret  = (m37710_internal_r(a + 0) << 0) & 0x00ff;
+			ret |= (m37710_internal_r(a + 1) << 8) & 0xff00;
+			return ret;
+		}
+		if (a + 1 < internal_ram_end) {
+			UINT32 off = a - 0x80;
+			return (UINT16)(internal_ram[off] | (internal_ram[off + 1] << 8));
+		}
+		return (UINT16)(internal_ram[a - 0x80] | (M377ReadByte(a + 1) << 8));
 	}
 
-	UINT8 *p = mem[0][a / page_size];
+	UINT32 pg = a >> page_shift;
+	UINT8 *p = mem[0][pg];
 
 	if (p) {
 		if (a & 1) { // not word-aligned, let M377ReadByte() handle the ENDI swapping
@@ -181,7 +194,7 @@ static UINT16 program_read_word_16le(UINT32 a)
 			return rv;
 		}
 
-		UINT8 flag = mem_flags[a / page_size];
+		UINT8 flag = mem_flags[pg];
 
 		UINT16 *z = (UINT16*)(p + (a & page_mask));
 #ifdef LOG_MEM
@@ -191,7 +204,6 @@ static UINT16 program_read_word_16le(UINT32 a)
 #ifdef LSB_FIRST
 		return (flag & MEM_ENDISWAP) ? ENDISWAP16(*z) : *z;
 #else
-		//printf("C 0x%x - flag: %d\n", (flag & MEM_ENDISWAP) ? *z : BURN_ENDIAN_SWAP_INT16(*z), flag);
 		return (flag & MEM_ENDISWAP) ? *z : BURN_ENDIAN_SWAP_INT16(*z);
 #endif
 	}
@@ -210,19 +222,22 @@ static UINT8 program_read_byte_16le(UINT32 a)
 {
 	a &= address_mask;
 
-	// Internal Registers
-	if (a < 0x80) {
-		return m37710_internal_r(a);
+	// Internal Registers & Internal RAM
+	if (a < internal_ram_end) {
+		if (a < 0x80)
+			return m37710_internal_r(a);
+		return internal_ram[a - 0x80];
 	}
 
 #ifdef LOG_MEM
 	bprintf (0, _T("PRB: %6.6x\n"), a);
 #endif
 
-	if (mem[0][a / page_size]) {
-		UINT8 flag = mem_flags[a / page_size] & MEM_ENDISWAP;
-
-		return mem[0][a / page_size][(a ^ flag) & page_mask];
+	UINT32 pg = a >> page_shift;
+	UINT8 *p = mem[0][pg];
+	if (p) {
+		UINT8 flag = mem_flags[pg] & MEM_ENDISWAP;
+		return p[(a ^ flag) & page_mask];
 	}
 
 	if (M377_read8) {
@@ -236,10 +251,21 @@ static void program_write_word_16le(UINT32 a, UINT16 d)
 {
 	a &= address_mask;
 
-	// Internal Registers
-	if (a < 0x80) {
-		m37710_internal_w(a + 0, (d >> 0) & 0xff);
-		m37710_internal_w(a + 1, (d >> 8) & 0xff);
+	// Internal Registers & Internal RAM
+	if (a < internal_ram_end) {
+		if (a < 0x80) {
+			m37710_internal_w(a + 0, (d >> 0) & 0xff);
+			m37710_internal_w(a + 1, (d >> 8) & 0xff);
+			return;
+		}
+		if (a + 1 < internal_ram_end) {
+			UINT32 off = a - 0x80;
+			internal_ram[off + 0] = (UINT8)(d & 0xff);
+			internal_ram[off + 1] = (UINT8)(d >> 8);
+			return;
+		}
+		internal_ram[a - 0x80] = (UINT8)(d & 0xff);
+		M377WriteByte(a + 1, (UINT8)(d >> 8));
 		return;
 	}
 
@@ -247,7 +273,8 @@ static void program_write_word_16le(UINT32 a, UINT16 d)
 	bprintf (0, _T("PWW: %6.6x %4.4x\n"), a,d);
 #endif
 
-	UINT8 *p = mem[1][a / page_size];
+	UINT32 pg = a >> page_shift;
+	UINT8 *p = mem[1][pg];
 
 	if (p) {
 		if (a & 1) {
@@ -255,7 +282,7 @@ static void program_write_word_16le(UINT32 a, UINT16 d)
 			M377WriteByte(a + 1, (d >> 8) & 0xff);
 			return;
 		}
-		UINT8 flag = mem_flags[a / page_size];
+		UINT8 flag = mem_flags[pg];
 		UINT16 *z = (UINT16*)(p + (a & page_mask));
 #ifdef LSB_FIRST
 		*z = (flag & MEM_ENDISWAP) ? ENDISWAP16(d) : d;
@@ -275,9 +302,13 @@ static void program_write_byte_16le(UINT32 a, UINT8 d)
 {
 	a &= address_mask;
 
-	// Internal Registers
-	if (a < 0x80) {
-		m37710_internal_w(a, d);
+	// Internal Registers & Internal RAM
+	if (a < internal_ram_end) {
+		if (a < 0x80) {
+			m37710_internal_w(a, d);
+			return;
+		}
+		internal_ram[a - 0x80] = d;
 		return;
 	}
 
@@ -285,9 +316,11 @@ static void program_write_byte_16le(UINT32 a, UINT8 d)
 	bprintf (0, _T("PWB: %6.6x %2.2x\n"), a,d);
 #endif
 
-	if (mem[1][a / page_size]) {
-		UINT8 flag = mem_flags[a / page_size] & MEM_ENDISWAP;
-		mem[1][a / page_size][(a ^ flag) & page_mask] = d;
+	UINT32 pg = a >> page_shift;
+	UINT8 *p = mem[1][pg];
+	if (p) {
+		UINT8 flag = mem_flags[pg] & MEM_ENDISWAP;
+		p[(a ^ flag) & page_mask] = d;
 		return;
 	}
 
@@ -401,6 +434,23 @@ struct m377_struct {
 };
 
 static m377_struct m377; // cpu!
+static INT32 m377_timer_pending = 0;
+static INT32 m377_timer_next = 0x7fffffff;
+static INT32 m377_c75_idle_skip = 0;
+
+void M377SetC75IdleSkip(INT32 enable)
+{
+	m377_c75_idle_skip = enable ? 1 : 0;
+}
+
+static inline void m37710_clock_timers(INT32 clkcnt)
+{
+	if (clkcnt <= 0 || m377_timer_next == 0x7fffffff)
+		return;
+	m377_timer_pending += clkcnt;
+	if (m377_timer_pending >= m377_timer_next)
+		m37710_flush_timers();
+}
 
 // Statics
 typedef void (*opcode_func)();
@@ -965,6 +1015,7 @@ static void m37710_internal_w(int offset, UINT8 data)
 			break;
 
 		case 0x1e: // adc timer
+			m37710_flush_timers();
 			if (data & 0x40 && ~prevdata & 0x40) {
 				m377.timers[8] = 0x72 * ((data & 0x80) ? 2 : 4);
 				if (data & 0x10) {
@@ -973,15 +1024,18 @@ static void m37710_internal_w(int offset, UINT8 data)
 			} else if (~data & 0x40) {
 				m377.timers[8] = -1; // adc timer OFF
 			}
+			m37710_update_timer_next();
 			break;
 
 
 		case 0x40:  // count start
+			m37710_flush_timers();
 			for (i = 0; i < 8; i++)
 			{
 				if ((data & (1<<i)) && !(prevdata & (1<<i)))
 					m37710_recalc_timer(i);
 			}
+			m37710_update_timer_next();
 			break;
 
 		// internal interrupt control
@@ -1258,6 +1312,8 @@ void M377Reset()
 		m377.timers[i] = -1;
 		m377.reload[i] = -1;
 	}
+	m377_timer_pending = 0;
+	m377_timer_next = 0x7fffffff;
 
 	/* Start the CPU */
 	CPU_STOPPED = 0;
@@ -1332,23 +1388,53 @@ void M377Reset()
 	REG_PC = m37710_read_16(0xfffe);
 }
 
-static void m37710_clock_timers(INT32 clkcnt)
+static void m37710_update_timer_next()
 {
-	for (INT32 c = 0; c < clkcnt; c++) {
+	INT32 min_t = 0x7fffffff;
+	for (INT32 i = 0; i < (8 + 1); i++) {
+		INT32 t = m377.timers[i];
+		if (t > 0 && t < min_t)
+			min_t = t;
+	}
+	m377_timer_next = min_t;
+}
+
+static void m37710_flush_timers()
+{
+	INT32 rem = m377_timer_pending;
+	if (rem <= 0)
+		return;
+	m377_timer_pending = 0;
+
+	while (rem > 0) {
+		INT32 step = m377_timer_next;
+		if (step == 0x7fffffff)
+			break;
+		if (step > rem)
+			step = rem;
+
+		INT32 next_min = 0x7fffffff;
 		for (INT32 i = 0; i < (8 + 1); i++) {
-			if (m377.timers[i] > 0) { // active
-				m377.timers[i]--;
-				if (m377.timers[i] <= 0) { // timer hits!
-					m377.timers[i] = -1; // disable this timer
-					//bprintf(0, _T("timer %x hits!\n"), i);
+			INT32 t = m377.timers[i];
+			if (t > 0) {
+				t -= step;
+				if (t <= 0) {
+					m377.timers[i] = -1;
 					if (i == 8) {
 						m37710_adc_cb();
 					} else {
 						m37710_timer_cb(i);
 					}
+					t = m377.timers[i];
+				} else {
+					m377.timers[i] = t;
 				}
+				if (t > 0 && t < next_min)
+					next_min = t;
 			}
 		}
+		m377_timer_next = next_min;
+		rem -= step;
 	}
 }
 
@@ -1398,9 +1484,11 @@ INT32 M377Run(INT32 cycles)
 	m377.ICount = cycles;
 	m377.segment_cycles = cycles;
 
-	m37710i_update_irqs();
+	if (LINE_IRQ) m37710i_update_irqs();
 
 	(*m_execute)(m377.ICount);
+
+	m37710_flush_timers();
 
 	cycles = cycles - m377.ICount;
 
@@ -1463,6 +1551,9 @@ void m37710_restore_state()
 {
 	// restore proper function pointers
 	m37710i_set_execution_mode((FLAG_M>>4) | (FLAG_X>>4));
+	internal_ram_end = (m377.subtype == M37710) ? 0x880 : 0x280;
+	m377_timer_pending = 0;
+	m37710_update_timer_next();
 }
 
 INT32 M377Scan(INT32 nAction)
@@ -1470,6 +1561,8 @@ INT32 M377Scan(INT32 nAction)
 	if ((nAction & ACB_DRIVER_DATA) == 0) {
 		return 1;
 	}
+
+	m37710_flush_timers();
 
 	ScanVar(internal_ram, (m377.subtype == M37710) ? 0x800 : 0x200, "M377xx Int.RAM");
 
@@ -1497,12 +1590,13 @@ void M377Init(INT32 cpunum, INT32 cputype)
 
 	switch (cputype) {
 		case M37702:
-			M377MapMemory(internal_ram, 0x80, 0x27f, MAP_RAM);
+			internal_ram_end = 0x280;
 			break;
 		case M37710:
-			M377MapMemory(internal_ram, 0x80, 0x87f, MAP_RAM);
+			internal_ram_end = 0x880;
 			break;
 		default:
+			internal_ram_end = 0x280;
 			bprintf(0, _T("M377Init(%d, %d): Invalid CPUtype (2nd parameter)!\n"), cpunum, cputype);
 	}
 
@@ -1516,12 +1610,16 @@ void M377Init(INT32 cpunum, INT32 cputype)
 		m377.timers[i] = -1;
 		m377.reload[i] = -1;
 	}
+	m377_timer_pending = 0;
+	m377_timer_next = 0x7fffffff;
+	m377_c75_idle_skip = 0;
 
 	CpuCheatRegister(0, &M377Config);
 }
 
 void M377Exit()
 {
+	m377_c75_idle_skip = 0;
 	for (INT32 i = 0; i < 3; i++) {
 		BurnFree(mem[i]);
 	}

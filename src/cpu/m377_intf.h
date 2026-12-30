@@ -30,6 +30,7 @@ INT32 M377TotalCycles();
 INT32 M377Run(INT32 cycles);
 INT32 M377Idle(INT32 cycles);
 void M377RunEnd();
+void M377SetC75IdleSkip(INT32 enable);
 void M377SetIRQLine(INT32 inputnum, INT32 state);
 INT32 M377GetActive();
 INT32 M377GetPC();

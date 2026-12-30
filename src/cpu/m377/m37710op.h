@@ -2527,7 +2527,23 @@ TABLE_FUNCTION(int, execute, (int clocks))
 		//extern int counter;
 		do
 		{
-			m37710i_update_irqs();
+			if (LINE_IRQ) m37710i_update_irqs();
+			if (m377_c75_idle_skip && !LINE_IRQ && !FLAG_I && REG_PB == 0 && REG_D == 0 && REG_PC == 0xc0f1 && internal_ram[5] == 0)
+			{
+				INT32 skip = CLOCKS;
+				if (m377_timer_next != 0x7fffffff)
+				{
+					INT32 until_t = m377_timer_next - m377_timer_pending;
+					if (until_t <= 0) until_t = 1;
+					if (skip > until_t) skip = until_t;
+				}
+				if (skip > 0)
+				{
+					CLOCKS -= skip;
+					m37710_clock_timers(skip);
+				}
+				continue;
+			}
 			REG_PPC = REG_PC;
 			//M37710_CALL_DEBUGGER(REG_PB | REG_PC);
 			REG_PC++;
