@@ -4112,19 +4112,147 @@ INT32 System16BAltRender()
 
 INT32 System16BRender()
 {
-	BurnTransferClear();
-
-	// clear sprite mixer buffer
-	memset(pSpriteBitmap, 0xff, nScreenHeight * nScreenWidth * sizeof(UINT16));
-
 	// tiles_generic priority mixer: mix-all
 	GenericTilesPRIMASK = 0xff;
 
 	if (!System16IgnoreVideoEnable) {
 		if (!System16VideoEnable) {
+			BurnTransferClear();
+			AltModeKludge = 0;
 			return 0;
 		}
 	}
+
+	if (!AltModeKludge && !Lockonph) {
+		/* Direct 320x224 tile/text/sprite/RGB565 fast path (shared with System 18) */
+		System18EnsureTileNz();
+		System16BUpdateTileValues();
+
+		if (BurnDrvGetHardwareCode() & HARDWARE_SEGA_DFJAIL) {
+			PhilkoCalcPalette();
+		} else {
+			System16CalcPalette();
+		}
+
+		if ((nBurnLayer & 7) == 7) {
+			System18RenderTileLayerDirect(1, S18_TILE_BG_COMBINED, 1, 2);
+		} else {
+			if (!(nBurnLayer & 1)) BurnTransferClear();
+			if (nBurnLayer & 1) System18RenderTileLayerDirect(1, S18_TILE_OPAQUE, 0, 0);
+			if ((nBurnLayer & 6) == 6) {
+				System18RenderTileLayerDirect(1, S18_TILE_TRANS_BOTH, 1, 2);
+			} else {
+				if (nBurnLayer & 2) System18RenderTileLayerDirect(1, S18_TILE_TRANS_PRI0, 1, 2);
+				if (nBurnLayer & 4) System18RenderTileLayerDirect(1, S18_TILE_TRANS_PRI1, 1, 2);
+			}
+		}
+
+		if ((nBurnLayer & 8) && (nSpriteEnable & 1)) {
+			System18RenderTileLayerDirect(0, S18_TILE_TRANS_BOTH, 2, 4);
+		} else {
+			if (nBurnLayer & 8)    System18RenderTileLayerDirect(0, S18_TILE_TRANS_PRI0, 2, 4);
+			if (nSpriteEnable & 1) System18RenderTileLayerDirect(0, S18_TILE_TRANS_PRI1, 2, 4);
+		}
+
+		if (nSpriteEnable & 6) {
+			System18RenderTextLayerFast((nSpriteEnable & 2) != 0, (nSpriteEnable & 4) != 0);
+		}
+
+		memset(s18_spr_row_dirty, 0, sizeof(s18_spr_row_dirty));
+		if (nSpriteEnable & 8) {
+			memset(pSpriteBitmap, 0xff, (size_t)(nScreenHeight * nScreenWidth) * sizeof(UINT16));
+			System18RenderSpriteLayer();
+		}
+
+		const INT32 palEntries = System16PaletteEntries;
+		const INT32 sprPalOff  = System16SpritePalOffset;
+		const INT32 w = nScreenWidth;
+		const INT32 h = nScreenHeight;
+
+		if (System16SpriteYOffset == 0 && nBurnBpp == 2 && pBurnDraw != NULL && w == 320) {
+			const UINT32 *pal = System16Palette;
+			pBurnDrvPalette = System16Palette;
+			UINT8 *pOutRow = pBurnDraw;
+
+			for (INT32 y = 0; y < h; y++, pOutRow += nBurnPitch) {
+				const UINT16 *pSrc = pTransDraw + (y * 320);
+				UINT16 *pOut = (UINT16 *)pOutRow;
+
+				if (!s18_spr_row_dirty[y]) {
+					for (INT32 x = 0; x < 320; x += 4) {
+						pOut[x + 0] = (UINT16)pal[pSrc[x + 0]];
+						pOut[x + 1] = (UINT16)pal[pSrc[x + 1]];
+						pOut[x + 2] = (UINT16)pal[pSrc[x + 2]];
+						pOut[x + 3] = (UINT16)pal[pSrc[x + 3]];
+					}
+					continue;
+				}
+
+				const UINT16 *pPixel = pSpriteBitmap + (y * 320);
+				const UINT8  *pPri   = pPrioDraw     + (y * 320);
+				const UINT64 *pPix64 = (const UINT64 *)pPixel;
+				const bool aligned64 = (((uintptr_t)pPixel) & 7u) == 0;
+
+				for (INT32 x = 0; x < 320; x += 4) {
+					if (aligned64 && pPix64[x >> 2] == 0xffffffffffffffffULL) {
+						pOut[x + 0] = (UINT16)pal[pSrc[x + 0]];
+						pOut[x + 1] = (UINT16)pal[pSrc[x + 1]];
+						pOut[x + 2] = (UINT16)pal[pSrc[x + 2]];
+						pOut[x + 3] = (UINT16)pal[pSrc[x + 3]];
+						continue;
+					}
+					for (INT32 k = 0; k < 4; k++) {
+						INT32 cx = x + k;
+						UINT16 idx = pSrc[cx];
+						UINT16 pix = pPixel[cx];
+						if (pix != 0xffff) {
+							INT32 pri = (pix >> 10) & 3;
+							if ((1 << pri) > pPri[cx]) {
+								if ((pix & 0x3f0) == 0x3f0) {
+									idx = (UINT16)(idx + palEntries);
+								} else {
+									idx = (UINT16)((pix & 0x3ff) | sprPalOff);
+								}
+							}
+						}
+						pOut[cx] = (UINT16)pal[idx];
+					}
+				}
+			}
+		} else {
+			for (INT32 y = System16SpriteYOffset; y < (h - System16SpriteYOffset); y++) {
+				INT32 sy = y - System16SpriteYOffset;
+				if (!s18_spr_row_dirty[sy]) continue;
+				const UINT16 *pPixel = pSpriteBitmap + (sy * 320);
+				const UINT8  *pPri   = pPrioDraw     + (y * w);
+				UINT16 *pDest        = pTransDraw    + (y * 320);
+
+				for (INT32 x = 0; x < w; x++) {
+					UINT16 pix = pPixel[x];
+					if (pix != 0xffff) {
+						INT32 pri = (pix >> 10) & 3;
+						if ((1 << pri) > pPri[x]) {
+							if ((pix & 0x3f0) == 0x3f0) {
+								pDest[x] = (UINT16)(pDest[x] + palEntries);
+							} else {
+								pDest[x] = (UINT16)((pix & 0x3ff) | sprPalOff);
+							}
+						}
+					}
+				}
+			}
+			BurnTransferCopy(System16Palette);
+		}
+
+		AltModeKludge = 0;
+		return 0;
+	}
+
+	BurnTransferClear();
+
+	// clear sprite mixer buffer
+	memset(pSpriteBitmap, 0xff, nScreenHeight * nScreenWidth * sizeof(UINT16));
+
 	System16BUpdateTileValues();
 
 	if (AltModeKludge) {
