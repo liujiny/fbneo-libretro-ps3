@@ -45,8 +45,9 @@ static UINT8 DrvRecalc;
 static UINT8 *SpritePrio;
 static UINT16 *SpriteBitmap;
 
-static INT32 *roz_dirty_tile; // 0x10000
-static UINT16 *roz_bitmap; // (256 * 8) * (256 * 8)
+static bool DrvIsNB2 = false;
+static UINT32 DrvGfxSize[6];
+static UINT32 DrvSndSize;
 
 static INT32 min_y, min_x, max_x, max_y;
 static void (*c123_tile_callback)(INT32 *tile, INT32 *mask) = NULL;
@@ -754,7 +755,7 @@ static UINT8 mcu_read_port(UINT32 address)
 
 static void ResetRozDirty()
 {
-	memset(roz_dirty_tile, 0xff, 256 * 256 * sizeof(INT32));
+	/* ROZ tiles are sampled directly via c169_roz_init_tiled(); no 32 MiB cache bitmap needed. */
 }
 
 static INT32 DrvDoReset(INT32 clear_mem)
@@ -790,22 +791,67 @@ static INT32 DrvDoReset(INT32 clear_mem)
 	return 0;
 }
 
+static void DrvCalcRomSizes(bool is_nb2)
+{
+	char* pRomName;
+	struct BurnRomInfo ri;
+
+	DrvIsNB2 = is_nb2;
+	memset(DrvGfxSize, 0, sizeof(DrvGfxSize));
+	DrvSndSize = 0;
+
+	for (INT32 i = 0; !BurnDrvGetRomName(&pRomName, i, 0); i++) {
+		BurnDrvGetRomInfo(&ri, i);
+
+		if ((ri.nType & BRF_PRG) && (ri.nType & 0xf) == 1) {
+			i++;
+			continue;
+		}
+		if ((ri.nType & BRF_GRA) && (ri.nType & 0xf) == 1) {
+			/* C355 16x16 sprites load directly into DrvGfxROM[3] (bit-identical to GfxDecode) */
+			DrvGfxSize[3] += ri.nLen * 2;
+			i++;
+			continue;
+		}
+		if ((ri.nType & BRF_SND) && (ri.nType & 0xf) == 1) {
+			DrvSndSize += ri.nLen;
+			continue;
+		}
+		if ((ri.nType & BRF_GRA) && (ri.nType & 0xf) > 1) {
+			INT32 idx = (ri.nType & 0xf) - 1;
+			if (idx >= 0 && idx < 6) {
+				DrvGfxSize[idx] += ri.nLen;
+			}
+			continue;
+		}
+	}
+
+	/* Ensure non-zero minimum sizes for active ROM regions */
+	if (DrvGfxSize[1] < 0x1000) DrvGfxSize[1] = 0x1000;
+	if (DrvGfxSize[2] < 0x1000) DrvGfxSize[2] = 0x1000;
+	if (DrvGfxSize[3] < 0x1000) DrvGfxSize[3] = 0x1000;
+	if (DrvSndSize < 0x1000)    DrvSndSize    = 0x1000;
+}
+
 static INT32 MemIndex()
 {
 	UINT8 *Next; Next = AllMem;
 
-	Drv68KROM		= Next; Next += 0x200000;
+	Drv68KROM		= Next; Next += DrvIsNB2 ? 0x200000 : 0x100000;
 	DrvMCUROM		= Next; Next += 0x004000;
 	DrvMCUData		= Next; Next += 0x080000;
 
-	DrvGfxROM[0]	= Next; Next += 0x2000000; // sprite 32x32
-	DrvGfxROM[1]	= Next; Next += 0x1000000;
-	DrvGfxROM[2]	= Next; Next += 0x1000000;
-	DrvGfxROM[3]	= Next; Next += 0x2000000; // sprite 16x16
-	DrvGfxROM[4]	= Next; Next += 0x1000000; // roz
-	DrvGfxROM[5]	= Next; Next += 0x1000000; // roz mask
+	/* DrvGfxROM[0] (32x32 sprites) is never used (c355 always draws 16x16 from DrvGfxROM[3]).
+	 * Size each ROM buffer to the active game's actual ROM footprint so NB-1/NB-2 fit
+	 * cleanly inside PS3's 64 MiB cached XDR pool (~26 MiB NB-1, ~40 MiB NB-2). */
+	DrvGfxROM[0]	= NULL;
+	DrvGfxROM[1]	= Next; Next += DrvGfxSize[1]; // C123 tiles
+	DrvGfxROM[2]	= Next; Next += DrvGfxSize[2]; // C123 tile mask
+	DrvGfxROM[3]	= Next; Next += DrvGfxSize[3]; // C355 16x16 sprites
+	DrvGfxROM[4]	= DrvGfxSize[4] ? Next : NULL; Next += DrvGfxSize[4]; // C169 ROZ tiles (NB-2 only)
+	DrvGfxROM[5]	= DrvGfxSize[5] ? Next : NULL; Next += DrvGfxSize[5]; // C169 ROZ mask (NB-2 only)
 
-	DrvSndROM		= Next; Next += 0x1000000;
+	DrvSndROM		= Next; Next += DrvSndSize;
 
 	DrvNVRAM		= Next; Next += 0x000800;
 
@@ -840,35 +886,9 @@ static INT32 MemIndex()
 	RamEnd			= Next;
 
 	SpritePrio		= Next; Next += 512 * 512;
-	SpriteBitmap    = (UINT16*)Next; Next += 512 * 512 * sizeof(UINT32);
-	roz_dirty_tile	= (INT32*)Next; Next += 256 * 256 * sizeof(INT32);
-	roz_bitmap		= (UINT16*)Next; Next += ((256 * 16) * (256 * 16) * sizeof(UINT16));
+	SpriteBitmap    = (UINT16*)Next; Next += 512 * 512 * sizeof(UINT16);
 
 	MemEnd			= Next;
-
-	return 0;
-}
-
-static INT32 DrvGfxDecode()
-{
-	INT32 Plane[8] = { STEP8(0,1) };
-	INT32 XOffs[16] = { STEP16(0,8) };
-	INT32 YOffs[16] = { STEP16(0,128) };
-
-	UINT8 *tmp = (UINT8*)BurnMalloc(0x1400000);
-	if (tmp == NULL) {
-		return 1;
-	}
-
-	memcpy (tmp, DrvGfxROM[0], 0x1400000);
-
-	GfxDecode(0x14000, 8, 16, 16, Plane, XOffs, YOffs, 0x800, tmp, DrvGfxROM[3]);
-
-	BurnFree(tmp);
-
-	for (INT32 i = 0; i < 0x1400000; i++) { // MAKE 16X16->32X32
-		DrvGfxROM[0][i] = DrvGfxROM[3][(i & 0xfffe0f) | ((i & 0x100) >> 4) | ((i & 0xf0) << 1)];
-	}
 
 	return 0;
 }
@@ -878,7 +898,7 @@ static INT32 DrvLoadRoms(bool bLoad)
 	char* pRomName;
 	struct BurnRomInfo ri;
 	UINT8 *pLoad[4] = { Drv68KROM, DrvMCUROM, DrvMCUData, Drv68KROM + 0x100000 };
-	UINT8 *gLoad[6] = { DrvGfxROM[0], DrvGfxROM[1], DrvGfxROM[2], DrvGfxROM[3], DrvGfxROM[4], DrvGfxROM[5] };
+	UINT8 *gLoad[6] = { DrvGfxROM[3], DrvGfxROM[1], DrvGfxROM[2], DrvGfxROM[3], DrvGfxROM[4], DrvGfxROM[5] };
 	UINT8 *sLoad[1] = { DrvSndROM };
 
 	for (INT32 i = 0; !BurnDrvGetRomName(&pRomName, i, 0); i++) {
@@ -895,11 +915,14 @@ static INT32 DrvLoadRoms(bool bLoad)
 		}
 
 		if ((ri.nType & BRF_GRA) && (ri.nType & 0xf) == 1) {
+			/* Load C355 8bpp sprites directly into DrvGfxROM[3]; the previous
+			 * GfxDecode with Plane=STEP8(0,1), XOffs=STEP16(0,8), YOffs=STEP16(0,128)
+			 * was a bit-for-bit identity copy requiring a 20 MiB temp buffer. */
 			if (bLoad) {
-				if (BurnLoadRomExt(gLoad[(ri.nType & 0xf) - 1] + 0x0000000, i+0, 4, LD_GROUP(2))) return 1;
-				if (BurnLoadRomExt(gLoad[(ri.nType & 0xf) - 1] + 0x0000002, i+1, 4, LD_GROUP(2))) return 1;
+				if (BurnLoadRomExt(gLoad[0] + 0x0000000, i+0, 4, LD_GROUP(2))) return 1;
+				if (BurnLoadRomExt(gLoad[0] + 0x0000002, i+1, 4, LD_GROUP(2))) return 1;
 			}
-			gLoad[(ri.nType & 0xf) - 1] += ri.nLen * 2;
+			gLoad[0] += ri.nLen * 2;
 			i++;
 			continue;
 		}
@@ -938,8 +961,6 @@ static INT32 DrvLoadRoms(bool bLoad)
 		}
 	}
 
-	if (bLoad) DrvGfxDecode();
-
 	return 0;
 }
 
@@ -958,7 +979,7 @@ static void common_mcu_init()
 	M377SetReadWordHandler(mcu_read_word);
 	M377Close();
 
-	c352_init(48384000 / 2, 288, DrvSndROM, 0x1000000, 0);
+	c352_init(48384000 / 2, 288, DrvSndROM, DrvSndSize, 0);
 	c352_set_sync(M377TotalCycles, (16128000 / 2));
 }
 
@@ -1019,6 +1040,7 @@ static void b1_tile_bank_callback(INT32 *tile, INT32 *mask)
 
 static INT32 b1_common_init()
 {
+	DrvCalcRomSizes(false);
 	BurnAllocMemIndex();
 
 	if (DrvLoadRoms(true)) return 1;
@@ -1057,6 +1079,7 @@ static INT32 b1_common_init()
 
 static INT32 b2_common_init()
 {
+	DrvCalcRomSizes(true);
 	BurnAllocMemIndex();
 
 	if (DrvLoadRoms(true)) return 1;
@@ -1090,7 +1113,10 @@ static INT32 b2_common_init()
 	common_mcu_init();
 
 	GenericTilesInit();
-	c169_roz_init(DrvRozRAM, DrvRozCtrl, roz_bitmap);
+	c169_roz_init_tiled(DrvRozRAM, DrvRozCtrl,
+		DrvGfxROM[4], DrvGfxSize[4],
+		DrvGfxROM[5], DrvGfxSize[5],
+		roz_tile_callback);
 
 	DrvDoReset(1);
 
@@ -1244,16 +1270,8 @@ static INT32 OutfxiesjaInit()
 	roz_tile_callback = machbrkr_roz_tile_callback;
 
 	INT32 rc = b2_common_init();
-	if (!rc) { // shuffle soundrom (c352)
-		UINT8 *tmp = (UINT8*)BurnMalloc(0x1000000);
-		memcpy(tmp, DrvSndROM, 0x400000);
-
-		memcpy(DrvSndROM + 0x000000, tmp + 0x000000, 0x200000);
-		memcpy(DrvSndROM + 0x400000, tmp + 0x000000, 0x200000);
-		memcpy(DrvSndROM + 0x800000, tmp + 0x200000, 0x200000);
-		memcpy(DrvSndROM + 0xc00000, tmp + 0x200000, 0x200000);
-
-		BurnFree(tmp);
+	if (!rc) { // mirror 2x 2 MiB sound ROM into 16 MiB C352 space without duplicating RAM
+		c352_set_nb2_rom_map(1);
 	}
 
 	return rc;
@@ -1267,16 +1285,8 @@ static INT32 MachbrkrInit()
 	roz_tile_callback = machbrkr_roz_tile_callback;
 
 	INT32 rc = b2_common_init();
-	if (!rc) { // shuffle soundrom (c352)
-		UINT8 *tmp = (UINT8*)BurnMalloc(0x1000000);
-		memcpy(tmp, DrvSndROM, 0x400000);
-
-		memcpy(DrvSndROM + 0x000000, tmp + 0x000000, 0x200000);
-		memcpy(DrvSndROM + 0x400000, tmp + 0x000000, 0x200000);
-		memcpy(DrvSndROM + 0x800000, tmp + 0x200000, 0x200000);
-		memcpy(DrvSndROM + 0xc00000, tmp + 0x200000, 0x200000);
-
-		BurnFree(tmp);
+	if (!rc) { // mirror 2x 2 MiB sound ROM into 16 MiB C352 space without duplicating RAM
+		c352_set_nb2_rom_map(1);
 	}
 
 	return rc;
@@ -1302,6 +1312,9 @@ static INT32 DrvExit()
 	}
 
 	has_gun = 0;
+	DrvIsNB2 = false;
+	memset(DrvGfxSize, 0, sizeof(DrvGfxSize));
+	DrvSndSize = 0;
 
 	return 0;
 }
@@ -1400,6 +1413,7 @@ static void draw_layer_with_masking_by_line(INT32 layer, INT32 color, INT32 line
 
 		INT32 code = BURN_ENDIAN_SWAP_INT16(ram[offs]), mask_code = 0;
 		c123_tile_callback(&code, &mask_code);
+		if ((UINT32)code >= (DrvGfxSize[1] >> 6) || (UINT32)mask_code >= (DrvGfxSize[2] >> 3)) continue;
 
 		UINT8 *gfx = DrvGfxROM[1] + (code * 8 * 8);
 		UINT8 *msk = DrvGfxROM[2] + (mask_code * 8);
@@ -1441,6 +1455,7 @@ static void zdrawgfxzoom(UINT8 *gfx, INT32 tile_size, UINT32 code, UINT32 color,
 	if (!scalex || !scaley) return;
 
 	if (!max_x && !max_y) return; //nothing to draw (zdrawgfxzoom draws a 1x1 pixel at 0,0 if max_x and max_y are 0)
+	if (!gfx || code >= (DrvGfxSize[3] / (UINT32)(tile_size * tile_size))) return;
 
 	const UINT8 *source_base = gfx + (code * tile_size * tile_size);
 	INT32 sprite_screen_height = (scaley*tile_size+0x8000)>>16;
@@ -1677,7 +1692,7 @@ static void c355_predraw_sprites()
 	UINT16 *m_c355_obj_ram = (UINT16*)DrvSprRAM3;
 
 	memset(SpritePrio, 0, nScreenWidth * nScreenHeight);
-	memset(SpriteBitmap, 0xff, nScreenWidth * nScreenHeight * sizeof(UINT32));
+	memset(SpriteBitmap, 0xff, nScreenWidth * nScreenHeight * sizeof(UINT16));
 
 	c355_obj_draw_list(&m_c355_obj_ram[0x02000/2], &m_c355_obj_ram[0x00000/2]);
 	c355_obj_draw_list(&m_c355_obj_ram[0x14000/2], &m_c355_obj_ram[0x10000/2]);
@@ -1709,64 +1724,12 @@ static void c355_draw_sprite_line(INT32 line, INT32 priority)
 	}
 }
 
-static void predraw_c169_roz_bitmap()
-{
-	UINT16 *ram = (UINT16*)DrvRozRAM;
-
-	for (INT32 offs = 0; offs < 256 * 256; offs++)
-	{
-		INT32 sx = (offs & 0xff);
-		INT32 sy = (offs / 0x100);
-
-		INT32 ofst;
-		if (sx >= 128) {
-			ofst = (sx & 0x7f) + ((sy + 0x100) * 0x80);
-		} else {
-			ofst = sx + (sy * 0x80);
-		}
-
-		INT32 code = BURN_ENDIAN_SWAP_INT16(ram[ofst]) & 0x3fff;
-		INT32 code_mask = code;
-		roz_tile_callback(&code, &code_mask, 0); // iq_132
-
-		if (code == roz_dirty_tile[ofst]) {
-			continue;
-		}
-		roz_dirty_tile[ofst] = code;
-
-		sx *= 16;
-		sy *= 16;
-
-		UINT8 *gfx = DrvGfxROM[4] + (code * 0x100);
-		UINT8 *msk = DrvGfxROM[5] + (code_mask * 0x020);
-
-		UINT16 *dst = roz_bitmap + (sy * (256 * 16)) + sx;
-
-		for (INT32 y = 0; y < 16; y++, gfx+=16,msk+=2)
-		{
-			for (INT32 x = 0; x < 16; x++)
-			{
-				if (msk[x/8] & (0x80 >> (x & 7)))
-				{
-					dst[x] = BURN_ENDIAN_SWAP_INT16(gfx[x] + 0x1800);
-				} else {
-					dst[x] = BURN_ENDIAN_SWAP_INT16(0x8000);
-				}
-			}
-
-			dst += (256 * 16);
-		}
-	}
-}
-
 static void DrvDrawBegin()
 {
 	if (DrvRecalc) {
 		TotalReCarl();
 		DrvRecalc = 0;
 	}
-
-	if (roz_tile_callback) predraw_c169_roz_bitmap();
 
 	apply_clip();
 
