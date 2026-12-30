@@ -4417,19 +4417,26 @@ static INT32 NoZ80Frame()
 			}
 		}
 
-		if (pBurnSoundOut && (sound_system == 2 || sound_system == 4)) {
-			INT32 nSegmentLength = nBurnSoundLen / nInterleave;
-			INT16* pSoundBuf = pBurnSoundOut + (nSoundBufferPos << 1);
-			BurnYM2413Render(pSoundBuf, nSegmentLength);
-			MSM6295Render(0, pSoundBuf, nSegmentLength);
-			nSoundBufferPos += nSegmentLength;
-		}
-		if (pBurnSoundOut && (sound_system == 5)) {
-			INT32 nSegmentLength = nBurnSoundLen / nInterleave;
-			INT16* pSoundBuf = pBurnSoundOut + (nSoundBufferPos << 1);
-			BurnYM2151Render(pSoundBuf, nSegmentLength);
-			MSM6295Render(0, pSoundBuf, nSegmentLength);
-			nSoundBufferPos += nSegmentLength;
+		if (pBurnSoundOut && ((i & 15) == 15)) {
+			if (sound_system == 2 || sound_system == 4) {
+				INT32 nSegmentEnd = ((i + 1) * nBurnSoundLen) / nInterleave;
+				INT32 nSegmentLength = nSegmentEnd - nSoundBufferPos;
+				if (nSegmentLength > 0) {
+					INT16* pSoundBuf = pBurnSoundOut + (nSoundBufferPos << 1);
+					BurnYM2413Render(pSoundBuf, nSegmentLength);
+					MSM6295Render(0, pSoundBuf, nSegmentLength);
+					nSoundBufferPos += nSegmentLength;
+				}
+			} else if (sound_system == 5) {
+				INT32 nSegmentEnd = ((i + 1) * nBurnSoundLen) / nInterleave;
+				INT32 nSegmentLength = nSegmentEnd - nSoundBufferPos;
+				if (nSegmentLength > 0) {
+					INT16* pSoundBuf = pBurnSoundOut + (nSoundBufferPos << 1);
+					BurnYM2151Render(pSoundBuf, nSegmentLength);
+					MSM6295Render(0, pSoundBuf, nSegmentLength);
+					nSoundBufferPos += nSegmentLength;
+				}
+			}
 		}
 	}
 
@@ -4442,14 +4449,18 @@ static INT32 NoZ80Frame()
 		{
 			case 2:
 			case 4: {
-				BurnYM2413Render(pSoundBuf, nSegmentLength);
-				MSM6295Render(0, pSoundBuf, nSegmentLength);
+				if (nSegmentLength > 0) {
+					BurnYM2413Render(pSoundBuf, nSegmentLength);
+					MSM6295Render(0, pSoundBuf, nSegmentLength);
+				}
 			}
 			break;
 
 			case 5: {
-				BurnYM2151Render(pSoundBuf, nSegmentLength);
-				MSM6295Render(0, pSoundBuf, nSegmentLength);
+				if (nSegmentLength > 0) {
+					BurnYM2151Render(pSoundBuf, nSegmentLength);
+					MSM6295Render(0, pSoundBuf, nSegmentLength);
+				}
 			}
 			break;
 
