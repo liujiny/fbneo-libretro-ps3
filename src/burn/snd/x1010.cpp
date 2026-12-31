@@ -59,78 +59,79 @@ void x1010_sound_update()
 	INT16* pSoundBuf = pBurnSoundOut;
 	memset(pSoundBuf, 0, nBurnSoundLen * sizeof(INT16) * 2);
 
+	/* Hoist routing and fixed-point Q12 gains outside all sample loops */
+	const INT32 g1 = (INT32)(x1_010_chip->gain[BURN_SND_X1010_ROUTE_1] * 4096.0 + 0.5);
+	const INT32 g2 = (INT32)(x1_010_chip->gain[BURN_SND_X1010_ROUTE_2] * 4096.0 + 0.5);
+	const INT32 d1 = x1_010_chip->output_dir[BURN_SND_X1010_ROUTE_1];
+	const INT32 d2 = x1_010_chip->output_dir[BURN_SND_X1010_ROUTE_2];
+	const INT32 g1L = ((d1 & BURN_SND_ROUTE_LEFT)  == BURN_SND_ROUTE_LEFT)  ? g1 : 0;
+	const INT32 g1R = ((d1 & BURN_SND_ROUTE_RIGHT) == BURN_SND_ROUTE_RIGHT) ? g1 : 0;
+	const INT32 g2L = ((d2 & BURN_SND_ROUTE_LEFT)  == BURN_SND_ROUTE_LEFT)  ? g2 : 0;
+	const INT32 g2R = ((d2 & BURN_SND_ROUTE_RIGHT) == BURN_SND_ROUTE_RIGHT) ? g2 : 0;
+
+	INT32 v1L[16], v1R[16], v2L[16], v2R[16];
+	for (INT32 v = 0; v < 16; v++) {
+		INT32 vb = v * VOL_BASE;
+		v1L[v] = (vb * g1L) >> 12;
+		v1R[v] = (vb * g1R) >> 12;
+		v2L[v] = (vb * g2L) >> 12;
+		v2R[v] = (vb * g2R) >> 12;
+	}
+
+	const float rate_div_sr = (float)x1_010_chip->rate / (float)nBurnSoundRate;
+
 	X1_010_CHANNEL	*reg;
-	INT32 ch, i, volL, volR, freq, mempos, div;
-	INT8 *start, *end, data;
+	INT32 ch, i, freq, mempos, div;
+	INT8 *start, *end;
 	UINT8 *env;
 	UINT32 smp_offs, smp_step, env_offs, env_step, delta;
 
 	for( ch = 0; ch < SETA_NUM_CHANNELS; ch++ ) {
 		reg = (X1_010_CHANNEL *) & (x1_010_chip->reg[ch * sizeof(X1_010_CHANNEL)]);
 		if( reg->status & 1 ) {	// Key On
-			INT16 *bufL = pSoundBuf + 0;
-			INT16 *bufR = pSoundBuf + 1;
+			INT16 *buf = pSoundBuf;
 			div = (reg->status&0x80) ? 1 : 0;
 			if( (reg->status & 2) == 0 ) { // PCM sampling
 				start    = (INT8*)( reg->start * 0x1000 + X1010SNDROM );
 				mempos   = reg->start * 0x1000; // used only for bounds checking
 				end      = (INT8*)((0x100 - reg->end) * 0x1000 + X1010SNDROM );
-				volL     = ((reg->volume >> 4) & 0xf) * VOL_BASE;
-				volR     = ((reg->volume >> 0) & 0xf) * VOL_BASE;
+				INT32 vl_idx = (reg->volume >> 4) & 0xf;
+				INT32 vr_idx = (reg->volume >> 0) & 0xf;
+				if (!vl_idx) vl_idx = vr_idx;
+				if (!vr_idx) vr_idx = vl_idx;
+				const INT32 scaleL = v1L[vl_idx] + v2L[vr_idx];
+				const INT32 scaleR = v1R[vl_idx] + v2R[vr_idx];
 				smp_offs = x1_010_chip->smp_offset[ch];
 				freq     = reg->frequency>>div;
-				if (!volL) volL = volR;       // dink aug.17,2016: fix missing samples in ms gundam
-				if (!volR) volR = volL;
-				// Meta Fox does not write the frequency register. Ever
 				if( freq == 0 ) freq = 4;
-				// Special handling for Arbalester -dink
 				if( X1010_Arbalester_Mode && ch==0x0f && reg->start != 0xc0 && reg->start != 0xc8 )
 					freq = 8;
 
-				smp_step = (UINT32)((float)x1_010_chip->rate / (float)nBurnSoundRate / 8.0 * freq * (1 << FREQ_BASE_BITS) );
-#if 0
-				if( smp_offs == 0 ) {
-					bprintf(PRINT_ERROR, _T("Play sample %06X - %06X, channel %X volumeL %d volumeR %d freq %X step %X offset %X\n"),
-							reg->start, reg->end, ch, volL, volR, freq, smp_step, smp_offs);
+				smp_step = (UINT32)(rate_div_sr * (float)(freq * (1 << FREQ_BASE_BITS)) * (1.0f / 8.0f));
+				INT32 max_delta = (INT32)(end - start);
+				INT32 ovf_delta = 0xfffff - mempos;
+				if (ovf_delta < max_delta) max_delta = ovf_delta;
+
+				if (max_delta <= 0) {
+					reg->status &= 0xfe;
+					continue;
 				}
-#endif
+
 				for( i = 0; i < nBurnSoundLen; i++ ) {
 					delta = smp_offs >> FREQ_BASE_BITS;
-					// sample ended?
-					if( start + delta >= end) {
-						reg->status &= 0xfe;					// Key off
+					if( (INT32)delta >= max_delta ) {
+						reg->status &= 0xfe;
 						break;
 					}
 
-					if (mempos + delta >= 0xfffff) {            // bounds checking
-						reg->status &= 0xfe;					// Key off
-						bprintf(0, _T("X1-010: Overflow detected (PCM)!\n"));
-						break;
-					}
-
-					data = *(start + delta);
-					
-					INT32 nLeftSample = 0, nRightSample = 0;
-					
-					if ((x1_010_chip->output_dir[BURN_SND_X1010_ROUTE_1] & BURN_SND_ROUTE_LEFT) == BURN_SND_ROUTE_LEFT) {
-						nLeftSample += (INT32)((data * volL / 256) * x1_010_chip->gain[BURN_SND_X1010_ROUTE_1]);
-					}
-					if ((x1_010_chip->output_dir[BURN_SND_X1010_ROUTE_1] & BURN_SND_ROUTE_RIGHT) == BURN_SND_ROUTE_RIGHT) {
-						nRightSample += (INT32)((data * volL / 256) * x1_010_chip->gain[BURN_SND_X1010_ROUTE_1]);
-					}
-					
-					if ((x1_010_chip->output_dir[BURN_SND_X1010_ROUTE_2] & BURN_SND_ROUTE_LEFT) == BURN_SND_ROUTE_LEFT) {
-						nLeftSample += (INT32)((data * volR / 256) * x1_010_chip->gain[BURN_SND_X1010_ROUTE_2]);
-					}
-					if ((x1_010_chip->output_dir[BURN_SND_X1010_ROUTE_2] & BURN_SND_ROUTE_RIGHT) == BURN_SND_ROUTE_RIGHT) {
-						nRightSample += (INT32)((data * volR / 256) * x1_010_chip->gain[BURN_SND_X1010_ROUTE_2]);
-					}
-					
-					nLeftSample = BURN_SND_CLIP(nLeftSample);
+					INT32 data = start[delta];
+					INT32 nLeftSample  = (data * scaleL) >> 8;
+					INT32 nRightSample = (data * scaleR) >> 8;
+					nLeftSample  = BURN_SND_CLIP(nLeftSample);
 					nRightSample = BURN_SND_CLIP(nRightSample);
-					
-					*bufL = BURN_SND_CLIP(*bufL + nLeftSample); bufL += 2;;
-					*bufR = BURN_SND_CLIP(*bufR + nRightSample); bufR += 2;
+					buf[0] = BURN_SND_CLIP(buf[0] + nLeftSample);
+					buf[1] = BURN_SND_CLIP(buf[1] + nRightSample);
+					buf += 2;
 
 					smp_offs += smp_step;
 				}
@@ -141,58 +142,37 @@ void x1010_sound_update()
 				mempos   = reg->volume * 128 + 0x1000; // used only for bounds checking
 				smp_offs = x1_010_chip->smp_offset[ch];
 				freq     = ((reg->pitch_hi << 8) + reg->frequency)>>div;
-				smp_step = (UINT32)((float)x1_010_chip->rate / (float)nBurnSoundRate / 128.0 / 4.0 * freq * (1 << FREQ_BASE_BITS) );
+				smp_step = (UINT32)(rate_div_sr * (float)(freq * (1 << FREQ_BASE_BITS)) * (1.0f / 512.0f));
 
 				env      = (UINT8*) & (x1_010_chip->reg[reg->end * 128]);
 				env_offs = x1_010_chip->env_offset[ch];
-				env_step = (UINT32)((float)x1_010_chip->rate / (float)nBurnSoundRate / 128.0 / 4.0 * reg->start * (1 << ENV_BASE_BITS) );
-#if 0
-				if( smp_offs == 0 ) {
-					bprintf(PRINT_ERROR, _T("Play waveform %X, channel %X volume %X freq %4X step %X offset %X dlta %X\n"),
-       						reg->volume, ch, reg->end, freq, smp_step, smp_offs, env_offs>>ENV_BASE_BITS );
-				}
-#endif
-				if (mempos > 0x2000 - 0x80) {            // bounds checking
-					reg->status &= 0xfe;					// Key off
-					bprintf(0, _T("X1-010: Overflow detected (Waveform)!\n"));
-					break;
+				env_step = (UINT32)(rate_div_sr * (float)(reg->start * (1 << ENV_BASE_BITS)) * (1.0f / 512.0f));
+
+				if (mempos > 0x2000 - 0x80) {
+					reg->status &= 0xfe;
+					continue;
 				}
 
+				const INT32 oneshot = (reg->status & 4) != 0;
 				for( i = 0; i < nBurnSoundLen; i++ ) {
-					INT32 vol;
-					delta = env_offs>>ENV_BASE_BITS;
-	 				// Envelope one shot mode
-					if( (reg->status&4) != 0 && delta >= 0x80 ) {
-						reg->status &= 0xfe;					// Key off
+					delta = env_offs >> ENV_BASE_BITS;
+					if( oneshot && delta >= 0x80 ) {
+						reg->status &= 0xfe;
 						break;
 					}
 
-					vol = *(env + (delta & 0x7f));
-					volL = ((vol >> 4) & 0xf) * VOL_BASE;
-					volR = ((vol >> 0) & 0xf) * VOL_BASE;
-					data  = *(start + ((smp_offs >> FREQ_BASE_BITS) & 0x7f));
+					UINT8 vol = env[delta & 0x7f];
+					INT32 vl_idx = (vol >> 4) & 0xf;
+					INT32 vr_idx = vol & 0xf;
+					INT32 data = start[(smp_offs >> FREQ_BASE_BITS) & 0x7f];
 
-					INT32 nLeftSample = 0, nRightSample = 0;
-					
-					if ((x1_010_chip->output_dir[BURN_SND_X1010_ROUTE_1] & BURN_SND_ROUTE_LEFT) == BURN_SND_ROUTE_LEFT) {
-						nLeftSample += (INT32)((data * volL / 256) * x1_010_chip->gain[BURN_SND_X1010_ROUTE_1]);
-					}
-					if ((x1_010_chip->output_dir[BURN_SND_X1010_ROUTE_1] & BURN_SND_ROUTE_RIGHT) == BURN_SND_ROUTE_RIGHT) {
-						nRightSample += (INT32)((data * volL / 256) * x1_010_chip->gain[BURN_SND_X1010_ROUTE_1]);
-					}
-					
-					if ((x1_010_chip->output_dir[BURN_SND_X1010_ROUTE_2] & BURN_SND_ROUTE_LEFT) == BURN_SND_ROUTE_LEFT) {
-						nLeftSample += (INT32)((data * volR / 256) * x1_010_chip->gain[BURN_SND_X1010_ROUTE_2]);
-					}
-					if ((x1_010_chip->output_dir[BURN_SND_X1010_ROUTE_2] & BURN_SND_ROUTE_RIGHT) == BURN_SND_ROUTE_RIGHT) {
-						nRightSample += (INT32)((data * volR / 256) * x1_010_chip->gain[BURN_SND_X1010_ROUTE_2]);
-					}
-					
-					nLeftSample = BURN_SND_CLIP(nLeftSample);
+					INT32 nLeftSample  = (data * (v1L[vl_idx] + v2L[vr_idx])) >> 8;
+					INT32 nRightSample = (data * (v1R[vl_idx] + v2R[vr_idx])) >> 8;
+					nLeftSample  = BURN_SND_CLIP(nLeftSample);
 					nRightSample = BURN_SND_CLIP(nRightSample);
-					
-					*bufL = BURN_SND_CLIP(*bufL + nLeftSample); bufL += 2;;
-					*bufR = BURN_SND_CLIP(*bufR + nRightSample); bufR += 2;
+					buf[0] = BURN_SND_CLIP(buf[0] + nLeftSample);
+					buf[1] = BURN_SND_CLIP(buf[1] + nRightSample);
+					buf += 2;
 
 					smp_offs += smp_step;
 					env_offs += env_step;
