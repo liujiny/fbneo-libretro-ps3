@@ -47,6 +47,7 @@ static UINT8 Mahjong_keyboard = 0;
 static UINT8 HasNVRam = 0;
 
 static INT32 nRomGfxLen;
+static UINT32 nRomGfxMask;
 
 static INT32 is_samshoot;
 static INT32 grdiansbl = 0;
@@ -1712,6 +1713,7 @@ static INT32 DrvDoReset()
 static INT32 MemIndex(INT32 CodeSize, INT32 GfxSize, INT32 PcmSize, INT32 ExtRamSize)
 {
 	nRomGfxLen = GfxSize;
+	nRomGfxMask = (GfxSize > 0 && (GfxSize & (GfxSize - 1)) == 0) ? (UINT32)(GfxSize - 1) : 0;
 	UINT8 *Next; Next = Mem;
 	Rom68K 		= Next; Next += CodeSize;			// 68000 ROM
 	RomGfx		= Next; Next += GfxSize;			// GFX Rom
@@ -3066,7 +3068,8 @@ static INT32 grdiansExit()
 
 inline static void drawgfx_line(const rectangle &cliprect, INT32 which_gfx, INT32 code, const UINT32 realcolor, INT32 flipx, INT32 flipy, INT32 base_sx, UINT32 xzoom, INT32 use_shadow, INT32 screenline, INT32 line, INT32 opaque)
 {
-	const UINT8 *addr = RomGfx + ((code * 8 * 8) % nRomGfxLen);
+	UINT32 gfx_off = (UINT32)code << 6;
+	const UINT8 *addr = RomGfx + (nRomGfxMask ? (gfx_off & nRomGfxMask) : (gfx_off % (UINT32)nRomGfxLen));
 
 	struct drawmodes
 	{
@@ -3087,32 +3090,121 @@ inline static void drawgfx_line(const rectangle &cliprect, INT32 which_gfx, INT3
 		{ 0xff, 0, 8 }, // 7: common 8bpp case
 	};
 
-	INT32 shadow = BPP_MASK_TABLE[(which_gfx & 0x0700)>>8].shadow;
-	INT32 gfx_mask = BPP_MASK_TABLE[(which_gfx & 0x0700)>>8].gfx_mask;
-	INT32 gfx_shift = BPP_MASK_TABLE[(which_gfx & 0x0700)>>8].gfx_shift;
-
-	if (!use_shadow)
-		shadow = 0;
+	INT32 mode_idx = (which_gfx & 0x0700) >> 8;
+	INT32 shadow = use_shadow ? BPP_MASK_TABLE[mode_idx].shadow : 0;
+	INT32 gfx_mask = BPP_MASK_TABLE[mode_idx].gfx_mask;
+	INT32 gfx_shift = BPP_MASK_TABLE[mode_idx].gfx_shift;
 
 	UINT16* dest = pTransDraw + (screenline * nScreenWidth);
 
-	if (xzoom == 0x10000 && !shadow && !opaque)
+	if (xzoom == 0x10000)
 	{
 		INT32 sx = base_sx >> 16;
 		if (sx > cliprect.max_x || sx + 7 < cliprect.min_x)
 			return;
-		const UINT8 *const source = flipy ? addr + (7 - line) * 8 : addr + line * 8;
+		const UINT8 *const source = flipy ? addr + ((7 - line) << 3) : addr + (line << 3);
+
+		if (!opaque && !((uintptr_t)source & 7))
+		{
+			UINT64 row64 = *(const UINT64 *)source;
+			if (row64 == 0)
+				return;
+			if (gfx_mask != 0xff && (row64 & ((UINT64)(UINT8)gfx_mask * 0x0101010101010101ULL)) == 0)
+				return;
+		}
+
 		INT32 x0 = (sx < cliprect.min_x) ? (cliprect.min_x - sx) : 0;
 		INT32 x1 = (sx + 7 > cliprect.max_x) ? (cliprect.max_x - sx) : 7;
-		if (!flipx) {
-			for (INT32 c = x0; c <= x1; c++) {
-				UINT8 pen = (source[c] & gfx_mask) >> gfx_shift;
-				if (pen) dest[sx + c] = (realcolor + pen) & 0x7fff;
+		UINT16 *d = dest + sx;
+
+		if (!shadow)
+		{
+			if (!opaque)
+			{
+				if (gfx_mask == 0xff && gfx_shift == 0)
+				{
+					if (!flipx) {
+						for (INT32 c = x0; c <= x1; c++) {
+							UINT8 pen = source[c];
+							if (pen) d[c] = (UINT16)((realcolor + pen) & 0x7fff);
+						}
+					} else {
+						for (INT32 c = x0; c <= x1; c++) {
+							UINT8 pen = source[7 - c];
+							if (pen) d[c] = (UINT16)((realcolor + pen) & 0x7fff);
+						}
+					}
+				}
+				else
+				{
+					if (!flipx) {
+						for (INT32 c = x0; c <= x1; c++) {
+							UINT8 pen = (source[c] & gfx_mask) >> gfx_shift;
+							if (pen) d[c] = (UINT16)((realcolor + pen) & 0x7fff);
+						}
+					} else {
+						for (INT32 c = x0; c <= x1; c++) {
+							UINT8 pen = (source[7 - c] & gfx_mask) >> gfx_shift;
+							if (pen) d[c] = (UINT16)((realcolor + pen) & 0x7fff);
+						}
+					}
+				}
 			}
-		} else {
-			for (INT32 c = x0; c <= x1; c++) {
-				UINT8 pen = (source[7 - c] & gfx_mask) >> gfx_shift;
-				if (pen) dest[sx + c] = (realcolor + pen) & 0x7fff;
+			else
+			{
+				if (gfx_mask == 0xff && gfx_shift == 0)
+				{
+					if (!flipx) {
+						for (INT32 c = x0; c <= x1; c++)
+							d[c] = (UINT16)((realcolor + source[c]) & 0x7fff);
+					} else {
+						for (INT32 c = x0; c <= x1; c++)
+							d[c] = (UINT16)((realcolor + source[7 - c]) & 0x7fff);
+					}
+				}
+				else
+				{
+					if (!flipx) {
+						for (INT32 c = x0; c <= x1; c++)
+							d[c] = (UINT16)((realcolor + ((source[c] & gfx_mask) >> gfx_shift)) & 0x7fff);
+					} else {
+						for (INT32 c = x0; c <= x1; c++)
+							d[c] = (UINT16)((realcolor + ((source[7 - c] & gfx_mask) >> gfx_shift)) & 0x7fff);
+					}
+				}
+			}
+		}
+		else
+		{
+			INT32 pen_shift = 15 - shadow;
+			INT32 pen_mask = (1 << pen_shift) - 1;
+			if (!opaque)
+			{
+				if (!flipx) {
+					for (INT32 c = x0; c <= x1; c++) {
+						UINT8 pen = (source[c] & gfx_mask) >> gfx_shift;
+						if (pen) d[c] = (UINT16)(((d[c] & pen_mask) | (pen << pen_shift)) & 0x7fff);
+					}
+				} else {
+					for (INT32 c = x0; c <= x1; c++) {
+						UINT8 pen = (source[7 - c] & gfx_mask) >> gfx_shift;
+						if (pen) d[c] = (UINT16)(((d[c] & pen_mask) | (pen << pen_shift)) & 0x7fff);
+					}
+				}
+			}
+			else
+			{
+				if (!flipx) {
+					for (INT32 c = x0; c <= x1; c++) {
+						UINT8 pen = (source[c] & gfx_mask) >> gfx_shift;
+						d[c] = (UINT16)(((d[c] & pen_mask) | (pen << pen_shift)) & 0x7fff);
+					}
+				} else {
+					for (INT32 c = x0; c <= x1; c++) {
+						UINT8 pen = (source[7 - c] & gfx_mask) >> gfx_shift;
+						d[c] = (UINT16)(((d[c] & pen_mask) | (pen << pen_shift)) & 0x7fff);
+					}
+				}
 			}
 		}
 		return;
@@ -3518,6 +3610,533 @@ static void draw_sprites_line(const rectangle &cliprect, INT32 scanline, INT32 r
 	}
 }
 
+static const struct {
+	INT32 gfx_mask;
+	INT32 gfx_shift;
+	INT32 shadow;
+} SETA2_BPP_MASK_TABLE[8] = {
+	{ 0xff, 0, 4 }, // 0
+	{ 0x30, 4, 2 }, // 1
+	{ 0x07, 0, 3 }, // 2
+	{ 0xff, 0, 0 }, // 3
+	{ 0x0f, 0, 3 }, // 4
+	{ 0xf0, 4, 4 }, // 5
+	{ 0x3f, 0, 5 }, // 6
+	{ 0xff, 0, 8 }, // 7
+};
+
+inline static void drawgfx_line_1x_noshadow(
+	UINT16 *dest, INT32 clip_min_x, INT32 clip_max_x,
+	INT32 gfx_mask, INT32 gfx_shift, UINT32 realcolor,
+	INT32 code, INT32 flipx, INT32 flipy, INT32 sx, INT32 line, bool opaque)
+{
+	if (sx > clip_max_x || sx + 7 < clip_min_x)
+		return;
+
+	UINT32 gfx_off = (UINT32)code << 6;
+	const UINT8 *addr = RomGfx + (nRomGfxMask ? (gfx_off & nRomGfxMask) : (gfx_off % (UINT32)nRomGfxLen));
+	const UINT8 *source = addr + ((flipy ? (7 - line) : line) << 3);
+
+	if (!opaque)
+	{
+		UINT64 row64 = *(const UINT64 *)source;
+		if (row64 == 0)
+			return;
+		if (gfx_mask != 0xff && (row64 & ((UINT64)(UINT8)gfx_mask * 0x0101010101010101ULL)) == 0)
+			return;
+	}
+
+	UINT16 *d = dest + sx;
+	if (sx >= clip_min_x && sx + 7 <= clip_max_x)
+	{
+		if (gfx_mask == 0xff && gfx_shift == 0)
+		{
+			if (!opaque)
+			{
+				if (!flipx) {
+					UINT8 p;
+					if ((p = source[0])) d[0] = (UINT16)((realcolor + p) & 0x7fff);
+					if ((p = source[1])) d[1] = (UINT16)((realcolor + p) & 0x7fff);
+					if ((p = source[2])) d[2] = (UINT16)((realcolor + p) & 0x7fff);
+					if ((p = source[3])) d[3] = (UINT16)((realcolor + p) & 0x7fff);
+					if ((p = source[4])) d[4] = (UINT16)((realcolor + p) & 0x7fff);
+					if ((p = source[5])) d[5] = (UINT16)((realcolor + p) & 0x7fff);
+					if ((p = source[6])) d[6] = (UINT16)((realcolor + p) & 0x7fff);
+					if ((p = source[7])) d[7] = (UINT16)((realcolor + p) & 0x7fff);
+				} else {
+					UINT8 p;
+					if ((p = source[7])) d[0] = (UINT16)((realcolor + p) & 0x7fff);
+					if ((p = source[6])) d[1] = (UINT16)((realcolor + p) & 0x7fff);
+					if ((p = source[5])) d[2] = (UINT16)((realcolor + p) & 0x7fff);
+					if ((p = source[4])) d[3] = (UINT16)((realcolor + p) & 0x7fff);
+					if ((p = source[3])) d[4] = (UINT16)((realcolor + p) & 0x7fff);
+					if ((p = source[2])) d[5] = (UINT16)((realcolor + p) & 0x7fff);
+					if ((p = source[1])) d[6] = (UINT16)((realcolor + p) & 0x7fff);
+					if ((p = source[0])) d[7] = (UINT16)((realcolor + p) & 0x7fff);
+				}
+			}
+			else
+			{
+				if (!flipx) {
+					d[0] = (UINT16)((realcolor + source[0]) & 0x7fff);
+					d[1] = (UINT16)((realcolor + source[1]) & 0x7fff);
+					d[2] = (UINT16)((realcolor + source[2]) & 0x7fff);
+					d[3] = (UINT16)((realcolor + source[3]) & 0x7fff);
+					d[4] = (UINT16)((realcolor + source[4]) & 0x7fff);
+					d[5] = (UINT16)((realcolor + source[5]) & 0x7fff);
+					d[6] = (UINT16)((realcolor + source[6]) & 0x7fff);
+					d[7] = (UINT16)((realcolor + source[7]) & 0x7fff);
+				} else {
+					d[0] = (UINT16)((realcolor + source[7]) & 0x7fff);
+					d[1] = (UINT16)((realcolor + source[6]) & 0x7fff);
+					d[2] = (UINT16)((realcolor + source[5]) & 0x7fff);
+					d[3] = (UINT16)((realcolor + source[4]) & 0x7fff);
+					d[4] = (UINT16)((realcolor + source[3]) & 0x7fff);
+					d[5] = (UINT16)((realcolor + source[2]) & 0x7fff);
+					d[6] = (UINT16)((realcolor + source[1]) & 0x7fff);
+					d[7] = (UINT16)((realcolor + source[0]) & 0x7fff);
+				}
+			}
+		}
+		else if (!opaque)
+		{
+			if (!flipx) {
+				for (INT32 c = 0; c < 8; c++) {
+					UINT8 p = (source[c] & gfx_mask) >> gfx_shift;
+					if (p) d[c] = (UINT16)((realcolor + p) & 0x7fff);
+				}
+			} else {
+				for (INT32 c = 0; c < 8; c++) {
+					UINT8 p = (source[7 - c] & gfx_mask) >> gfx_shift;
+					if (p) d[c] = (UINT16)((realcolor + p) & 0x7fff);
+				}
+			}
+		}
+		else
+		{
+			if (!flipx) {
+				for (INT32 c = 0; c < 8; c++)
+					d[c] = (UINT16)((realcolor + ((source[c] & gfx_mask) >> gfx_shift)) & 0x7fff);
+			} else {
+				for (INT32 c = 0; c < 8; c++)
+					d[c] = (UINT16)((realcolor + ((source[7 - c] & gfx_mask) >> gfx_shift)) & 0x7fff);
+			}
+		}
+		return;
+	}
+
+	INT32 x0 = (sx < clip_min_x) ? (clip_min_x - sx) : 0;
+	INT32 x1 = (sx + 7 > clip_max_x) ? (clip_max_x - sx) : 7;
+	if (!opaque)
+	{
+		if (!flipx) {
+			for (INT32 c = x0; c <= x1; c++) {
+				UINT8 p = (source[c] & gfx_mask) >> gfx_shift;
+				if (p) d[c] = (UINT16)((realcolor + p) & 0x7fff);
+			}
+		} else {
+			for (INT32 c = x0; c <= x1; c++) {
+				UINT8 p = (source[7 - c] & gfx_mask) >> gfx_shift;
+				if (p) d[c] = (UINT16)((realcolor + p) & 0x7fff);
+			}
+		}
+	}
+	else
+	{
+		if (!flipx) {
+			for (INT32 c = x0; c <= x1; c++)
+				d[c] = (UINT16)((realcolor + ((source[c] & gfx_mask) >> gfx_shift)) & 0x7fff);
+		} else {
+			for (INT32 c = x0; c <= x1; c++)
+				d[c] = (UINT16)((realcolor + ((source[7 - c] & gfx_mask) >> gfx_shift)) & 0x7fff);
+		}
+	}
+}
+
+static void draw_sprites_band(const rectangle &cliprect, INT32 xoffset, UINT32 xzoom, bool yzoominverted, UINT32 yzoom, UINT32 yoffset)
+{
+	UINT16 *spriteram = RamSpr;
+	UINT16 *s1 = RamSprPriv;
+	UINT16 *end = spriteram + 0x040000 / 2;
+	const INT32 min_y = cliprect.min_y;
+	const INT32 max_y = cliprect.max_y;
+	const INT32 clip_min_x = cliprect.min_x;
+	const INT32 clip_max_x = cliprect.max_x;
+
+	INT16 yy_lut[512];
+	bool yy_linear = true;
+	INT32 yy_delta = 0;
+	INT32 yy_min = min_y, yy_max = max_y;
+
+	if (yzoominverted)
+	{
+		INT32 first_yy = 0;
+		yy_min = 0x7fff;
+		yy_max = -0x7fff;
+		for (INT32 y = min_y; y <= max_y; y++)
+		{
+			INT32 yy = (INT32)((((UINT32)y * yzoom + yoffset) & 0x07ffffffu) >> 16);
+			if (yy & 0x400) yy -= 0x800;
+			yy_lut[y] = (INT16)yy;
+			if (y == min_y) first_yy = yy;
+			else if (yy != first_yy + (y - min_y)) yy_linear = false;
+			if (yy < yy_min) yy_min = yy;
+			if (yy > yy_max) yy_max = yy;
+		}
+		yy_delta = first_yy - min_y;
+	}
+
+	for ( ; s1 < RamSprPriv + 0x1000 / 2; s1 += 4 )
+	{
+		INT32 num_raw = BURN_ENDIAN_SWAP_INT16(s1[0]);
+		INT32 xoffs = BURN_ENDIAN_SWAP_INT16(s1[1]);
+		INT32 yoffs = BURN_ENDIAN_SWAP_INT16(s1[2]);
+		INT32 sprite = BURN_ENDIAN_SWAP_INT16(s1[3]);
+
+		UINT16 *s2 = spriteram + (sprite & 0x7fff) * 4;
+		INT32 global_sizex = xoffs & 0xfc00;
+		INT32 global_sizey = yoffs & 0xfc00;
+
+		INT32 nozoom_fixedpalette_fixedposition = num_raw & 0x4000;
+		bool opaque = (num_raw & 0x2000) != 0;
+		INT32 use_global_size = num_raw & 0x1000;
+		INT32 use_shadow = nozoom_fixedpalette_fixedposition ? 0 : (num_raw & 0x0800);
+		INT32 which_gfx = num_raw & 0x0700;
+		INT32 mode_idx = which_gfx >> 8;
+		INT32 gfx_mask = SETA2_BPP_MASK_TABLE[mode_idx].gfx_mask;
+		INT32 gfx_shift = SETA2_BPP_MASK_TABLE[mode_idx].gfx_shift;
+		INT32 eff_shadow = use_shadow ? SETA2_BPP_MASK_TABLE[mode_idx].shadow : 0;
+
+		xoffs &= 0x3ff;
+		yoffs &= 0x3ff;
+		if (yoffs & 0x200)
+			yoffs -= 0x400;
+
+		INT32 global_xoffset = calculate_global_xoffset(nozoom_fixedpalette_fixedposition);
+		INT32 global_yoffset = calculate_global_yoffset(nozoom_fixedpalette_fixedposition);
+		UINT32 usedxzoom = nozoom_fixedpalette_fixedposition ? 0x10000u : xzoom;
+		INT32 usedxoffset = nozoom_fixedpalette_fixedposition ? 0 : xoffset;
+		INT32 xoff_px = usedxoffset >> 16;
+		const bool fast_1x = (usedxzoom == 0x10000u && eff_shadow == 0);
+
+		const bool eff_linear = nozoom_fixedpalette_fixedposition ? true : yy_linear;
+		const INT32 eff_delta = nozoom_fixedpalette_fixedposition ? 0 : yy_delta;
+		const INT32 eff_min = nozoom_fixedpalette_fixedposition ? min_y : yy_min;
+		const INT32 eff_max = nozoom_fixedpalette_fixedposition ? max_y : yy_max;
+
+		INT32 num = (num_raw & 0x00ff) + 1;
+
+		if ((sprite & 0x7fff) < 0x3000 / 2 / 4)
+		{
+			if (sprite & 0x8000)
+			{
+				for ( ; num > 0; num--, s2 += 4 )
+				{
+					if (s2 >= end) break;
+
+					INT32 s2_1 = BURN_ENDIAN_SWAP_INT16(s2[1]);
+					INT32 sy = (s2_1 & 0x3ff) + global_yoffset;
+					sy &= 0x3ff;
+					if (sy & 0x200) sy -= 0x400;
+					INT32 height = use_global_size ? global_sizey : (s2_1 & 0xfc00);
+					height = ((height & 0xfc00) >> 10) + 1;
+					INT32 firstline = (sy + yoffs) & 0x3ff;
+					if (firstline & 0x200) firstline -= 0x400;
+					INT32 endline = firstline + height * 0x10 - 1;
+					if (endline & 0x200) endline -= 0x400;
+
+					INT32 us_start[2], us_end[2], y_segs = 0;
+					if (endline >= firstline)
+					{
+						INT32 ys = (firstline > eff_min) ? firstline : eff_min;
+						INT32 ye = (endline < eff_max) ? endline : eff_max;
+						if (ys <= ye) { us_start[0] = ys; us_end[0] = ye; y_segs = 1; }
+					}
+					else
+					{
+						if (eff_min <= endline) { us_start[y_segs] = eff_min; us_end[y_segs] = (endline < eff_max) ? endline : eff_max; y_segs++; }
+						if (firstline <= eff_max) { us_start[y_segs] = (firstline > eff_min) ? firstline : eff_min; us_end[y_segs] = eff_max; y_segs++; }
+					}
+					if (!y_segs) continue;
+
+					INT32 sx_raw = BURN_ENDIAN_SWAP_INT16(s2[0]);
+					INT32 width = use_global_size ? global_sizex : (sx_raw & 0xfc00);
+					width = (width & 0xfc00) >> 10;
+					if (!width) continue;
+
+					INT32 sx = (sx_raw & 0x3ff) - global_xoffset;
+					INT32 firstcolumn = sx + xoffs;
+					firstcolumn = (firstcolumn & 0x1ff) - (firstcolumn & 0x200);
+					INT32 lastcolumn = firstcolumn + width * 0x10 - 1;
+					if (firstcolumn > clip_max_x || lastcolumn < clip_min_x) continue;
+
+					INT32 scrolly = (BURN_ENDIAN_SWAP_INT16(s2[3]) & 0x1ff) + global_yoffset;
+					INT32 scrollx = BURN_ENDIAN_SWAP_INT16(s2[2]);
+					INT32 is_16x16 = (scrollx & 0x8000) >> 15;
+					INT32 page = (scrollx & 0x7c00) >> 10;
+					scrollx &= 0x3ff;
+
+					const INT32 base_x0 = sx + scrollx + xoffs + 0x10;
+					INT32 vis_min = firstcolumn - 8;
+					INT32 vis_max = lastcolumn;
+					if (vis_min < -512) vis_min = -512;
+					if (vis_max > 511)  vis_max = 511;
+					if (usedxzoom == 0x10000u)
+					{
+						INT32 clip_lo = clip_min_x - 7 + xoff_px;
+						INT32 clip_hi = clip_max_x + xoff_px;
+						if (vis_min < clip_lo) vis_min = clip_lo;
+						if (vis_max > clip_hi) vis_max = clip_hi;
+					}
+					if (vis_min > vis_max) continue;
+
+					INT32 phase = base_x0 & 7;
+					INT32 d_start = vis_min + ((phase - vis_min) & 7);
+					if (d_start > vis_max) continue;
+					INT32 x_start = ((d_start - base_x0) >> 3) & 0x7f;
+					const INT32 page_off = page * (0x2000 / 4);
+					const INT32 tile_shift = is_16x16 ? 4 : 3;
+
+					if (eff_linear)
+					{
+						for (INT32 seg = 0; seg < y_segs; seg++)
+						{
+							for (INT32 us = us_start[seg]; us <= us_end[seg]; us++)
+							{
+								INT32 real_y = us - eff_delta;
+								INT32 sourceline = (us - scrolly) & 0x1ff;
+								INT32 tileline = sourceline & 7;
+								INT32 ytile = ((sourceline >> tile_shift) ^ 0x1f) & 0x1f;
+								const UINT16 *s3_row = spriteram + ((page_off + (ytile << 6)) << 1);
+								UINT16 *dest = pTransDraw + real_y * nScreenWidth;
+								INT32 x = x_start;
+
+								if (fast_1x)
+								{
+									INT32 ybit_no = (sourceline & 8) ? 2 : 0;
+									INT32 ybit_fl = (sourceline & 8) ? 0 : 2;
+									for (INT32 dst_x = d_start; dst_x <= vis_max; dst_x += 8, x = (x + 1) & 0x7f)
+									{
+										INT32 xtile = (is_16x16 ? (x >> 1) : x) & 0x3f;
+										const UINT16 *s3 = s3_row + (xtile << 1);
+										INT32 attr = BURN_ENDIAN_SWAP_INT16(s3[0]);
+										INT32 code = BURN_ENDIAN_SWAP_INT16(s3[1]) + ((attr & 0x0007) << 16);
+										INT32 flipx = attr & 0x0010;
+										INT32 flipy = attr & 0x0008;
+										UINT32 realcolor = (UINT32)((attr & 0xffe0) >> 1);
+										if (is_16x16)
+										{
+											code &= ~3;
+											if (!flipx) { if (x & 1) code += 1; } else { if (!(x & 1)) code += 1; }
+											code += flipy ? ybit_fl : ybit_no;
+										}
+										drawgfx_line_1x_noshadow(dest, clip_min_x, clip_max_x, gfx_mask, gfx_shift, realcolor, code, flipx, flipy, dst_x - xoff_px, tileline, opaque);
+									}
+								}
+								else
+								{
+									for (INT32 dst_x = d_start; dst_x <= vis_max; dst_x += 8, x = (x + 1) & 0x7f)
+									{
+										INT32 code, attr, flipx, flipy, color;
+										get_tile(spriteram, is_16x16, x << 3, sourceline, page, code, attr, flipx, flipy, color);
+										UINT32 realsx = (UINT32)(dst_x - xoff_px) * usedxzoom;
+										drawgfx_line(cliprect, which_gfx, code, (UINT32)(color << 4), flipx, flipy, (INT32)realsx, usedxzoom, use_shadow, real_y, tileline, opaque);
+									}
+								}
+							}
+						}
+					}
+					else
+					{
+						for (INT32 real_y = min_y; real_y <= max_y; real_y++)
+						{
+							INT32 us = yy_lut[real_y];
+							if (endline >= firstline) { if (us < firstline || us > endline) continue; }
+							else                      { if (us > endline && us < firstline) continue; }
+
+							INT32 sourceline = (us - scrolly) & 0x1ff;
+							INT32 tileline = sourceline & 7;
+							INT32 ytile = ((sourceline >> tile_shift) ^ 0x1f) & 0x1f;
+							const UINT16 *s3_row = spriteram + ((page_off + (ytile << 6)) << 1);
+							UINT16 *dest = pTransDraw + real_y * nScreenWidth;
+							INT32 x = x_start;
+
+							if (fast_1x)
+							{
+								INT32 ybit_no = (sourceline & 8) ? 2 : 0;
+								INT32 ybit_fl = (sourceline & 8) ? 0 : 2;
+								for (INT32 dst_x = d_start; dst_x <= vis_max; dst_x += 8, x = (x + 1) & 0x7f)
+								{
+									INT32 xtile = (is_16x16 ? (x >> 1) : x) & 0x3f;
+									const UINT16 *s3 = s3_row + (xtile << 1);
+									INT32 attr = BURN_ENDIAN_SWAP_INT16(s3[0]);
+									INT32 code = BURN_ENDIAN_SWAP_INT16(s3[1]) + ((attr & 0x0007) << 16);
+									INT32 flipx = attr & 0x0010;
+									INT32 flipy = attr & 0x0008;
+									UINT32 realcolor = (UINT32)((attr & 0xffe0) >> 1);
+									if (is_16x16)
+									{
+										code &= ~3;
+										if (!flipx) { if (x & 1) code += 1; } else { if (!(x & 1)) code += 1; }
+										code += flipy ? ybit_fl : ybit_no;
+									}
+									drawgfx_line_1x_noshadow(dest, clip_min_x, clip_max_x, gfx_mask, gfx_shift, realcolor, code, flipx, flipy, dst_x - xoff_px, tileline, opaque);
+								}
+							}
+							else
+							{
+								for (INT32 dst_x = d_start; dst_x <= vis_max; dst_x += 8, x = (x + 1) & 0x7f)
+								{
+									INT32 code, attr, flipx, flipy, color;
+									get_tile(spriteram, is_16x16, x << 3, sourceline, page, code, attr, flipx, flipy, color);
+									UINT32 realsx = (UINT32)(dst_x - xoff_px) * usedxzoom;
+									drawgfx_line(cliprect, which_gfx, code, (UINT32)(color << 4), flipx, flipy, (INT32)realsx, usedxzoom, use_shadow, real_y, tileline, opaque);
+								}
+							}
+						}
+					}
+				}
+			}
+			else
+			{
+				for ( ; num > 0; num--, s2 += 4 )
+				{
+					if (s2 >= end) break;
+
+					INT32 s2_1 = BURN_ENDIAN_SWAP_INT16(s2[1]);
+					INT32 sy = s2_1 & 0x1ff;
+					if (sy & 0x100) sy -= 0x200;
+					sy = (sy + global_yoffset) & 0x3ff;
+
+					INT32 sizey = use_global_size ? global_sizey : (s2_1 & 0xfc00);
+					sizey = (1 << ((sizey & 0x0c00) >> 10)) - 1;
+
+					INT32 firstline = (sy + yoffs) & 0x3ff;
+					INT32 endline = (firstline + (sizey + 1) * 8 - 1) & 0x3ff;
+					if (firstline & 0x200) firstline -= 0x400;
+					if (endline & 0x200) endline -= 0x400;
+
+					INT32 us_start[2], us_end[2], y_segs = 0;
+					if (endline >= firstline)
+					{
+						INT32 ys = (firstline > eff_min) ? firstline : eff_min;
+						INT32 ye = (endline < eff_max) ? endline : eff_max;
+						if (ys <= ye) { us_start[0] = ys; us_end[0] = ye; y_segs = 1; }
+					}
+					else
+					{
+						if (eff_min <= endline) { us_start[y_segs] = eff_min; us_end[y_segs] = (endline < eff_max) ? endline : eff_max; y_segs++; }
+						if (firstline <= eff_max) { us_start[y_segs] = (firstline > eff_min) ? firstline : eff_min; us_end[y_segs] = eff_max; y_segs++; }
+					}
+					if (!y_segs) continue;
+
+					INT32 sx_raw = BURN_ENDIAN_SWAP_INT16(s2[0]);
+					INT32 sizex = use_global_size ? global_sizex : sx_raw;
+					sizex = (1 << ((sizex & 0x0c00) >> 10)) - 1;
+
+					INT32 sx = sx_raw + xoffs;
+					sx = (sx & 0x1ff) - (sx & 0x200);
+					sx -= global_xoffset;
+
+					INT32 x_min_t = 0, x_max_t = sizex;
+					if (usedxzoom == 0x10000u)
+					{
+						INT32 sx_adj = sx - xoff_px;
+						if (sx_adj > clip_max_x || sx_adj + ((sizex + 1) << 3) - 1 < clip_min_x)
+							continue;
+						if (sx_adj < clip_min_x)
+						{
+							x_min_t = (clip_min_x - sx_adj) >> 3;
+							if (x_min_t > sizex) continue;
+						}
+						if (sx_adj + (sizex << 3) > clip_max_x)
+						{
+							x_max_t = (clip_max_x - sx_adj) >> 3;
+							if (x_max_t < x_min_t) continue;
+						}
+					}
+
+					INT32 attr = BURN_ENDIAN_SWAP_INT16(s2[2]);
+					INT32 code = BURN_ENDIAN_SWAP_INT16(s2[3]) + ((attr & 0x0007) << 16);
+					INT32 flipx = attr & 0x0010;
+					INT32 flipy = attr & 0x0008;
+					UINT32 realcolor = nozoom_fixedpalette_fixedposition ? (0x7ffu << 4) : (UINT32)((attr & 0xffe0) >> 1);
+					INT32 basecode = code & ~((sizex + 1) * (sizey + 1) - 1);
+
+					if (eff_linear)
+					{
+						for (INT32 seg = 0; seg < y_segs; seg++)
+						{
+							for (INT32 us = us_start[seg]; us <= us_end[seg]; us++)
+							{
+								INT32 real_y = us - eff_delta;
+								INT32 line = (us - firstline) & 0x3ff;
+								INT32 ty = line >> 3;
+								INT32 row_base = basecode + (flipy ? (sizey - ty) : ty) * (sizex + 1);
+								line &= 7;
+								if (fast_1x)
+								{
+									UINT16 *dest = pTransDraw + real_y * nScreenWidth;
+									INT32 cur_sx = (sx - xoff_px) + (x_min_t << 3);
+									for (INT32 x = x_min_t; x <= x_max_t; x++, cur_sx += 8)
+									{
+										INT32 realcode = row_base + (flipx ? (sizex - x) : x);
+										drawgfx_line_1x_noshadow(dest, clip_min_x, clip_max_x, gfx_mask, gfx_shift, realcolor, realcode, flipx, flipy, cur_sx, line, opaque);
+									}
+								}
+								else
+								{
+									for (INT32 x = x_min_t; x <= x_max_t; x++)
+									{
+										INT32 realcode = row_base + (flipx ? (sizex - x) : x);
+										UINT32 realsx = (UINT32)((sx + (x << 3)) - xoff_px) * usedxzoom;
+										drawgfx_line(cliprect, which_gfx, realcode, realcolor, flipx, flipy, (INT32)realsx, usedxzoom, use_shadow, real_y, line, opaque);
+									}
+								}
+							}
+						}
+					}
+					else
+					{
+						for (INT32 real_y = min_y; real_y <= max_y; real_y++)
+						{
+							INT32 us = yy_lut[real_y];
+							if (endline >= firstline) { if (us < firstline || us > endline) continue; }
+							else                      { if (us > endline && us < firstline) continue; }
+
+							INT32 line = (us - firstline) & 0x3ff;
+							INT32 ty = line >> 3;
+							INT32 row_base = basecode + (flipy ? (sizey - ty) : ty) * (sizex + 1);
+							line &= 7;
+							if (fast_1x)
+							{
+								UINT16 *dest = pTransDraw + real_y * nScreenWidth;
+								INT32 cur_sx = (sx - xoff_px) + (x_min_t << 3);
+								for (INT32 x = x_min_t; x <= x_max_t; x++, cur_sx += 8)
+								{
+									INT32 realcode = row_base + (flipx ? (sizex - x) : x);
+									drawgfx_line_1x_noshadow(dest, clip_min_x, clip_max_x, gfx_mask, gfx_shift, realcolor, realcode, flipx, flipy, cur_sx, line, opaque);
+								}
+							}
+							else
+							{
+								for (INT32 x = x_min_t; x <= x_max_t; x++)
+								{
+									INT32 realcode = row_base + (flipx ? (sizex - x) : x);
+									UINT32 realsx = (UINT32)((sx + (x << 3)) - xoff_px) * usedxzoom;
+									drawgfx_line(cliprect, which_gfx, realcode, realcolor, flipx, flipy, (INT32)realsx, usedxzoom, use_shadow, real_y, line, opaque);
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+
+		if (num_raw & 0x8000) break;
+	}
+}
+
 static void draw_sprites(const rectangle &cliprect)
 {
 	UINT32 yoffset = (BURN_ENDIAN_SWAP_INT16(RamVReg[0x1a / 2]) << 16) | BURN_ENDIAN_SWAP_INT16(RamVReg[0x18 / 2]);
@@ -3528,7 +4147,6 @@ static void draw_sprites(const rectangle &cliprect)
 	UINT32 yzoom = (BURN_ENDIAN_SWAP_INT16(RamVReg[0x1e / 2]) << 16) | BURN_ENDIAN_SWAP_INT16(RamVReg[0x1c / 2]);
 	yzoom &= 0x07ffffff;
 	bool yzoominverted = false;
-	bool xzoominverted = false;
 
 	if (yzoom & 0x04000000)
 	{
@@ -3547,7 +4165,6 @@ static void draw_sprites(const rectangle &cliprect)
 	if (xzoom & 0x04000000)
 	{
 		xzoom = 0x8000000 - xzoom;
-		xzoominverted = true;
 	}
 
 	if (!xzoom)
@@ -3557,23 +4174,7 @@ static void draw_sprites(const rectangle &cliprect)
 
 	UINT32 inc2 = inc / xzoom;
 
-	for (INT32 y = cliprect.min_y; y <= cliprect.max_y; y++)
-	{
-		rectangle tempcliprect = cliprect;
-		tempcliprect.min_y = y;
-		tempcliprect.max_y = y;
-		INT32 yy;
-		if (!yzoominverted) {
-			yy = y;
-		} else {
-			yy = y * yzoom;
-			yy += yoffset;
-			yy &= 0x07ffffff;
-			yy >>= 16;
-			if (yy & 0x400) yy -= 0x800;
-		}
-		draw_sprites_line(tempcliprect, yy, y, xoffset, inc2, xzoominverted);
-	}
+	draw_sprites_band(cliprect, xoffset, inc2, yzoominverted, yzoom, yoffset);
 }
 
 static rectangle cliprect, defcliprect;
@@ -3603,9 +4204,10 @@ static INT32 DrvDrawBegin()
 
 static INT32 DrvDrawScanline(INT32 drawto)
 {
-	if (drawto < 1) return 0;
-	cliprect.max_y = drawto;
+	if (drawto > defcliprect.max_y + 1) drawto = defcliprect.max_y + 1;
+	if (drawto <= lastline) return 0;
 	cliprect.min_y = lastline;
+	cliprect.max_y = drawto - 1;
 	lastline = drawto;
 	if (BURN_ENDIAN_SWAP_INT16(RamVReg[0x30/2]) == 0) { // 1 = Blank Screen
 		if (pBurnDraw)
@@ -3617,7 +4219,7 @@ static INT32 DrvDrawScanline(INT32 drawto)
 
 static INT32 DrvDrawEnd()
 {
-	DrvDrawScanline(defcliprect.max_y);
+	DrvDrawScanline(defcliprect.max_y + 1);
 	BurnTransferCopy(CurPal);
 
 	return 0;
@@ -3626,11 +4228,6 @@ static INT32 DrvDrawEnd()
 static INT32 DrvDraw()
 {
 	DrvDrawBegin();
-
-	if (BURN_ENDIAN_SWAP_INT16(RamVReg[0x30/2]) == 0) { // 1 = Blank Screen
-		draw_sprites(cliprect);
-	}
-
 	DrvDrawEnd();
 
 	return 0;
