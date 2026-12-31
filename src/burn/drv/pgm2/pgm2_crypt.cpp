@@ -241,39 +241,62 @@ void pgm2_igs036_decrypt(UINT8 *rom, UINT32 romlen, const UINT8 *key, INT32 offs
     }
 }
 
-// MAME's bitswap<16>(v, 8,9,10,11,12,13,14,15,0,1,2,3,4,5,6,7)
-// swaps the two bytes AND reverses bit order within each byte
-static inline UINT16 pgm2_mask_bitswap(UINT16 v)
+// Precomputed lookup tables for fast PGM2 sprite mask & colour decoding.
+// pgm2_mask_bitswap(v) = bitswap<16>(v, 8..15, 0..7) reverses bit order within each byte
+// independently, which commutes with 16-bit endianness swap.
+static UINT8  s_pgm2_rev8[256];
+static UINT16 s_pgm2_u12_xor[1024]; /* native-endian XOR mask for even words */
+static UINT16 s_pgm2_u16_xor[2048]; /* native-endian XOR mask for odd words  */
+static bool   s_pgm2_mask_lut_ready = false;
+
+static void pgm2_init_mask_luts()
 {
-    return (UINT16)(
-        (pg2_bit(v, 8) << 15) | (pg2_bit(v, 9) << 14) | (pg2_bit(v, 10) << 13) | (pg2_bit(v, 11) << 12) |
-        (pg2_bit(v, 12) << 11) | (pg2_bit(v, 13) << 10) | (pg2_bit(v, 14) << 9) | (pg2_bit(v, 15) << 8) |
-        (pg2_bit(v, 0) << 7) | (pg2_bit(v, 1) << 6) | (pg2_bit(v, 2) << 5) | (pg2_bit(v, 3) << 4) |
-        (pg2_bit(v, 4) << 3) | (pg2_bit(v, 5) << 2) | (pg2_bit(v, 6) << 1) | (pg2_bit(v, 7) << 0));
+    if (s_pgm2_mask_lut_ready) return;
+    for (UINT32 b = 0; b < 256u; b++) {
+        UINT8 r = 0;
+        for (int k = 0; k < 8; k++)
+            if (b & (1u << k)) r |= (UINT8)(1u << (7 - k));
+        s_pgm2_rev8[b] = r;
+    }
+    for (UINT32 t = 0; t < 1024u; t++) {
+        UINT16 x = 0;
+        if (t & 0x0001u) x ^= 0x9004u;
+        if (t & 0x0002u) x ^= 0x0028u;
+        if (t & 0x0004u) x ^= 0x0182u;
+        if (t & 0x0008u) x ^= 0x0010u;
+        if (t & 0x0010u) x ^= 0x2040u;
+        if (t & 0x0020u) x ^= 0x0801u;
+        if (t & 0x0100u) x ^= 0x4000u;
+        if (t & 0x0200u) x ^= 0x0600u;
+        s_pgm2_u12_xor[t] = BURN_ENDIAN_SWAP_INT16(x);
+    }
+    for (UINT32 t = 0; t < 2048u; t++) {
+        UINT16 x = 0;
+        if (t & 0x0001u) x ^= 0x0010u;
+        if (t & 0x0002u) x ^= 0x2004u;
+        if (t & 0x0004u) x ^= 0x0801u;
+        if (t & 0x0008u) x ^= 0x0300u;
+        if (t & 0x0010u) x ^= 0x0080u;
+        if (t & 0x0020u) x ^= 0x0020u;
+        if (t & 0x0040u) x ^= 0x4008u;
+        if (t & 0x0080u) x ^= 0x1002u;
+        if (t & 0x0100u) x ^= 0x0400u;
+        if (t & 0x0200u) x ^= 0x0040u;
+        if (t & 0x0400u) x ^= 0x8000u;
+        s_pgm2_u16_xor[t] = BURN_ENDIAN_SWAP_INT16(x);
+    }
+    s_pgm2_mask_lut_ready = true;
 }
 
 void pgm2_iga_u16_decode_chunk(UINT16 *rom, INT32 len, UINT16 ixor, UINT32 basePair)
 {
-    for (INT32 i = 1; i < (len / 2); i += 2) {
-        UINT16 x = ixor;
-        INT32 t = (INT32)(basePair + (UINT32)(i >> 1));
-
-        if (t & 0x000001) x ^= 0x0010;
-        if (t & 0x000002) x ^= 0x2004;
-        if (t & 0x000004) x ^= 0x0801;
-        if (t & 0x000008) x ^= 0x0300;
-        if (t & 0x000010) x ^= 0x0080;
-        if (t & 0x000020) x ^= 0x0020;
-        if (t & 0x000040) x ^= 0x4008;
-        if (t & 0x000080) x ^= 0x1002;
-        if (t & 0x000100) x ^= 0x0400;
-        if (t & 0x000200) x ^= 0x0040;
-        if (t & 0x000400) x ^= 0x8000;
-
-        UINT16 v = BURN_ENDIAN_SWAP_INT16(rom[i]);
-        v ^= x;
-        v = pgm2_mask_bitswap(v);
-        rom[i] = BURN_ENDIAN_SWAP_INT16(v);
+    pgm2_init_mask_luts();
+    const UINT16 ix = BURN_ENDIAN_SWAP_INT16(ixor);
+    const INT32 nwords = len >> 1;
+    UINT32 t = basePair;
+    for (INT32 i = 1; i < nwords; i += 2, t++) {
+        UINT16 u = (UINT16)(rom[i] ^ ix ^ s_pgm2_u16_xor[t & 2047u]);
+        rom[i] = (UINT16)((s_pgm2_rev8[u >> 8] << 8) | s_pgm2_rev8[u & 0xffu]);
     }
 }
 
@@ -284,23 +307,13 @@ static void pgm2_iga_u16_decode(UINT16 *rom, INT32 len, UINT16 ixor)
 
 void pgm2_iga_u12_decode_chunk(UINT16 *rom, INT32 len, UINT16 ixor, UINT32 basePair)
 {
-    for (INT32 i = 0; i < (len / 2); i += 2) {
-        UINT16 x = ixor;
-        INT32 t = (INT32)(basePair + (UINT32)(i >> 1));
-
-        if (t & 0x000001) x ^= 0x9004;
-        if (t & 0x000002) x ^= 0x0028;
-        if (t & 0x000004) x ^= 0x0182;
-        if (t & 0x000008) x ^= 0x0010;
-        if (t & 0x000010) x ^= 0x2040;
-        if (t & 0x000020) x ^= 0x0801;
-        if (t & 0x000100) x ^= 0x4000;
-        if (t & 0x000200) x ^= 0x0600;
-
-        UINT16 v = BURN_ENDIAN_SWAP_INT16(rom[i]);
-        v ^= x;
-        v = pgm2_mask_bitswap(v);
-        rom[i] = BURN_ENDIAN_SWAP_INT16(v);
+    pgm2_init_mask_luts();
+    const UINT16 ix = BURN_ENDIAN_SWAP_INT16(ixor);
+    const INT32 nwords = len >> 1;
+    UINT32 t = basePair;
+    for (INT32 i = 0; i < nwords; i += 2, t++) {
+        UINT16 u = (UINT16)(rom[i] ^ ix ^ s_pgm2_u12_xor[t & 1023u]);
+        rom[i] = (UINT16)((s_pgm2_rev8[u >> 8] << 8) | s_pgm2_rev8[u & 0xffu]);
     }
 }
 
@@ -309,18 +322,65 @@ static void pgm2_iga_u12_decode(UINT16 *rom, INT32 len, UINT16 ixor)
     pgm2_iga_u12_decode_chunk(rom, len, ixor, 0u);
 }
 
+void pgm2_iga_mask_decode_chunk(UINT16 *rom, INT32 len, UINT16 ixor, UINT32 basePair)
+{
+    pgm2_init_mask_luts();
+    const UINT16 ix = BURN_ENDIAN_SWAP_INT16(ixor);
+    const INT32 npairs = len >> 2;
+    const UINT8 *rev8 = s_pgm2_rev8;
+    const UINT16 *u12 = s_pgm2_u12_xor;
+    const UINT16 *u16 = s_pgm2_u16_xor;
+    UINT32 t = basePair;
+    UINT16 *p = rom;
+    for (INT32 i = 0; i < npairs; i++, t++, p += 2) {
+        UINT16 a = (UINT16)(p[0] ^ ix ^ u12[t & 1023u]);
+        UINT16 b = (UINT16)(p[1] ^ ix ^ u16[t & 2047u]);
+        p[0] = (UINT16)((rev8[a >> 8] << 8) | rev8[a & 0xffu]);
+        p[1] = (UINT16)((rev8[b >> 8] << 8) | rev8[b & 0xffu]);
+    }
+    if ((len & 2) != 0) {
+        UINT16 a = (UINT16)(p[0] ^ ix ^ u12[t & 1023u]);
+        p[0] = (UINT16)((rev8[a >> 8] << 8) | rev8[a & 0xffu]);
+    }
+}
+
 void pgm2_sprite_colour_decode_chunk(UINT16 *rom, INT32 len)
 {
-    for (INT32 i = 0; i < (len / 2); i++) {
-        UINT16 v = BURN_ENDIAN_SWAP_INT16(rom[i]);
-        v = (UINT16)((pg2_bit(v, 15) << 15) | (pg2_bit(v, 14) << 14) | (pg2_bit(v, 13) << 13) |
-                     (pg2_bit(v, 12) << 12) | (pg2_bit(v, 11) << 11) | (pg2_bit(v, 5) << 10) |
-                     (pg2_bit(v, 4) << 9)  | (pg2_bit(v, 3) << 8)  | (pg2_bit(v, 7) << 7)  |
-                     (pg2_bit(v, 6) << 6)  | (pg2_bit(v, 10) << 5) | (pg2_bit(v, 9) << 4)  |
-                     (pg2_bit(v, 8) << 3)  | (pg2_bit(v, 2) << 2)  | (pg2_bit(v, 1) << 1)  |
-                     (pg2_bit(v, 0) << 0));
-        rom[i] = BURN_ENDIAN_SWAP_INT16(v);
+    INT32 nwords = len >> 1;
+    INT32 i = 0;
+#ifdef WORDS_BIGENDIAN
+    if (((uintptr_t)rom & 7u) == 0) {
+        UINT64 *p64 = (UINT64 *)rom;
+        INT32 n64 = nwords >> 2;
+        for (INT32 k = 0; k < n64; k++) {
+            UINT64 q = p64[k];
+            p64[k] = (q & 0xC7F8C7F8C7F8C7F8ULL)
+                   | ((q & 0x3800380038003800ULL) >> 11)
+                   | ((q & 0x0007000700070007ULL) << 11);
+        }
+        i = n64 << 2;
     }
+    for (; i < nwords; i++) {
+        UINT16 u = rom[i];
+        rom[i] = (UINT16)((u & 0xC7F8u) | ((u & 0x3800u) >> 11) | ((u & 0x0007u) << 11));
+    }
+#else
+    if (((uintptr_t)rom & 7u) == 0) {
+        UINT64 *p64 = (UINT64 *)rom;
+        INT32 n64 = nwords >> 2;
+        for (INT32 k = 0; k < n64; k++) {
+            UINT64 q = p64[k];
+            p64[k] = (q & 0xF8C7F8C7F8C7F8C7ULL)
+                   | ((q & 0x0038003800380038ULL) << 5)
+                   | ((q & 0x0700070007000700ULL) >> 5);
+        }
+        i = n64 << 2;
+    }
+    for (; i < nwords; i++) {
+        UINT16 u = rom[i];
+        rom[i] = (UINT16)((u & 0xF8C7u) | ((u & 0x0038u) << 5) | ((u & 0x0700u) >> 5));
+    }
+#endif
 }
 
 static void pgm2_sprite_colour_decode(UINT16 *rom, INT32 len)
