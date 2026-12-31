@@ -39,6 +39,10 @@
 #include <sys/systime.h>
 #include <ppu-lv2.h>
 #include <sys/file.h>
+#include <sys/thread.h>
+#include <lv2/thread.h>
+#include <sys/sem.h>
+#include <sys/mutex.h>
 #include <lv2/sysfs.h>
 #include <rsx/rsx.h>
 #include <rsx/gcm_sys.h>
@@ -48,6 +52,9 @@ extern "C" gcmContextData *ps3_rsx_ensure_context(void);
 extern "C" void ps3_rsx_ctx_lock(void);
 extern "C" void ps3_rsx_ctx_unlock(void);
 extern "C" s32 rsxContextCallback(gcmContextData *context, u32 count);
+extern "C" void ps3_rsx_show_loading_progress(const char *title, const char *detail, int percent) __attribute__((weak));
+extern "C" int  ps3_rsx_is_video_initialized(void) __attribute__((weak));
+static uint32_t pgm2_psl1ght_avail_kib();
 #endif
 
 // ---------------------------------------------------------------------------
@@ -192,6 +199,11 @@ UINT8 *Pgm2SndPageCache = NULL;
 INT32  Pgm2SndPageTag[PGM2_PS3_SND_CACHE_PAGES];
 UINT8  Pgm2SndSetLru[PGM2_PS3_SND_CACHE_PAGES >> 2];
 INT32  nPgm2SndFileCacheActive = 0;
+UINT8 *Pgm2SndHdrBuf    = NULL;
+UINT32 Pgm2SndHdrLen    = 0;
+UINT8 *Pgm2SndTailBuf   = NULL;
+UINT32 Pgm2SndTailStart = 0;
+UINT32 Pgm2SndTailLen   = 0;
 
 #if defined(__PSL1GHT__)
 typedef s32 pgm2_cache_fh_t;
@@ -202,30 +214,101 @@ static inline pgm2_cache_fh_t pgm2_cache_fh_open(const char *path)
     s32 fd = -1;
     return (sysLv2FsOpen(path, SYS_O_RDONLY, &fd, 0, NULL, 0) == 0) ? fd : -1;
 }
+static inline pgm2_cache_fh_t pgm2_cache_fh_create(const char *path)
+{
+    s32 fd = -1;
+    return (sysLv2FsOpen(path, SYS_O_WRONLY | SYS_O_CREAT | SYS_O_TRUNC, &fd, 0666, NULL, 0) == 0) ? fd : -1;
+}
 static inline void pgm2_cache_fh_close(pgm2_cache_fh_t &fh)
 {
     if (fh >= 0) { sysLv2FsClose(fh); fh = -1; }
 }
-static inline size_t pgm2_cache_fh_read_at(pgm2_cache_fh_t fh, uint64_t off, void *dst, size_t want)
+static inline bool pgm2_cache_fh_seek(pgm2_cache_fh_t fh, uint64_t off)
+{
+    if (fh < 0) return false;
+    u64 pos = 0;
+    return sysLv2FsLSeek64(fh, (s64)off, SEEK_SET, &pos) == 0;
+}
+static inline size_t pgm2_cache_fh_read_seq(pgm2_cache_fh_t fh, void *dst, size_t want)
 {
     if (fh < 0) return 0;
-    u64 pos = 0, got = 0;
-    if (sysLv2FsLSeek64(fh, (s64)off, SEEK_SET, &pos) != 0) return 0;
-    if (sysLv2FsRead(fh, dst, (u64)want, &got) != 0) return 0;
-    return (size_t)got;
+    UINT8 *p = (UINT8 *)dst;
+    size_t done = 0;
+    while (done < want) {
+        u64 got = 0;
+        if (sysLv2FsRead(fh, p + done, (u64)(want - done), &got) != 0 || got == 0)
+            break;
+        done += (size_t)got;
+    }
+    return done;
+}
+static inline bool pgm2_cache_fh_write_all(pgm2_cache_fh_t fh, const void *src, size_t len)
+{
+    if (fh < 0) return false;
+    const UINT8 *p = (const UINT8 *)src;
+    size_t done = 0;
+    while (done < len) {
+        u64 wrote = 0;
+        if (sysLv2FsWrite(fh, p + done, (u64)(len - done), &wrote) != 0 || wrote == 0)
+            return false;
+        done += (size_t)wrote;
+    }
+    return true;
+}
+static inline size_t pgm2_cache_fh_read_at(pgm2_cache_fh_t fh, uint64_t off, void *dst, size_t want)
+{
+    if (!pgm2_cache_fh_seek(fh, off)) return 0;
+    return pgm2_cache_fh_read_seq(fh, dst, want);
 }
 #else
 typedef FILE *pgm2_cache_fh_t;
 #define PGM2_CACHE_FH_INVALID NULL
 static inline bool pgm2_cache_fh_valid(pgm2_cache_fh_t fh) { return fh != NULL; }
 static inline pgm2_cache_fh_t pgm2_cache_fh_open(const char *path) { return fopen(path, "rb"); }
+static inline pgm2_cache_fh_t pgm2_cache_fh_create(const char *path) { return fopen(path, "wb"); }
 static inline void pgm2_cache_fh_close(pgm2_cache_fh_t &fh) { if (fh) { fclose(fh); fh = NULL; } }
+static inline bool pgm2_cache_fh_seek(pgm2_cache_fh_t fh, uint64_t off) { return fh && fseek(fh, (long)off, SEEK_SET) == 0; }
+static inline size_t pgm2_cache_fh_read_seq(pgm2_cache_fh_t fh, void *dst, size_t want) { return fh ? fread(dst, 1, want, fh) : 0; }
+static inline bool pgm2_cache_fh_write_all(pgm2_cache_fh_t fh, const void *src, size_t len) { return fh && fwrite(src, 1, len, fh) == len; }
 static inline size_t pgm2_cache_fh_read_at(pgm2_cache_fh_t fh, uint64_t off, void *dst, size_t want)
 {
-    if (!fh || fseek(fh, (long)off, SEEK_SET) != 0) return 0;
-    return fread(dst, 1, want, fh);
+    if (!pgm2_cache_fh_seek(fh, off)) return 0;
+    return pgm2_cache_fh_read_seq(fh, dst, want);
 }
 #endif
+
+static char g_pgm2_prog_title[96];
+
+static void pgm2_progress_begin()
+{
+#if defined(__PSL1GHT__)
+    const char *drv = BurnDrvGetTextA(DRV_NAME);
+    snprintf(g_pgm2_prog_title, sizeof(g_pgm2_prog_title), "PGM2 Cache: %s",
+        (drv && drv[0]) ? drv : "Loading");
+    if (ps3_rsx_show_loading_progress)
+        ps3_rsx_show_loading_progress(g_pgm2_prog_title, "Preparing ROMs...", 0);
+#endif
+}
+
+static void pgm2_progress_report(const char *detail, int percent)
+{
+#if defined(__PSL1GHT__)
+    if (ps3_rsx_show_loading_progress)
+        ps3_rsx_show_loading_progress(g_pgm2_prog_title[0] ? g_pgm2_prog_title : "PGM2 Cache",
+            detail, percent);
+#else
+    (void)detail; (void)percent;
+#endif
+}
+
+static void pgm2_progress_end()
+{
+#if defined(__PSL1GHT__)
+    if (ps3_rsx_show_loading_progress)
+        ps3_rsx_show_loading_progress(NULL, NULL, -1);
+    g_pgm2_prog_title[0] = '\0';
+#endif
+}
 
 enum {
     PGM2_VRAM_PACK_RAW  = 0,
@@ -243,6 +326,7 @@ struct Pgm2VramBacking {
     UINT8   pack_mode;      /* PGM2_VRAM_PACK_* */
     UINT8   has_tail_tpl;   /* 1 = pages >= active_pages match tail_tpl (or zero) */
     UINT8   tail_is_zero;   /* 1 = tail_tpl is all zero bytes */
+    UINT8   partial_prefix; /* 1 = only [0..active_pages-1] resident in VRAM; >= active_pages falls back to HDD */
     UINT8  *tail_tpl;       /* 16 KiB template when has_tail_tpl && !tail_is_zero */
     UINT16 *sparse_map;     /* NULL = dense; non-NULL: [total_pages] -> compact VRAM page or 0xFFFF=zero */
 };
@@ -542,8 +626,123 @@ static inline bool pgm2_page_is_zero(const UINT8 *pg)
     return true;
 }
 
+static const char *pgm2CacheDir();
+
+struct Pgm2VmapHeader {
+    UINT32 magic;       /* 0x564D4150 'VMAP' */
+    UINT32 version;     /* 1 */
+    UINT32 totalLen;
+    UINT32 totalPages;
+    UINT32 activePages;
+    UINT32 vramBytes;
+    UINT32 pageStride;
+    UINT8  packMode;
+    UINT8  hasTailTpl;
+    UINT8  tailIsZero;
+    UINT8  hasSparseMap;
+};
+
+static void pgm2BuildVmapPath(char *out, size_t outSz, const char *tag)
+{
+    const char *dir = pgm2CacheDir();
+    const char *drv = BurnDrvGetTextA(DRV_NAME);
+    const char *drvTag = (drv && drv[0]) ? drv : "game";
+    snprintf(out, outSz, "%s/fbneo-pgm2-%s-%s.cache.vmap", dir, drvTag, tag);
+}
+
+static bool pgm2LoadVmap(const char *vmapPath, UINT32 totalLen, UINT32 totalPages,
+    UINT8 packMode, UINT32 pageStride,
+    UINT32 *outActivePages, UINT32 *outVramBytes,
+    bool *outHasTailTpl, bool *outTailIsZero, UINT8 **outTailTpl,
+    UINT16 **outSparseMap, UINT32 *outSparseActive)
+{
+    FILE *vf = fopen(vmapPath, "rb");
+    if (!vf) return false;
+    Pgm2VmapHeader hdr;
+    if (fread(&hdr, 1, sizeof(hdr), vf) != sizeof(hdr) ||
+        hdr.magic != 0x564D4150u || hdr.version != 1u ||
+        hdr.totalLen != totalLen || hdr.totalPages != totalPages ||
+        hdr.packMode != packMode || hdr.pageStride != pageStride ||
+        hdr.activePages > totalPages)
+    {
+        fclose(vf);
+        return false;
+    }
+
+    UINT8 *tailTpl = NULL;
+    UINT16 *sparseMap = NULL;
+    bool ok = true;
+
+    if (hdr.hasTailTpl && !hdr.tailIsZero) {
+        tailTpl = (UINT8 *)memalign(128, PGM2_PS3_PAGE_SIZE);
+        if (!tailTpl || fread(tailTpl, 1, PGM2_PS3_PAGE_SIZE, vf) != PGM2_PS3_PAGE_SIZE)
+            ok = false;
+    }
+    if (ok && hdr.hasSparseMap) {
+        if (hdr.vramBytes != hdr.activePages * pageStride || hdr.activePages > 65534u) {
+            ok = false;
+        } else {
+            sparseMap = (UINT16 *)malloc((size_t)totalPages * sizeof(UINT16));
+            if (!sparseMap || fread(sparseMap, sizeof(UINT16), totalPages, vf) != totalPages) {
+                ok = false;
+            } else {
+                for (UINT32 p = 0; p < totalPages; ++p) {
+                    if (sparseMap[p] != 0xFFFFu && sparseMap[p] >= hdr.activePages) {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    fclose(vf);
+    if (!ok) {
+        if (tailTpl) free(tailTpl);
+        if (sparseMap) free(sparseMap);
+        return false;
+    }
+
+    *outActivePages  = hdr.hasSparseMap ? totalPages : hdr.activePages;
+    *outSparseActive = hdr.activePages;
+    *outVramBytes    = hdr.vramBytes;
+    *outHasTailTpl   = (hdr.hasTailTpl != 0);
+    *outTailIsZero   = (hdr.tailIsZero != 0);
+    *outTailTpl      = tailTpl;
+    *outSparseMap    = sparseMap;
+    return true;
+}
+
+static void pgm2SaveVmap(const char *vmapPath, UINT32 totalLen, UINT32 totalPages,
+    UINT32 activePages, UINT32 vramBytes, UINT32 pageStride, UINT8 packMode,
+    bool hasTailTpl, bool tailIsZero, const UINT8 *tailTpl, const UINT16 *sparseMap)
+{
+    Pgm2VmapHeader hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.magic        = 0x564D4150u;
+    hdr.version      = 1u;
+    hdr.totalLen     = totalLen;
+    hdr.totalPages   = totalPages;
+    hdr.activePages  = activePages;
+    hdr.vramBytes    = vramBytes;
+    hdr.pageStride   = pageStride;
+    hdr.packMode     = packMode;
+    hdr.hasTailTpl   = hasTailTpl ? 1u : 0u;
+    hdr.tailIsZero   = tailIsZero ? 1u : 0u;
+    hdr.hasSparseMap = (sparseMap != NULL) ? 1u : 0u;
+
+    FILE *vf = fopen(vmapPath, "wb");
+    if (!vf) return;
+    bool ok = (fwrite(&hdr, 1, sizeof(hdr), vf) == sizeof(hdr));
+    if (ok && hasTailTpl && !tailIsZero && tailTpl)
+        ok = (fwrite(tailTpl, 1, PGM2_PS3_PAGE_SIZE, vf) == PGM2_PS3_PAGE_SIZE);
+    if (ok && sparseMap)
+        ok = (fwrite(sparseMap, sizeof(UINT16), totalPages, vf) == totalPages);
+    fclose(vf);
+    if (!ok) remove(vmapPath);
+}
+
 static bool pgm2TryLoadVramBacking(const char *tag, pgm2_cache_fh_t fd, UINT32 totalLen,
-    UINT8 packMode, Pgm2VramBacking *outVb)
+    UINT8 packMode, Pgm2VramBacking *outVb, bool allowPartialPrefix = false)
 {
     memset(outVb, 0, sizeof(*outVb));
     if (!pgm2_cache_fh_valid(fd) || totalLen == 0) return false;
@@ -553,122 +752,180 @@ static bool pgm2TryLoadVramBacking(const char *tag, pgm2_cache_fh_t fd, UINT32 t
     const UINT32 pageSz = PGM2_PS3_PAGE_SIZE;
     const UINT32 fullPages = totalLen >> PGM2_PS3_PAGE_SHIFT;
     const UINT32 totalPages = (totalLen + pageSz - 1u) >> PGM2_PS3_PAGE_SHIFT;
-    const UINT32 chunkSz = 256u * 1024u;
+    const UINT32 batchMaxPgs = 64u; /* 1 MiB sequential I/O chunks */
+    const UINT32 chunkSz = batchMaxPgs * pageSz;
     UINT8 *scratch = (UINT8 *)memalign(128, chunkSz);
     if (!scratch) return false;
-
-    /* Step 1: Backward scan for trailing repeating 16 KiB pages (all-zero or identical
-     * decoded padding such as KOV3 MASK's trailing 31.12 MiB). */
-    UINT32 activePages = totalPages;
-    UINT8 *tailTpl = NULL;
-    bool hasTailTpl = false;
-    bool tailIsZero = false;
-    if (fullPages >= 2u && (fullPages << PGM2_PS3_PAGE_SHIFT) == totalLen) {
-        UINT8 *lastPg = (UINT8 *)memalign(128, pageSz);
-        if (lastPg) {
-            if (pgm2_cache_fh_read_at(fd, (uint64_t)(fullPages - 1u) << PGM2_PS3_PAGE_SHIFT, lastPg, pageSz) == pageSz) {
-                UINT32 cur = fullPages - 1u;
-                while (cur > 0u) {
-                    UINT32 batchPgs = (cur > 16u) ? 16u : cur;
-                    UINT32 startPg = cur - batchPgs;
-                    size_t want = (size_t)batchPgs << PGM2_PS3_PAGE_SHIFT;
-                    if (pgm2_cache_fh_read_at(fd, (uint64_t)startPg << PGM2_PS3_PAGE_SHIFT, scratch, want) != want)
-                        break;
-                    bool diffFound = false;
-                    for (INT32 k = (INT32)batchPgs - 1; k >= 0; --k) {
-                        if (memcmp(scratch + ((size_t)k << PGM2_PS3_PAGE_SHIFT), lastPg, pageSz) != 0) {
-                            cur = startPg + (UINT32)k + 1u;
-                            diffFound = true;
-                            break;
-                        }
-                    }
-                    if (diffFound) break;
-                    cur = startPg;
-                }
-                if (fullPages - cur >= 2u) {
-                    activePages = cur;
-                    hasTailTpl = true;
-                    tailIsZero = true;
-                    const UINT64 *q = (const UINT64 *)lastPg;
-                    for (UINT32 i = 0; i < (pageSz >> 3); ++i) {
-                        if (q[i] != 0ULL) { tailIsZero = false; break; }
-                    }
-                    if (!tailIsZero) {
-                        tailTpl = lastPg;
-                        lastPg = NULL;
-                    }
-                }
-            }
-            if (lastPg) free(lastPg);
-        }
-    }
 
     const UINT32 pageStride = (packMode == PGM2_VRAM_PACK_6BPP) ? ((pageSz * 3u) >> 2)
                             : (packMode == PGM2_VRAM_PACK_7BPP) ? ((pageSz * 7u) >> 3)
                             : pageSz; /* 12288, 14336, or 16384 */
-    UINT32 vramBytes = (packMode != PGM2_VRAM_PACK_RAW)
-        ? (activePages * pageStride)
-        : ((activePages == totalPages) ? totalLen : (activePages * pageSz));
 
-    /* Step 1b: For large 6bpp COL regions (>128 MiB packed, e.g. kof98umh/kof98umhd with
-     * an unpopulated 128 MiB spa1/spb1 gap), build a sparse zero-page map so only non-zero
-     * pages occupy RSX VRAM (112.5 MiB instead of 210+ MiB). */
+    char vmapPath[280];
+    char progMsg[96];
+    pgm2BuildVmapPath(vmapPath, sizeof(vmapPath), tag);
+
+    UINT32 activePages = totalPages;
+    UINT32 sparseActive = totalPages;
+    UINT32 vramBytes = 0;
+    UINT8 *tailTpl = NULL;
     UINT16 *sparseMap = NULL;
-    UINT32 sparseActive = activePages;
-    if (packMode == PGM2_VRAM_PACK_6BPP && vramBytes > 128u * 1024u * 1024u
-        && (fullPages << PGM2_PS3_PAGE_SHIFT) == totalLen && totalPages <= 65534u) {
-        sparseMap = (UINT16 *)malloc((size_t)totalPages * sizeof(UINT16));
-        if (sparseMap) {
-            for (UINT32 p = 0; p < totalPages; ++p) sparseMap[p] = 0xFFFFu;
-            UINT32 nzCount = 0;
-            bool scanOk = true;
-            for (UINT32 p = 0; p < activePages; p += 16u) {
-                UINT32 batchPgs = activePages - p;
-                if (batchPgs > 16u) batchPgs = 16u;
-                size_t want = (size_t)batchPgs << PGM2_PS3_PAGE_SHIFT;
-                if (pgm2_cache_fh_read_at(fd, (uint64_t)p << PGM2_PS3_PAGE_SHIFT, scratch, want) != want) {
-                    scanOk = false;
-                    break;
-                }
-                for (UINT32 k = 0; k < batchPgs; ++k) {
-                    const UINT8 *pgPtr = scratch + ((size_t)k << PGM2_PS3_PAGE_SHIFT);
-                    if (!pgm2_page_is_zero(pgPtr)) {
-                        if (nzCount >= 0xFFFFu) { scanOk = false; break; }
-                        sparseMap[p + k] = (UINT16)nzCount++;
+    bool hasTailTpl = false;
+    bool tailIsZero = false;
+
+    bool vmapHit = pgm2LoadVmap(vmapPath, totalLen, totalPages, packMode, pageStride,
+        &activePages, &vramBytes, &hasTailTpl, &tailIsZero, &tailTpl, &sparseMap, &sparseActive);
+
+    if (!vmapHit) {
+        /* Step 1: Backward scan for trailing repeating 16 KiB pages (all-zero or identical
+         * decoded padding such as KOV3 MASK's trailing 31.12 MiB). */
+        activePages = totalPages;
+        if (fullPages >= 2u && (fullPages << PGM2_PS3_PAGE_SHIFT) == totalLen) {
+            UINT8 *lastPg = (UINT8 *)memalign(128, pageSz);
+            if (lastPg) {
+                if (pgm2_cache_fh_read_at(fd, (uint64_t)(fullPages - 1u) << PGM2_PS3_PAGE_SHIFT, lastPg, pageSz) == pageSz) {
+                    UINT32 cur = fullPages - 1u;
+                    while (cur > 0u) {
+                        UINT32 batchPgs = (cur > batchMaxPgs) ? batchMaxPgs : cur;
+                        UINT32 startPg = cur - batchPgs;
+                        size_t want = (size_t)batchPgs << PGM2_PS3_PAGE_SHIFT;
+                        if (pgm2_cache_fh_read_at(fd, (uint64_t)startPg << PGM2_PS3_PAGE_SHIFT, scratch, want) != want)
+                            break;
+                        bool diffFound = false;
+                        for (INT32 k = (INT32)batchPgs - 1; k >= 0; --k) {
+                            if (memcmp(scratch + ((size_t)k << PGM2_PS3_PAGE_SHIFT), lastPg, pageSz) != 0) {
+                                cur = startPg + (UINT32)k + 1u;
+                                diffFound = true;
+                                break;
+                            }
+                        }
+                        if (diffFound) break;
+                        cur = startPg;
+                    }
+                    if (fullPages - cur >= 2u) {
+                        activePages = cur;
+                        hasTailTpl = true;
+                        tailIsZero = true;
+                        const UINT64 *q = (const UINT64 *)lastPg;
+                        for (UINT32 i = 0; i < (pageSz >> 3); ++i) {
+                            if (q[i] != 0ULL) { tailIsZero = false; break; }
+                        }
+                        if (!tailIsZero) {
+                            tailTpl = lastPg;
+                            lastPg = NULL;
+                        }
                     }
                 }
-                if (!scanOk) break;
-            }
-            /* If trailing template is non-zero, don't lose those pages under sparse mode */
-            if (scanOk && hasTailTpl && !tailIsZero) scanOk = false;
-            if (scanOk && nzCount < activePages) {
-                sparseActive = nzCount;
-                vramBytes = nzCount * pageStride;
-                if (tailTpl) { free(tailTpl); tailTpl = NULL; }
-                hasTailTpl = false;
-                tailIsZero = false;
-            } else {
-                free(sparseMap);
-                sparseMap = NULL;
+                if (lastPg) free(lastPg);
             }
         }
+
+        vramBytes = (packMode != PGM2_VRAM_PACK_RAW)
+            ? (activePages * pageStride)
+            : ((activePages == totalPages) ? totalLen : (activePages * pageSz));
+
+        /* Step 1b: For large 6bpp COL regions (>128 MiB packed, e.g. kof98umh/kof98umhd with
+         * an unpopulated 128 MiB spa1/spb1 gap), build a sparse zero-page map so only non-zero
+         * pages occupy RSX VRAM (112.5 MiB instead of 210+ MiB). */
+        sparseActive = activePages;
+        if (packMode == PGM2_VRAM_PACK_6BPP && vramBytes > 128u * 1024u * 1024u
+            && (fullPages << PGM2_PS3_PAGE_SHIFT) == totalLen && totalPages <= 65534u) {
+            sparseMap = (UINT16 *)malloc((size_t)totalPages * sizeof(UINT16));
+            if (sparseMap) {
+                for (UINT32 p = 0; p < totalPages; ++p) sparseMap[p] = 0xFFFFu;
+                UINT32 nzCount = 0;
+                bool scanOk = pgm2_cache_fh_seek(fd, 0);
+                snprintf(progMsg, sizeof(progMsg), "Indexing %s pages (0/%u MB)...", tag, (unsigned)(totalLen >> 20));
+                pgm2_progress_report(progMsg, 0);
+                for (UINT32 p = 0; scanOk && p < activePages; p += batchMaxPgs) {
+                    UINT32 batchPgs = activePages - p;
+                    if (batchPgs > batchMaxPgs) batchPgs = batchMaxPgs;
+                    size_t want = (size_t)batchPgs << PGM2_PS3_PAGE_SHIFT;
+                    if (pgm2_cache_fh_read_seq(fd, scratch, want) != want) {
+                        scanOk = false;
+                        break;
+                    }
+                    for (UINT32 k = 0; k < batchPgs; ++k) {
+                        const UINT8 *pgPtr = scratch + ((size_t)k << PGM2_PS3_PAGE_SHIFT);
+                        if (!pgm2_page_is_zero(pgPtr)) {
+                            if (nzCount >= 0xFFFFu) { scanOk = false; break; }
+                            sparseMap[p + k] = (UINT16)nzCount++;
+                        }
+                    }
+                    UINT32 donePgs = p + batchPgs;
+                    snprintf(progMsg, sizeof(progMsg), "Indexing %s pages (%u/%u MB)...",
+                        tag, (unsigned)((donePgs * pageSz) >> 20), (unsigned)((activePages * pageSz) >> 20));
+                    pgm2_progress_report(progMsg, (int)((donePgs * 100ULL) / (activePages ? activePages : 1u)));
+                }
+                if (scanOk && hasTailTpl && !tailIsZero) scanOk = false;
+                if (scanOk && nzCount < activePages) {
+                    sparseActive = nzCount;
+                    vramBytes = nzCount * pageStride;
+                    if (tailTpl) { free(tailTpl); tailTpl = NULL; }
+                    hasTailTpl = false;
+                    tailIsZero = false;
+                } else {
+                    free(sparseMap);
+                    sparseMap = NULL;
+                }
+            }
+        }
+
+        pgm2SaveVmap(vmapPath, totalLen, totalPages,
+            sparseMap ? sparseActive : activePages,
+            vramBytes, pageStride, packMode,
+            hasTailTpl, tailIsZero, tailTpl, sparseMap);
     }
 
-    /* Step 2: Reserve a 6 MiB headroom guard (RetroArch 1080p display/depth/menu/font
-     * buffers are already allocated before core load; runtime core textures need < 1 MiB). */
+    /* Step 2: Allocate VRAM first, then verify RSX headroom guard and release it.
+     * Allocating vram BEFORE guard avoids carving a 36 MiB hole between consecutive
+     * regions (e.g. col 112.5 MiB + mask 58.7 MiB = 171.2 MiB fit contiguously).
+     * - Video already initialized (menu launch): 6 MiB guard for runtime textures/fonts.
+     * - Cross-core exitspawn (before rsx_init): 36 MiB guard (+ ~8 MiB early FB freed
+     *   in rsx_init = ~44 MiB total) for 1080p depth + display + menu buffers. */
     UINT8 *vram = NULL;
     u32 local_off = 0;
+    bool partialPrefix = false;
     if (vramBytes > 0) {
-        void *guard = rsxMemalign(128, 6u * 1024u * 1024u);
-        if (!guard) {
-            bprintf(PRINT_IMPORTANT, _T("[FBNeo] PS3 PGM2 VRAM(%s): guard(6MB) unavailable, keeping HDD\n"), tag);
-            free(scratch);
-            if (tailTpl) free(tailTpl);
-            if (sparseMap) free(sparseMap);
-            return false;
-        }
+        const bool videoReady = (ps3_rsx_is_video_initialized != NULL)
+            ? (ps3_rsx_is_video_initialized() != 0) : false;
+        const UINT32 guardMB = videoReady ? 6u : 36u;
+        const UINT32 guardBytes = guardMB * 1024u * 1024u;
         vram = (UINT8 *)rsxMemalign(128, vramBytes);
-        rsxFree(guard);
+        if (vram) {
+            void *guard = rsxMemalign(128, guardBytes);
+            if (guard) {
+                rsxFree(guard);
+            } else {
+                rsxFree(vram);
+                vram = NULL;
+                bprintf(PRINT_IMPORTANT, _T("[FBNeo] PS3 PGM2 VRAM(%s): guard(%uMB) unavailable after alloc(%uKB), keeping HDD\n"),
+                    tag, (unsigned)guardMB, (unsigned)(vramBytes >> 10));
+            }
+        }
+        if (!vram && allowPartialPrefix && packMode == PGM2_VRAM_PACK_RAW && !sparseMap) {
+            static const UINT32 kPrefixMB[] = { 40u, 32u, 24u, 16u, 12u, 8u };
+            for (UINT32 pi = 0; pi < sizeof(kPrefixMB) / sizeof(kPrefixMB[0]); ++pi) {
+                UINT32 tryBytes = kPrefixMB[pi] * 1024u * 1024u;
+                if (tryBytes >= vramBytes) continue;
+                UINT8 *cand = (UINT8 *)rsxMemalign(128, tryBytes);
+                if (cand) {
+                    void *guard = rsxMemalign(128, guardBytes);
+                    if (guard) {
+                        rsxFree(guard);
+                        vram = cand;
+                        vramBytes = tryBytes;
+                        activePages = tryBytes >> PGM2_PS3_PAGE_SHIFT;
+                        if (tailTpl) { free(tailTpl); tailTpl = NULL; }
+                        hasTailTpl = false;
+                        tailIsZero = false;
+                        partialPrefix = true;
+                        break;
+                    }
+                    rsxFree(cand);
+                }
+            }
+        }
         if (!vram) {
             bprintf(PRINT_IMPORTANT, _T("[FBNeo] PS3 PGM2 VRAM(%s): alloc(%uKB) skipped, keeping HDD\n"),
                 tag, (unsigned)(vramBytes >> 10));
@@ -686,43 +943,72 @@ static bool pgm2TryLoadVramBacking(const char *tag, pgm2_cache_fh_t fd, UINT32 t
         }
     }
 
-    /* Step 3: Stream activePages into RSX VRAM (packing COL 6bpp / BG 7bpp on the fly). */
+    /* Step 3: Stream activePages into RSX VRAM (1 MiB sequential I/O + packing on the fly). */
     const uint64_t t0 = (uint64_t)sysGetSystemTime();
     const UINT32 packBufBytes = (packMode == PGM2_VRAM_PACK_6BPP) ? ((chunkSz * 3u) >> 2)
                               : (packMode == PGM2_VRAM_PACK_7BPP) ? ((chunkSz * 7u) >> 3)
                               : 0u;
     UINT8 *packBuf = (packBufBytes > 0) ? (UINT8 *)memalign(128, packBufBytes) : NULL;
     bool ok = (packMode == PGM2_VRAM_PACK_RAW || packBuf != NULL);
+    const UINT32 totalVramMB = (vramBytes + (1u << 19)) >> 20;
+    snprintf(progMsg, sizeof(progMsg), "Loading %s to VRAM (0/%u MB)...", tag, (unsigned)totalVramMB);
+    pgm2_progress_report(progMsg, 0);
+
     if (sparseMap != NULL) {
-        for (UINT32 p = 0; ok && p < activePages; p += 16u) {
+        uint64_t curPos = ~(uint64_t)0;
+        UINT32 copiedPgs = 0;
+        for (UINT32 p = 0; ok && p < activePages; p += batchMaxPgs) {
             UINT32 batchPgs = activePages - p;
-            if (batchPgs > 16u) batchPgs = 16u;
-            bool anyNz = false;
+            if (batchPgs > batchMaxPgs) batchPgs = batchMaxPgs;
+            UINT32 nzInBatch = 0;
+            bool allContig = (sparseMap[p] != 0xFFFFu);
+            UINT16 baseMapped = sparseMap[p];
             for (UINT32 k = 0; k < batchPgs; ++k) {
-                if (sparseMap[p + k] != 0xFFFFu) { anyNz = true; break; }
+                UINT16 m = sparseMap[p + k];
+                if (m != 0xFFFFu) nzInBatch++;
+                if (allContig && m != (UINT16)(baseMapped + k)) allContig = false;
             }
-            if (!anyNz) continue; /* skip large zero gaps without even reading HDD */
+            if (nzInBatch == 0u) continue; /* skip large zero gaps without touching HDD */
+            uint64_t wantOff = (uint64_t)p << PGM2_PS3_PAGE_SHIFT;
             size_t want = (size_t)batchPgs << PGM2_PS3_PAGE_SHIFT;
-            if (pgm2_cache_fh_read_at(fd, (uint64_t)p << PGM2_PS3_PAGE_SHIFT, scratch, want) != want) {
+            if (curPos != wantOff) {
+                if (!pgm2_cache_fh_seek(fd, wantOff)) { ok = false; break; }
+                curPos = wantOff;
+            }
+            if (pgm2_cache_fh_read_seq(fd, scratch, want) != want) {
                 ok = false;
                 break;
             }
-            for (UINT32 k = 0; k < batchPgs; ++k) {
-                UINT16 mapped = sparseMap[p + k];
-                if (mapped == 0xFFFFu) continue;
-                const UINT8 *pgSrc = scratch + ((size_t)k << PGM2_PS3_PAGE_SHIFT);
-                pgm2_pack_6bpp(packBuf, pgSrc, pageSz);
-                memcpy(vram + ((size_t)mapped * pageStride), packBuf, pageStride);
+            curPos += want;
+            if (allContig) {
+                const UINT32 packedLen = (UINT32)((want * 3u) >> 2);
+                pgm2_pack_6bpp(packBuf, scratch, (UINT32)want);
+                memcpy(vram + ((size_t)baseMapped * pageStride), packBuf, packedLen);
+            } else {
+                for (UINT32 k = 0; k < batchPgs; ++k) {
+                    UINT16 mapped = sparseMap[p + k];
+                    if (mapped == 0xFFFFu) continue;
+                    const UINT8 *pgSrc = scratch + ((size_t)k << PGM2_PS3_PAGE_SHIFT);
+                    pgm2_pack_6bpp(packBuf, pgSrc, pageSz);
+                    memcpy(vram + ((size_t)mapped * pageStride), packBuf, pageStride);
+                }
             }
+            copiedPgs += nzInBatch;
+            UINT32 doneMB = (UINT32)(((uint64_t)copiedPgs * pageStride) >> 20);
+            snprintf(progMsg, sizeof(progMsg), "Loading %s to VRAM (%u/%u MB)...",
+                tag, (unsigned)doneMB, (unsigned)totalVramMB);
+            pgm2_progress_report(progMsg,
+                (int)((copiedPgs * 100ULL) / (sparseActive ? sparseActive : 1u)));
         }
     } else {
         const UINT32 readBytes = (activePages == totalPages) ? totalLen : (activePages * pageSz);
         UINT32 vramPos = 0;
+        if (ok && readBytes > 0 && !pgm2_cache_fh_seek(fd, 0))
+            ok = false;
         for (UINT32 off = 0; ok && off < readBytes; off += chunkSz) {
             UINT32 want = readBytes - off;
             if (want > chunkSz) want = chunkSz;
-            size_t got = pgm2_cache_fh_read_at(fd, (uint64_t)off, scratch, want);
-            if (got != want) {
+            if (pgm2_cache_fh_read_seq(fd, scratch, want) != want) {
                 ok = false;
                 break;
             }
@@ -740,6 +1026,10 @@ static bool pgm2TryLoadVramBacking(const char *tag, pgm2_cache_fh_t fd, UINT32 t
                 memcpy(vram + vramPos, scratch, want);
                 vramPos += want;
             }
+            snprintf(progMsg, sizeof(progMsg), "Loading %s to VRAM (%u/%u MB)...",
+                tag, (unsigned)(vramPos >> 20), (unsigned)totalVramMB);
+            pgm2_progress_report(progMsg,
+                (int)(((uint64_t)(off + want) * 100ULL) / (readBytes ? readBytes : 1u)));
         }
     }
     if (packBuf) free(packBuf);
@@ -761,15 +1051,17 @@ static bool pgm2TryLoadVramBacking(const char *tag, pgm2_cache_fh_t fd, UINT32 t
     outVb->vram_bytes   = vramBytes;
     outVb->page_stride  = pageStride;
     outVb->pack_mode    = packMode;
-    outVb->has_tail_tpl = hasTailTpl ? 1u : 0u;
-    outVb->tail_is_zero = tailIsZero ? 1u : 0u;
-    outVb->tail_tpl     = tailTpl;
-    outVb->sparse_map   = sparseMap;
-    bprintf(PRINT_IMPORTANT, _T("[FBNeo] PS3 PGM2 VRAM(%s): loaded %.2fMB (%s %u/%u pgs%s) in %llums dma=%d\n"),
+    outVb->has_tail_tpl   = hasTailTpl ? 1u : 0u;
+    outVb->tail_is_zero   = tailIsZero ? 1u : 0u;
+    outVb->partial_prefix = partialPrefix ? 1u : 0u;
+    outVb->tail_tpl       = tailTpl;
+    outVb->sparse_map     = sparseMap;
+    bprintf(PRINT_IMPORTANT, _T("[FBNeo] PS3 PGM2 VRAM(%s): loaded %.2fMB (%s %u/%u pgs%s, vmap=%d) in %llums dma=%d\n"),
         tag, (double)vramBytes / 1048576.0,
-        sparseMap ? "sparse" : "trimmed",
+        partialPrefix ? "prefix" : (sparseMap ? "sparse" : "trimmed"),
         outVb->active_pages, totalPages,
         (packMode == PGM2_VRAM_PACK_6BPP) ? ", 6bpp" : (packMode == PGM2_VRAM_PACK_7BPP ? ", 7bpp" : ""),
+        vmapHit ? 1 : 0,
         (unsigned long long)dt_ms, s_pgm2_dma_ready ? 1 : 0);
     return true;
 }
@@ -786,7 +1078,206 @@ static const char *pgm2CacheDir()
 }
 
 static UINT8  s_pgm2_ra_spr[8 * PGM2_PS3_PAGE_SIZE];
-static UINT8  s_pgm2_ra_snd[8 * PGM2_PS3_PAGE_SIZE];
+static UINT8  s_pgm2_ra_snd[4 * PGM2_PS3_PAGE_SIZE]; /* 64 KiB low-latency sync SND miss */
+
+static UINT32 g_pgm2_snd_bg_hits = 0;
+static UINT32 g_pgm2_snd_bg_keepalives = 0;
+
+#if defined(__PSL1GHT__)
+/* Lightweight background PPU thread for HDD-backed PGM2 SND streaming (e.g. kof98umh):
+ * - Prefetches 448 KiB (28 pages) ahead into a double-buffered staging area using its own
+ *   LV2 file descriptor so main-thread mutex holds stay < 1 us (never across disk I/O).
+ * - Issues a tiny rotating 4 KiB keepalive read every 3.5s of disk inactivity so PS3's
+ *   internal 2.5" SATA HDD never parks its heads (~320 ms wake stall eliminated). */
+static const UINT32 PGM2_SND_BG_PAGES = 28u; /* 448 KiB */
+static const u64    PGM2_SND_KEEPALIVE_US = 3500000ULL;
+
+static sys_ppu_thread_t s_snd_bg_thread;
+static sys_mutex_t      s_snd_bg_mtx;
+static sys_sem_t        s_snd_bg_sem;
+static pgm2_cache_fh_t  s_snd_bg_fd = PGM2_CACHE_FH_INVALID;
+static UINT8           *s_snd_bg_ready_buf = NULL;
+static UINT8           *s_snd_bg_io_buf    = NULL;
+static UINT32           s_snd_bg_total_len = 0;
+static UINT32           s_snd_bg_limit_pgs = 0;
+static UINT32           s_snd_bg_ready_start = 0;
+static UINT32           s_snd_bg_ready_count = 0;
+static UINT32           s_snd_bg_req_start = 0;
+static UINT32           s_snd_bg_req_count = 0;
+static bool             s_snd_bg_req_valid = false;
+static u64              s_snd_bg_last_io_us = 0;
+static volatile int     s_snd_bg_stopping = 0;
+static bool             s_snd_bg_ready = false;
+
+static void pgm2_snd_bg_entry(void *)
+{
+    UINT8 ka_buf[4096] __attribute__((aligned(128)));
+    UINT32 ka_off = 0;
+    for (;;) {
+        sysSemWait(s_snd_bg_sem, PGM2_SND_KEEPALIVE_US);
+        while (sysSemTryWait(s_snd_bg_sem) == 0) {}
+
+        if (s_snd_bg_stopping) break;
+
+        bool do_req = false;
+        UINT32 req_start = 0, req_count = 0;
+        u64 last_io = 0;
+
+        sysMutexLock(s_snd_bg_mtx, 0);
+        if (s_snd_bg_stopping) {
+            sysMutexUnlock(s_snd_bg_mtx);
+            break;
+        }
+        if (s_snd_bg_req_valid) {
+            do_req = true;
+            req_start = s_snd_bg_req_start;
+            req_count = s_snd_bg_req_count;
+            s_snd_bg_req_valid = false;
+        }
+        last_io = s_snd_bg_last_io_us;
+        sysMutexUnlock(s_snd_bg_mtx);
+
+        if (do_req && req_count > 0 && req_start < s_snd_bg_limit_pgs && pgm2_cache_fh_valid(s_snd_bg_fd)) {
+            if (req_start + req_count > s_snd_bg_limit_pgs)
+                req_count = s_snd_bg_limit_pgs - req_start;
+            if (req_count > PGM2_SND_BG_PAGES)
+                req_count = PGM2_SND_BG_PAGES;
+            uint64_t off = (uint64_t)req_start << PGM2_PS3_PAGE_SHIFT;
+            size_t want = (size_t)req_count << PGM2_PS3_PAGE_SHIFT;
+            if (off < (uint64_t)s_snd_bg_total_len) {
+                if (off + (uint64_t)want > (uint64_t)s_snd_bg_total_len)
+                    want = (size_t)((uint64_t)s_snd_bg_total_len - off);
+                size_t got = pgm2_cache_fh_read_at(s_snd_bg_fd, off, s_snd_bg_io_buf, want);
+                if (got > 0 && !s_snd_bg_stopping) {
+                    const size_t fullBytes = (size_t)req_count << PGM2_PS3_PAGE_SHIFT;
+                    if (got < fullBytes)
+                        memset(s_snd_bg_io_buf + got, 0, fullBytes - got);
+                    const u64 now_us = (u64)sysGetSystemTime();
+                    sysMutexLock(s_snd_bg_mtx, 0);
+                    UINT8 *tmp = s_snd_bg_ready_buf;
+                    s_snd_bg_ready_buf   = s_snd_bg_io_buf;
+                    s_snd_bg_io_buf      = tmp;
+                    s_snd_bg_ready_start = req_start;
+                    s_snd_bg_ready_count = req_count;
+                    s_snd_bg_last_io_us  = now_us;
+                    sysMutexUnlock(s_snd_bg_mtx);
+                }
+            }
+            continue;
+        }
+
+        const u64 now_us = (u64)sysGetSystemTime();
+        if (!s_snd_bg_stopping && pgm2_cache_fh_valid(s_snd_bg_fd) && s_snd_bg_total_len >= 4096u
+            && (now_us >= last_io) && ((now_us - last_io) >= PGM2_SND_KEEPALIVE_US))
+        {
+            if (ka_off + 4096u > s_snd_bg_total_len) ka_off = 0;
+            pgm2_cache_fh_read_at(s_snd_bg_fd, (uint64_t)ka_off, ka_buf, 4096u);
+            ka_off += 4u * 1024u * 1024u;
+            if (ka_off + 4096u > s_snd_bg_total_len) ka_off = 0;
+            g_pgm2_snd_bg_keepalives++;
+            sysMutexLock(s_snd_bg_mtx, 0);
+            s_snd_bg_last_io_us = (u64)sysGetSystemTime();
+            sysMutexUnlock(s_snd_bg_mtx);
+        }
+    }
+    sysThreadExit(0);
+}
+
+static void pgm2_snd_bg_init(const char *cachePath, UINT32 totalLen, UINT32 limitBytes)
+{
+    if (s_snd_bg_ready || !cachePath || !cachePath[0] || totalLen == 0) return;
+    const size_t bufBytes = (size_t)PGM2_SND_BG_PAGES * PGM2_PS3_PAGE_SIZE;
+    s_snd_bg_fd = pgm2_cache_fh_open(cachePath);
+    if (!pgm2_cache_fh_valid(s_snd_bg_fd)) return;
+
+    s_snd_bg_ready_buf = (UINT8 *)memalign(128, bufBytes);
+    s_snd_bg_io_buf    = (UINT8 *)memalign(128, bufBytes);
+    if (!s_snd_bg_ready_buf || !s_snd_bg_io_buf) {
+        if (s_snd_bg_ready_buf) { free(s_snd_bg_ready_buf); s_snd_bg_ready_buf = NULL; }
+        if (s_snd_bg_io_buf)    { free(s_snd_bg_io_buf);    s_snd_bg_io_buf = NULL; }
+        pgm2_cache_fh_close(s_snd_bg_fd);
+        return;
+    }
+
+    sys_mutex_attr_t mattr;
+    sysMutexAttrInitialize(mattr);
+    mattr.attr_protocol = SYS_MUTEX_PROTOCOL_PRIO_INHERIT;
+    if (sysMutexCreate(&s_snd_bg_mtx, &mattr) != 0) {
+        free(s_snd_bg_ready_buf); s_snd_bg_ready_buf = NULL;
+        free(s_snd_bg_io_buf);    s_snd_bg_io_buf = NULL;
+        pgm2_cache_fh_close(s_snd_bg_fd);
+        return;
+    }
+
+    sys_sem_attr_t sattr;
+    memset(&sattr, 0, sizeof(sattr));
+    sattr.attr_protocol = SYS_SEM_ATTR_PROTOCOL;
+    sattr.attr_pshared  = SYS_SEM_ATTR_PSHARED;
+    if (sysSemCreate(&s_snd_bg_sem, &sattr, 0, 64) != 0) {
+        sysMutexDestroy(s_snd_bg_mtx);
+        free(s_snd_bg_ready_buf); s_snd_bg_ready_buf = NULL;
+        free(s_snd_bg_io_buf);    s_snd_bg_io_buf = NULL;
+        pgm2_cache_fh_close(s_snd_bg_fd);
+        return;
+    }
+
+    s_snd_bg_total_len   = totalLen;
+    s_snd_bg_limit_pgs   = (limitBytes + PGM2_PS3_PAGE_SIZE - 1u) >> PGM2_PS3_PAGE_SHIFT;
+    s_snd_bg_ready_start = 0;
+    s_snd_bg_ready_count = 0;
+    s_snd_bg_req_start   = 0;
+    s_snd_bg_req_count   = 0;
+    s_snd_bg_req_valid   = false;
+    s_snd_bg_last_io_us  = (u64)sysGetSystemTime();
+    s_snd_bg_stopping    = 0;
+
+    sys_ppu_thread_t cur;
+    s32 prio = 1001;
+    if (!sysThreadGetId(&cur)) sysThreadGetPriority(cur, &prio);
+    if (sysThreadCreate(&s_snd_bg_thread, pgm2_snd_bg_entry, NULL, prio + 10, 64 * 1024, THREAD_JOINABLE, (char *)"pgm2_snd_bg") != 0) {
+        sysSemDestroy(s_snd_bg_sem);
+        sysMutexDestroy(s_snd_bg_mtx);
+        free(s_snd_bg_ready_buf); s_snd_bg_ready_buf = NULL;
+        free(s_snd_bg_io_buf);    s_snd_bg_io_buf = NULL;
+        pgm2_cache_fh_close(s_snd_bg_fd);
+        return;
+    }
+    s_snd_bg_ready = true;
+    bprintf(PRINT_IMPORTANT, _T("[FBNeo] PS3 PGM2 SND bg-prefetch + anti-park thread ready (limit=%uMB, stage=%uKBx2)\n"),
+        (unsigned)(limitBytes >> 20), (unsigned)(bufBytes >> 10));
+}
+
+static void pgm2_snd_bg_exit()
+{
+    if (!s_snd_bg_ready) return;
+    sysMutexLock(s_snd_bg_mtx, 0);
+    s_snd_bg_stopping = 1;
+    s_snd_bg_req_valid = false;
+    s_snd_bg_ready_count = 0;
+    sysMutexUnlock(s_snd_bg_mtx);
+    sysSemPost(s_snd_bg_sem, 1);
+    u64 res = 0;
+    sysThreadJoin(s_snd_bg_thread, &res);
+    sysSemDestroy(s_snd_bg_sem);
+    sysMutexDestroy(s_snd_bg_mtx);
+    pgm2_cache_fh_close(s_snd_bg_fd);
+    if (s_snd_bg_ready_buf) { free(s_snd_bg_ready_buf); s_snd_bg_ready_buf = NULL; }
+    if (s_snd_bg_io_buf)    { free(s_snd_bg_io_buf);    s_snd_bg_io_buf = NULL; }
+    s_snd_bg_ready = false;
+    s_snd_bg_stopping = 0;
+}
+
+static inline void pgm2_snd_bg_request_locked(UINT32 next_page)
+{
+    if (next_page < s_snd_bg_limit_pgs) {
+        UINT32 cnt = s_snd_bg_limit_pgs - next_page;
+        if (cnt > PGM2_SND_BG_PAGES) cnt = PGM2_SND_BG_PAGES;
+        s_snd_bg_req_start = next_page;
+        s_snd_bg_req_count = cnt;
+        s_snd_bg_req_valid = true;
+    }
+}
+#endif
 
 static inline UINT32 pgm2_plru_victim(UINT8 v)
 {
@@ -832,8 +1323,12 @@ static UINT32 pgm2CacheMissCommon(pgm2_cache_fh_t fp, const Pgm2VramBacking *vra
 
     misses++;
 
-    // Fast RSX VRAM backing path: hardware M2MF DMA (~0.01 ms/page) + tail/sparse shortcut (0 HDD seeks)
-    if (vramBacking != NULL && (vramBacking->vram != NULL || vramBacking->has_tail_tpl || vramBacking->sparse_map != NULL)) {
+    // Fast RSX VRAM backing path: hardware M2MF DMA (~0.01 ms/page) + tail/sparse shortcut (0 HDD seeks).
+    // For partial_prefix VRAM backing (e.g. kof98umh SND), pages < active_pages hit VRAM while upper pages stream from HDD.
+    const bool useVram = (vramBacking != NULL) && (vramBacking->partial_prefix
+        ? (vramBacking->vram != NULL && page < vramBacking->active_pages)
+        : (vramBacking->vram != NULL || vramBacking->has_tail_tpl || vramBacking->sparse_map != NULL));
+    if (useVram) {
         if (ra_buf != NULL) g_pgm2_vram_misses++;
         UINT32 w = 4u;
         for (UINT32 i = 0; i < 4u; ++i) {
@@ -882,24 +1377,73 @@ static UINT32 pgm2CacheMissCommon(pgm2_cache_fh_t fp, const Pgm2VramBacking *vra
         return slot;
     }
 
+#if defined(__PSL1GHT__)
+    /* Fast check of background SND prefetch staging buffer (< 1 us mutex, 0 HDD I/O on hit). */
+    if (ra_buf == s_pgm2_ra_snd && s_snd_bg_ready) {
+        sysMutexLock(s_snd_bg_mtx, 0);
+        if (s_snd_bg_ready_count > 0 && page >= s_snd_bg_ready_start
+            && page < s_snd_bg_ready_start + s_snd_bg_ready_count)
+        {
+            const UINT32 start_idx = page - s_snd_bg_ready_start;
+            const UINT32 avail_pgs = s_snd_bg_ready_count - start_idx;
+            const UINT32 next_pg   = s_snd_bg_ready_start + s_snd_bg_ready_count;
+            UINT32 req_slot = 0;
+            for (UINT32 i = 0; i < avail_pgs; ++i) {
+                UINT32 sp = page + i;
+                if ((sp << PGM2_PS3_PAGE_SHIFT) >= totalLen) break;
+                UINT32 sset = sp & set_mask;
+                UINT32 sb = sset << 2;
+                UINT32 found = 4u, empty_w = 4u;
+                for (UINT32 w = 0; w < 4u; ++w) {
+                    if (tags[sb + w] == (INT32)sp) { found = w; break; }
+                    if (empty_w == 4u && tags[sb + w] < 0) empty_w = w;
+                }
+                UINT32 sslot;
+                if (found < 4u) {
+                    sslot = sb + found;
+                    if (sp == page) pgm2_plru_promote(set_lru, sset, found);
+                } else {
+                    UINT32 w = (empty_w < 4u) ? empty_w : pgm2_plru_victim(set_lru[sset]);
+                    sslot = sb + w;
+                    memcpy(cacheBuf + (sslot << PGM2_PS3_PAGE_SHIFT),
+                        s_snd_bg_ready_buf + ((start_idx + i) << PGM2_PS3_PAGE_SHIFT),
+                        PGM2_PS3_PAGE_SIZE);
+                    tags[sslot] = (INT32)sp;
+                    if (sp == page) pgm2_plru_promote(set_lru, sset, w);
+                }
+                if (sp == page) req_slot = sslot;
+            }
+            s_snd_bg_ready_count = 0;
+            g_pgm2_snd_bg_hits++;
+            pgm2_snd_bg_request_locked(next_pg);
+            sysMutexUnlock(s_snd_bg_mtx);
+            sysSemPost(s_snd_bg_sem, 1);
+            return req_slot;
+        }
+        sysMutexUnlock(s_snd_bg_mtx);
+    }
+#endif
+
     if (ra_buf != NULL) g_pgm2_hdd_misses++;
 
-    // 8-page (128 KiB) aligned read-ahead with LIP (LRU Insertion Policy) for
-    // speculative neighbor pages so prefetch never evicts the 3 hot ways of a set.
+    // Read-ahead: 128 KiB aligned for sprites; 64 KiB forward (page..page+3) for HDD audio
+    // streams so BGM starts/seeks complete in ~3-6 ms while the background thread prefetches +448 KiB.
     if (ra_buf != NULL && pgm2_cache_fh_valid(fp)) {
-        UINT32 base_page = page & ~7u;
+        const bool is_snd_ra = (ra_buf == s_pgm2_ra_snd);
+        const UINT32 ra_pages = is_snd_ra ? 4u : 8u;
+        const UINT32 base_page = is_snd_ra ? page : (page & ~(ra_pages - 1u));
         uint64_t ra_off = (uint64_t)base_page << PGM2_PS3_PAGE_SHIFT;
         if (ra_off < (uint64_t)totalLen) {
-            size_t want = 8u * PGM2_PS3_PAGE_SIZE;
+            size_t want = (size_t)ra_pages * PGM2_PS3_PAGE_SIZE;
             if (ra_off + (uint64_t)want > (uint64_t)totalLen)
                 want = (size_t)((uint64_t)totalLen - ra_off);
             size_t got = pgm2_cache_fh_read_at(fp, ra_off, ra_buf, want);
             if (got > 0) {
-                if (got < 8u * PGM2_PS3_PAGE_SIZE)
-                    memset(ra_buf + got, 0, 8u * PGM2_PS3_PAGE_SIZE - got);
+                if (got < (size_t)ra_pages * PGM2_PS3_PAGE_SIZE)
+                    memset(ra_buf + got, 0, (size_t)ra_pages * PGM2_PS3_PAGE_SIZE - got);
 
                 UINT32 req_slot = 0;
-                for (UINT32 i = 0; i < 8u; i++) {
+                for (UINT32 i = 0; i < ra_pages; i++) {
                     UINT32 sp = base_page + i;
                     if ((sp << PGM2_PS3_PAGE_SHIFT) >= totalLen) break;
                     UINT32 sset = sp & set_mask;
@@ -924,6 +1468,16 @@ static UINT32 pgm2CacheMissCommon(pgm2_cache_fh_t fp, const Pgm2VramBacking *vra
                     }
                     if (sp == page) req_slot = sslot;
                 }
+#if defined(__PSL1GHT__)
+                if (is_snd_ra && s_snd_bg_ready) {
+                    const u64 now_us = (u64)sysGetSystemTime();
+                    sysMutexLock(s_snd_bg_mtx, 0);
+                    s_snd_bg_last_io_us = now_us;
+                    pgm2_snd_bg_request_locked(base_page + ra_pages);
+                    sysMutexUnlock(s_snd_bg_mtx);
+                    sysSemPost(s_snd_bg_sem, 1);
+                }
+#endif
                 return req_slot;
             }
         }
@@ -1070,11 +1624,12 @@ struct Pgm2CacheMetaV2 {
     INT32  mode;
 };
 
-static bool pgm2ExtractRomToFile(INT32 romIdx, UINT32 expectedLen, const char *tmpPath)
+static bool pgm2ExtractRomToFile(INT32 romIdx, UINT32 expectedLen, const char *tmpPath,
+    const char *progLabel = NULL, int pctStart = 0, int pctSpan = 0)
 {
-    const UINT32 chunkSize = 64u * 1024u;
-    FILE *out = fopen(tmpPath, "wb");
-    if (!out) return false;
+    const UINT32 chunkSize = 1024u * 1024u; /* 1 MiB LV2 writes */
+    pgm2_cache_fh_t out = pgm2_cache_fh_create(tmpPath);
+    if (!pgm2_cache_fh_valid(out)) return false;
 
     if (!bDoIpsPatch && BurnExtLoadRomChunk != NULL) {
         UINT8 *chunk = (UINT8 *)BurnMalloc(chunkSize);
@@ -1088,26 +1643,30 @@ static bool pgm2ExtractRomToFile(INT32 romIdx, UINT32 expectedLen, const char *t
                     ok = false;
                     break;
                 }
-                if (fwrite(chunk, 1, want, out) != want) {
+                if (!pgm2_cache_fh_write_all(out, chunk, want)) {
                     ok = false;
                     break;
                 }
+                if (progLabel && pctSpan > 0 && expectedLen > 0) {
+                    int pct = pctStart + (int)(((uint64_t)(off + want) * (uint64_t)pctSpan) / expectedLen);
+                    pgm2_progress_report(progLabel, pct);
+                }
             }
             BurnFree(chunk);
-            fclose(out);
+            pgm2_cache_fh_close(out);
             if (ok) return true;
-            out = fopen(tmpPath, "wb");
-            if (!out) return false;
+            out = pgm2_cache_fh_create(tmpPath);
+            if (!pgm2_cache_fh_valid(out)) return false;
         }
     }
 
-    if (!BurnExtLoadRom) { fclose(out); return false; }
+    if (!BurnExtLoadRom) { pgm2_cache_fh_close(out); return false; }
     UINT8 *full = (UINT8 *)BurnMalloc(expectedLen);
-    if (!full) { fclose(out); return false; }
+    if (!full) { pgm2_cache_fh_close(out); return false; }
     INT32 wrote = 0;
-    bool ok = (BurnExtLoadRom(full, &wrote, romIdx) == 0) && (fwrite(full, 1, expectedLen, out) == expectedLen);
+    bool ok = (BurnExtLoadRom(full, &wrote, romIdx) == 0) && pgm2_cache_fh_write_all(out, full, expectedLen);
     BurnFree(full);
-    fclose(out);
+    pgm2_cache_fh_close(out);
     if (!ok) remove(tmpPath);
     return ok;
 }
@@ -1140,7 +1699,222 @@ static void pgm2SwapEndian32Chunk(UINT8 *buf, UINT32 len)
     }
 }
 
-/* mode: 0=BG raw, 1=Mask IGA u12+u16 decode, 2=Colour decode, 3=Mask 32-bit swap */
+static void pgm2SwapBytes16Chunk(UINT8 *buf, UINT32 len)
+{
+    UINT32 i = 0;
+    if (((uintptr_t)buf & 3u) == 0) {
+        UINT32 *p32 = (UINT32 *)buf;
+        UINT32 count = len >> 2;
+        for (UINT32 k = 0; k < count; k++) {
+            UINT32 v = p32[k];
+            p32[k] = ((v & 0x00ff00ffu) << 8) | ((v & 0xff00ff00u) >> 8);
+        }
+        i = count << 2;
+    }
+    for (; i + 1 < len; i += 2) {
+        UINT8 t = buf[i];
+        buf[i] = buf[i + 1];
+        buf[i + 1] = t;
+    }
+}
+
+static void pgm2Interleave16Chunk(UINT8 *outBuf, const UINT8 *buf0, const UINT8 *buf1, UINT32 stepIn)
+{
+    const UINT16 *s0 = (const UINT16 *)buf0;
+    const UINT16 *s1 = (const UINT16 *)buf1;
+    UINT16 *dst = (UINT16 *)outBuf;
+    UINT32 n16 = stepIn >> 1;
+    UINT32 k = 0;
+    for (; k + 3 < n16; k += 4) {
+        dst[(k << 1) + 0] = s0[k + 0]; dst[(k << 1) + 1] = s1[k + 0];
+        dst[(k << 1) + 2] = s0[k + 1]; dst[(k << 1) + 3] = s1[k + 1];
+        dst[(k << 1) + 4] = s0[k + 2]; dst[(k << 1) + 5] = s1[k + 2];
+        dst[(k << 1) + 6] = s0[k + 3]; dst[(k << 1) + 7] = s1[k + 3];
+    }
+    for (; k < n16; k++) {
+        dst[(k << 1) + 0] = s0[k];
+        dst[(k << 1) + 1] = s1[k];
+    }
+}
+
+static void pgm2DecodeCacheChunk(UINT8 *outBuf, UINT32 stepOut, UINT32 absOffset, int mode)
+{
+    if (mode == 1) {
+        pgm2_iga_mask_decode_chunk((UINT16 *)outBuf, (INT32)stepOut, 0x0000, absOffset >> 2);
+    } else if (mode == 2) {
+        pgm2_sprite_colour_decode_chunk((UINT16 *)outBuf, (INT32)stepOut);
+    } else if (mode == 3) {
+        pgm2SwapEndian32Chunk(outBuf, stepOut);
+    } else if (mode == 4) {
+        pgm2SwapBytes16Chunk(outBuf, stepOut);
+    }
+}
+
+static bool pgm2WriteCacheSegment(
+    pgm2_cache_fh_t fout, const char *cachePath, const char *tag,
+    INT32 idx0, INT32 idx1, UINT32 romLen0, UINT32 romLen1,
+    UINT32 segLen, UINT32 baseOffset, int mode,
+    UINT32 progTotalBytes, UINT32 progBaseBytes)
+{
+    char tmp0[272], tmp1[272], progMsg[96];
+    snprintf(tmp0, sizeof(tmp0), "%s.tmp0", cachePath);
+    snprintf(tmp1, sizeof(tmp1), "%s.tmp1", cachePath);
+
+    const UINT32 totalMB = (progTotalBytes + (1u << 19)) >> 20;
+    const bool canChunk = (!bDoIpsPatch && BurnExtLoadRomChunk != NULL);
+
+    /* Fast path A: Single ROM segment -> stream directly from ZIP into .cache (zero .tmp0 I/O!) */
+    if (idx1 < 0) {
+        const UINT32 outChunk = 1024u * 1024u;
+        UINT8 *outBuf = (UINT8 *)BurnMalloc(outChunk);
+        if (!outBuf) return false;
+
+        bool streamedOk = false;
+        if (canChunk && segLen == romLen0) {
+            streamedOk = true;
+            UINT32 written = 0;
+            while (written < segLen) {
+                UINT32 stepOut = segLen - written;
+                if (stepOut > outChunk) stepOut = outChunk;
+                INT32 loaded = 0;
+                if (BurnExtLoadRomChunk(outBuf, &loaded, idx0, written, stepOut) != 0 || (UINT32)loaded != stepOut) {
+                    streamedOk = false;
+                    break;
+                }
+                pgm2DecodeCacheChunk(outBuf, stepOut, baseOffset + written, mode);
+                if (!pgm2_cache_fh_write_all(fout, outBuf, stepOut)) {
+                    BurnFree(outBuf);
+                    return false;
+                }
+                written += stepOut;
+                UINT32 curBytes = progBaseBytes + written;
+                snprintf(progMsg, sizeof(progMsg), "Building %s cache (%u/%u MB)...",
+                    tag, (unsigned)(curBytes >> 20), (unsigned)totalMB);
+                pgm2_progress_report(progMsg,
+                    (int)(((uint64_t)curBytes * 100ULL) / (progTotalBytes ? progTotalBytes : 1u)));
+            }
+        }
+        if (streamedOk) {
+            BurnFree(outBuf);
+            return true;
+        }
+
+        /* Fallback (e.g. 7z or IPS): rewind output and extract idx0 via tmp0 */
+        if (!pgm2_cache_fh_seek(fout, baseOffset)) { BurnFree(outBuf); return false; }
+        snprintf(progMsg, sizeof(progMsg), "Extracting %s ROM...", tag);
+        if (!pgm2ExtractRomToFile(idx0, romLen0, tmp0, progMsg, 0, 50)) {
+            BurnFree(outBuf);
+            remove(tmp0);
+            return false;
+        }
+        pgm2_cache_fh_t f0 = pgm2_cache_fh_open(tmp0);
+        bool ok = pgm2_cache_fh_valid(f0);
+        UINT32 written = 0;
+        while (ok && written < segLen) {
+            UINT32 stepOut = segLen - written;
+            if (stepOut > outChunk) stepOut = outChunk;
+            if (pgm2_cache_fh_read_seq(f0, outBuf, stepOut) != stepOut) { ok = false; break; }
+            pgm2DecodeCacheChunk(outBuf, stepOut, baseOffset + written, mode);
+            if (!pgm2_cache_fh_write_all(fout, outBuf, stepOut)) { ok = false; break; }
+            written += stepOut;
+            UINT32 curBytes = progBaseBytes + written;
+            snprintf(progMsg, sizeof(progMsg), "Building %s cache (%u/%u MB)...",
+                tag, (unsigned)(curBytes >> 20), (unsigned)totalMB);
+            pgm2_progress_report(progMsg,
+                (int)(((uint64_t)curBytes * 100ULL) / (progTotalBytes ? progTotalBytes : 1u)));
+        }
+        pgm2_cache_fh_close(f0);
+        BurnFree(outBuf);
+        remove(tmp0);
+        return ok;
+    }
+
+    /* Fast path B: Dual interleaved ROMs -> extract idx0 to tmp0 (1 MiB LV2),
+     * then stream idx1 directly from ZIP while interleaving & decoding (eliminates tmp1 I/O!). */
+    const int pBase = (int)(((uint64_t)progBaseBytes * 100ULL) / (progTotalBytes ? progTotalBytes : 1u));
+    const int pSeg  = (int)(((uint64_t)segLen * 100ULL) / (progTotalBytes ? progTotalBytes : 1u));
+    const int pExt  = (pSeg > 2) ? (pSeg / 3) : 1;
+    snprintf(progMsg, sizeof(progMsg), "Extracting %s part A (%u MB)...", tag, (unsigned)(romLen0 >> 20));
+    pgm2_progress_report(progMsg, pBase);
+    if (!pgm2ExtractRomToFile(idx0, romLen0, tmp0, progMsg, pBase, pExt)) {
+        remove(tmp0);
+        return false;
+    }
+
+    const UINT32 inChunk = 512u * 1024u;
+    const UINT32 outChunk = inChunk * 2u; /* 1 MiB output writes */
+    UINT8 *buf0 = (UINT8 *)BurnMalloc(inChunk);
+    UINT8 *buf1 = (UINT8 *)BurnMalloc(inChunk);
+    UINT8 *outBuf = (UINT8 *)BurnMalloc(outChunk);
+    pgm2_cache_fh_t f0 = pgm2_cache_fh_open(tmp0);
+    pgm2_cache_fh_t f1 = PGM2_CACHE_FH_INVALID;
+    bool streamIdx1 = (canChunk && (segLen >> 1) == romLen1);
+
+    if (!streamIdx1) {
+        snprintf(progMsg, sizeof(progMsg), "Extracting %s part B (%u MB)...", tag, (unsigned)(romLen1 >> 20));
+        if (!pgm2ExtractRomToFile(idx1, romLen1, tmp1)) {
+            pgm2_cache_fh_close(f0);
+            if (outBuf) BurnFree(outBuf);
+            if (buf1) BurnFree(buf1);
+            if (buf0) BurnFree(buf0);
+            remove(tmp0); remove(tmp1);
+            return false;
+        }
+        f1 = pgm2_cache_fh_open(tmp1);
+    }
+
+    bool ok = (buf0 && buf1 && outBuf && pgm2_cache_fh_valid(f0) && (streamIdx1 || pgm2_cache_fh_valid(f1)));
+    UINT32 written = 0;
+    while (ok && written < segLen) {
+        UINT32 stepOut = segLen - written;
+        if (stepOut > outChunk) stepOut = outChunk;
+        UINT32 stepIn = stepOut >> 1;
+
+        if (pgm2_cache_fh_read_seq(f0, buf0, stepIn) != stepIn) { ok = false; break; }
+
+        if (streamIdx1) {
+            INT32 loaded = 0;
+            if (BurnExtLoadRomChunk(buf1, &loaded, idx1, written >> 1, stepIn) != 0 || (UINT32)loaded != stepIn) {
+                if (written == 0u) {
+                    /* Seamless fallback (e.g. 7z archive): extract idx1 to tmp1 */
+                    streamIdx1 = false;
+                    if (!pgm2ExtractRomToFile(idx1, romLen1, tmp1)) { ok = false; break; }
+                    f1 = pgm2_cache_fh_open(tmp1);
+                    if (!pgm2_cache_fh_valid(f1) || pgm2_cache_fh_read_seq(f1, buf1, stepIn) != stepIn) {
+                        ok = false; break;
+                    }
+                } else {
+                    ok = false; break;
+                }
+            }
+        } else {
+            if (pgm2_cache_fh_read_seq(f1, buf1, stepIn) != stepIn) { ok = false; break; }
+        }
+
+        pgm2Interleave16Chunk(outBuf, buf0, buf1, stepIn);
+        pgm2DecodeCacheChunk(outBuf, stepOut, baseOffset + written, mode);
+        if (!pgm2_cache_fh_write_all(fout, outBuf, stepOut)) { ok = false; break; }
+        written += stepOut;
+
+        UINT32 curBytes = progBaseBytes + written;
+        int pct = pBase + pExt + (int)(((uint64_t)written * (uint64_t)(pSeg > pExt ? (pSeg - pExt) : 1)) / (segLen ? segLen : 1u));
+        if (pct > 100) pct = 100;
+        snprintf(progMsg, sizeof(progMsg), "Building %s cache (%u/%u MB)...",
+            tag, (unsigned)(curBytes >> 20), (unsigned)totalMB);
+        pgm2_progress_report(progMsg, pct);
+    }
+
+    pgm2_cache_fh_close(f0);
+    pgm2_cache_fh_close(f1);
+    if (outBuf) BurnFree(outBuf);
+    if (buf1) BurnFree(buf1);
+    if (buf0) BurnFree(buf0);
+    remove(tmp0);
+    remove(tmp1);
+    return ok;
+}
+
+/* mode: 0=BG raw, 1=Mask IGA u12+u16 decode, 2=Colour decode, 3=Mask 32-bit swap, 4=SND 16-bit swap */
 static bool pgm2BuildAndOpenRegionCache(
     const char *tag, const char *memLabel,
     INT32 idx0, INT32 idx1, UINT32 outLen, int mode,
@@ -1159,14 +1933,13 @@ static bool pgm2BuildAndOpenRegionCache(
     if (BurnDrvGetRomInfo(&ri0, idx0) != 0 || ri0.nLen == 0) return false;
     if (idx1 >= 0 && (BurnDrvGetRomInfo(&ri1, idx1) != 0 || ri1.nLen == 0)) return false;
 
-    char cachePath[256], metaPath[272], tmp0[272], tmp1[272];
+    char cachePath[256], metaPath[272], vmapPath[280];
     const char *dir = pgm2CacheDir();
     const char *drv = BurnDrvGetTextA(DRV_NAME);
     const char *drvTag = (drv && drv[0]) ? drv : "game";
     snprintf(cachePath, sizeof(cachePath), "%s/fbneo-pgm2-%s-%s.cache", dir, drvTag, tag);
     snprintf(metaPath, sizeof(metaPath), "%s.meta", cachePath);
-    snprintf(tmp0, sizeof(tmp0), "%s.tmp0", cachePath);
-    snprintf(tmp1, sizeof(tmp1), "%s.tmp1", cachePath);
+    snprintf(vmapPath, sizeof(vmapPath), "%s.vmap", cachePath);
 
     Pgm2CacheMeta meta;
     memset(&meta, 0, sizeof(meta));
@@ -1182,70 +1955,14 @@ static bool pgm2BuildAndOpenRegionCache(
 
     if (!pgm2MetaMatches(metaPath, cachePath, meta)) {
         remove(metaPath);
+        remove(vmapPath);
         remove(cachePath);
-        if (!pgm2ExtractRomToFile(idx0, ri0.nLen, tmp0)) { remove(tmp0); return false; }
-        if (idx1 >= 0 && !pgm2ExtractRomToFile(idx1, ri1.nLen, tmp1)) {
-            remove(tmp0); remove(tmp1); return false;
-        }
+        pgm2_cache_fh_t fout = pgm2_cache_fh_create(cachePath);
+        if (!pgm2_cache_fh_valid(fout)) return false;
 
-        const UINT32 inChunk = 256u * 1024u;
-        const UINT32 outChunk = (idx1 >= 0) ? (inChunk * 2u) : (512u * 1024u);
-        UINT8 *buf0 = (UINT8 *)BurnMalloc(idx1 >= 0 ? inChunk : outChunk);
-        UINT8 *buf1 = (idx1 >= 0) ? (UINT8 *)BurnMalloc(inChunk) : NULL;
-        UINT8 *outBuf = (idx1 >= 0) ? (UINT8 *)BurnMalloc(outChunk) : buf0;
-        FILE *f0 = fopen(tmp0, "rb");
-        FILE *f1 = (idx1 >= 0) ? fopen(tmp1, "rb") : NULL;
-        FILE *fout = fopen(cachePath, "wb");
-
-        bool ok = (buf0 && outBuf && f0 && fout && (idx1 < 0 || (buf1 && f1)));
-        UINT32 writtenTotal = 0;
-        while (ok && writtenTotal < outLen) {
-            UINT32 stepOut = outLen - writtenTotal;
-            if (stepOut > outChunk) stepOut = outChunk;
-            if (idx1 >= 0) {
-                UINT32 stepIn = stepOut >> 1;
-                if (fread(buf0, 1, stepIn, f0) != stepIn || fread(buf1, 1, stepIn, f1) != stepIn) {
-                    ok = false; break;
-                }
-                for (UINT32 j = 0; j < stepIn; j += 2) {
-                    UINT32 dst = j << 1;
-                    outBuf[dst + 0] = buf0[j + 0];
-                    outBuf[dst + 1] = buf0[j + 1];
-                    outBuf[dst + 2] = buf1[j + 0];
-                    outBuf[dst + 3] = buf1[j + 1];
-                }
-            } else {
-                if (fread(outBuf, 1, stepOut, f0) != stepOut) { ok = false; break; }
-            }
-
-            if (mode == 1) {
-                UINT32 basePair = writtenTotal >> 2;
-                pgm2_iga_u12_decode_chunk((UINT16 *)outBuf, (INT32)stepOut, 0x0000, basePair);
-                pgm2_iga_u16_decode_chunk((UINT16 *)outBuf, (INT32)stepOut, 0x0000, basePair);
-            } else if (mode == 2) {
-                pgm2_sprite_colour_decode_chunk((UINT16 *)outBuf, (INT32)stepOut);
-            } else if (mode == 3) {
-                pgm2SwapEndian32Chunk(outBuf, stepOut);
-            } else if (mode == 4) {
-                for (UINT32 j = 0; j + 1 < stepOut; j += 2) {
-                    UINT8 t = outBuf[j];
-                    outBuf[j] = outBuf[j + 1];
-                    outBuf[j + 1] = t;
-                }
-            }
-
-            if (fwrite(outBuf, 1, stepOut, fout) != stepOut) { ok = false; break; }
-            writtenTotal += stepOut;
-        }
-
-        if (fout) fclose(fout);
-        if (f0) fclose(f0);
-        if (f1) fclose(f1);
-        if (idx1 >= 0 && outBuf) BurnFree(outBuf);
-        if (buf1) BurnFree(buf1);
-        if (buf0) BurnFree(buf0);
-        remove(tmp0);
-        if (idx1 >= 0) remove(tmp1);
+        bool ok = pgm2WriteCacheSegment(fout, cachePath, tag,
+            idx0, idx1, ri0.nLen, ri1.nLen, outLen, 0u, mode, outLen, 0u);
+        pgm2_cache_fh_close(fout);
         if (!ok) { remove(cachePath); return false; }
 
         FILE *mf = fopen(metaPath, "wb");
@@ -1285,79 +2002,6 @@ static bool pgm2MetaV2Matches(const char *metaPath, const char *cachePath, const
     return sz == (long)want.outLen;
 }
 
-static bool pgm2AppendCacheSegment(
-    FILE *fout, const char *cachePath,
-    INT32 idx0, INT32 idx1, UINT32 romLen0, UINT32 romLen1,
-    UINT32 segLen, UINT32 baseOffset, int mode)
-{
-    char tmp0[272], tmp1[272];
-    snprintf(tmp0, sizeof(tmp0), "%s.tmp0", cachePath);
-    snprintf(tmp1, sizeof(tmp1), "%s.tmp1", cachePath);
-
-    if (!pgm2ExtractRomToFile(idx0, romLen0, tmp0)) { remove(tmp0); return false; }
-    if (idx1 >= 0 && !pgm2ExtractRomToFile(idx1, romLen1, tmp1)) {
-        remove(tmp0); remove(tmp1); return false;
-    }
-
-    const UINT32 inChunk = 256u * 1024u;
-    const UINT32 outChunk = (idx1 >= 0) ? (inChunk * 2u) : (512u * 1024u);
-    UINT8 *buf0 = (UINT8 *)BurnMalloc(idx1 >= 0 ? inChunk : outChunk);
-    UINT8 *buf1 = (idx1 >= 0) ? (UINT8 *)BurnMalloc(inChunk) : NULL;
-    UINT8 *outBuf = (idx1 >= 0) ? (UINT8 *)BurnMalloc(outChunk) : buf0;
-    FILE *f0 = fopen(tmp0, "rb");
-    FILE *f1 = (idx1 >= 0) ? fopen(tmp1, "rb") : NULL;
-
-    bool ok = (buf0 && outBuf && f0 && (idx1 < 0 || (buf1 && f1)));
-    UINT32 written = 0;
-    while (ok && written < segLen) {
-        UINT32 stepOut = segLen - written;
-        if (stepOut > outChunk) stepOut = outChunk;
-        if (idx1 >= 0) {
-            UINT32 stepIn = stepOut >> 1;
-            if (fread(buf0, 1, stepIn, f0) != stepIn || fread(buf1, 1, stepIn, f1) != stepIn) {
-                ok = false; break;
-            }
-            for (UINT32 j = 0; j < stepIn; j += 2) {
-                UINT32 dst = j << 1;
-                outBuf[dst + 0] = buf0[j + 0];
-                outBuf[dst + 1] = buf0[j + 1];
-                outBuf[dst + 2] = buf1[j + 0];
-                outBuf[dst + 3] = buf1[j + 1];
-            }
-        } else {
-            if (fread(outBuf, 1, stepOut, f0) != stepOut) { ok = false; break; }
-        }
-
-        if (mode == 1) {
-            UINT32 basePair = (baseOffset + written) >> 2;
-            pgm2_iga_u12_decode_chunk((UINT16 *)outBuf, (INT32)stepOut, 0x0000, basePair);
-            pgm2_iga_u16_decode_chunk((UINT16 *)outBuf, (INT32)stepOut, 0x0000, basePair);
-        } else if (mode == 2) {
-            pgm2_sprite_colour_decode_chunk((UINT16 *)outBuf, (INT32)stepOut);
-        } else if (mode == 3) {
-            pgm2SwapEndian32Chunk(outBuf, stepOut);
-        } else if (mode == 4) {
-            for (UINT32 j = 0; j + 1 < stepOut; j += 2) {
-                UINT8 t = outBuf[j];
-                outBuf[j] = outBuf[j + 1];
-                outBuf[j + 1] = t;
-            }
-        }
-
-        if (fwrite(outBuf, 1, stepOut, fout) != stepOut) { ok = false; break; }
-        written += stepOut;
-    }
-
-    if (f0) fclose(f0);
-    if (f1) fclose(f1);
-    if (idx1 >= 0 && outBuf) BurnFree(outBuf);
-    if (buf1) BurnFree(buf1);
-    if (buf0) BurnFree(buf0);
-    remove(tmp0);
-    if (idx1 >= 0) remove(tmp1);
-    return ok;
-}
-
 static bool pgm2BuildAndOpenMultiSegCache(
     const char *tag, const char *memLabel,
     INT32 idx0, INT32 idx1, UINT32 seg1Len,
@@ -1380,12 +2024,13 @@ static bool pgm2BuildAndOpenMultiSegCache(
     if (BurnDrvGetRomInfo(&ri2, idx2) != 0 || ri2.nLen == 0) return false;
     if (idx3 >= 0 && (BurnDrvGetRomInfo(&ri3, idx3) != 0 || ri3.nLen == 0)) return false;
 
-    char cachePath[256], metaPath[272];
+    char cachePath[256], metaPath[272], vmapPath[280], progMsg[96];
     const char *dir = pgm2CacheDir();
     const char *drv = BurnDrvGetTextA(DRV_NAME);
     const char *drvTag = (drv && drv[0]) ? drv : "game";
     snprintf(cachePath, sizeof(cachePath), "%s/fbneo-pgm2-%s-%s.cache", dir, drvTag, tag);
     snprintf(metaPath, sizeof(metaPath), "%s.meta", cachePath);
+    snprintf(vmapPath, sizeof(vmapPath), "%s.vmap", cachePath);
 
     Pgm2CacheMetaV2 meta;
     memset(&meta, 0, sizeof(meta));
@@ -1405,47 +2050,60 @@ static bool pgm2BuildAndOpenMultiSegCache(
 
     if (!pgm2MetaV2Matches(metaPath, cachePath, meta)) {
         remove(metaPath);
+        remove(vmapPath);
         remove(cachePath);
-        FILE *fout = fopen(cachePath, "wb");
-        if (!fout) return false;
+        pgm2_cache_fh_t fout = pgm2_cache_fh_create(cachePath);
+        if (!pgm2_cache_fh_valid(fout)) return false;
 
-        bool ok = pgm2AppendCacheSegment(fout, cachePath, idx0, idx1, ri0.nLen, ri1.nLen, seg1Len, 0u, mode);
+        bool ok = pgm2WriteCacheSegment(fout, cachePath, tag,
+            idx0, idx1, ri0.nLen, ri1.nLen, seg1Len, 0u, mode, outLen, 0u);
         if (ok && seg2Off > seg1Len) {
-            const UINT32 zChunk = 512u * 1024u;
+            const UINT32 zChunk = 1024u * 1024u;
             UINT8 *zBuf = (UINT8 *)BurnMalloc(zChunk);
             if (!zBuf) {
                 ok = false;
             } else {
                 memset(zBuf, 0, zChunk);
                 UINT32 gap = seg2Off - seg1Len;
+                UINT32 pos = seg1Len;
                 while (ok && gap > 0u) {
                     UINT32 step = (gap > zChunk) ? zChunk : gap;
-                    if (fwrite(zBuf, 1, step, fout) != step) ok = false;
+                    if (!pgm2_cache_fh_write_all(fout, zBuf, step)) ok = false;
                     gap -= step;
+                    pos += step;
+                    snprintf(progMsg, sizeof(progMsg), "Building %s cache (%u/%u MB)...",
+                        tag, (unsigned)(pos >> 20), (unsigned)(outLen >> 20));
+                    pgm2_progress_report(progMsg, (int)(((uint64_t)pos * 100ULL) / outLen));
                 }
                 BurnFree(zBuf);
             }
         }
         if (ok) {
-            ok = pgm2AppendCacheSegment(fout, cachePath, idx2, idx3, ri2.nLen, ri3.nLen, seg2Len, seg2Off, mode);
+            ok = pgm2WriteCacheSegment(fout, cachePath, tag,
+                idx2, idx3, ri2.nLen, ri3.nLen, seg2Len, seg2Off, mode, outLen, seg2Off);
         }
         if (ok && seg2Off + seg2Len < outLen) {
-            const UINT32 zChunk = 512u * 1024u;
+            const UINT32 zChunk = 1024u * 1024u;
             UINT8 *zBuf = (UINT8 *)BurnMalloc(zChunk);
             if (!zBuf) {
                 ok = false;
             } else {
                 memset(zBuf, 0, zChunk);
                 UINT32 tail = outLen - (seg2Off + seg2Len);
+                UINT32 pos = seg2Off + seg2Len;
                 while (ok && tail > 0u) {
                     UINT32 step = (tail > zChunk) ? zChunk : tail;
-                    if (fwrite(zBuf, 1, step, fout) != step) ok = false;
+                    if (!pgm2_cache_fh_write_all(fout, zBuf, step)) ok = false;
                     tail -= step;
+                    pos += step;
+                    snprintf(progMsg, sizeof(progMsg), "Building %s cache (%u/%u MB)...",
+                        tag, (unsigned)(pos >> 20), (unsigned)(outLen >> 20));
+                    pgm2_progress_report(progMsg, (int)(((uint64_t)pos * 100ULL) / outLen));
                 }
                 BurnFree(zBuf);
             }
         }
-        fclose(fout);
+        pgm2_cache_fh_close(fout);
         if (!ok) { remove(cachePath); return false; }
 
         FILE *mf = fopen(metaPath, "wb");
@@ -1476,7 +2134,14 @@ static void pgm2Ps3SprCacheExit()
             g_pgm2_vram_misses, g_pgm2_hdd_misses,
             g_pgm2_bg_errors, g_pgm2_mask_errors, g_pgm2_col_errors, g_pgm2_snd_errors);
     }
+#if defined(__PSL1GHT__)
+    pgm2_snd_bg_exit();
+#endif
     nPgm2BgFileCacheActive = nPgm2MaskFileCacheActive = nPgm2ColFileCacheActive = nPgm2SndFileCacheActive = 0;
+    if (Pgm2SndTailBuf) { free(Pgm2SndTailBuf); Pgm2SndTailBuf = NULL; }
+    Pgm2SndTailStart = Pgm2SndTailLen = 0;
+    if (Pgm2SndHdrBuf) { free(Pgm2SndHdrBuf); Pgm2SndHdrBuf = NULL; }
+    Pgm2SndHdrLen = 0;
     if (Pgm2BgPageCache) { BurnFree(Pgm2BgPageCache); Pgm2BgPageCache = NULL; }
     if (Pgm2MaskPageCache) { BurnFree(Pgm2MaskPageCache); Pgm2MaskPageCache = NULL; }
     if (Pgm2ColPageCache) { BurnFree(Pgm2ColPageCache); Pgm2ColPageCache = NULL; }
@@ -1636,6 +2301,7 @@ bool pgm2TryLoadSndCache(INT32 sndIdx, INT32 sndLen, bool rawNoSwap, INT32 sndId
 {
 #if PS3_PGM2_FILE_CACHE
     g_pgm2_snd_misses = g_pgm2_snd_errors = 0;
+    g_pgm2_snd_bg_hits = g_pgm2_snd_bg_keepalives = 0;
     bool ok = false;
     if (sndIdx1 >= 0) {
         UINT32 halfLen = (UINT32)sndLen >> 1;
@@ -1653,8 +2319,69 @@ bool pgm2TryLoadSndCache(INT32 sndIdx, INT32 sndLen, bool rawNoSwap, INT32 sndId
     }
     if (ok) {
 #if defined(__PSL1GHT__)
-        if (pgm2TryLoadVramBacking("snd", g_pgm2_snd_cache_file, g_pgm2_snd_cache_len, PGM2_VRAM_PACK_RAW, &g_pgm2_snd_vram)) {
-            pgm2_cache_fh_close(g_pgm2_snd_cache_file);
+        if (pgm2TryLoadVramBacking("snd", g_pgm2_snd_cache_file, g_pgm2_snd_cache_len, PGM2_VRAM_PACK_RAW, &g_pgm2_snd_vram, false)) {
+            if (!g_pgm2_snd_vram.partial_prefix)
+                pgm2_cache_fh_close(g_pgm2_snd_cache_file);
+        } else if (pgm2_cache_fh_valid(g_pgm2_snd_cache_file)) {
+            /* SND stays HDD-backed (e.g. kof98umh 128 MiB):
+             * 1) Pin the 64 KiB YMZ774 phrase/sequence header table in XDR so register writes
+             *    never stall ARM9 on HDD reads.
+             * 2) For >64 MiB SND caches, pin the trailing 16 MiB SFX/voice hot-zone in XDR
+             *    (when >=28 MiB XDR is free) so combat sound effects/voices have 0 HDD seeks.
+             * 3) Start the background PPU prefetch (+448 KiB) & anti-head-park thread. */
+            const UINT32 hdrLen = (g_pgm2_snd_cache_len < 65536u) ? g_pgm2_snd_cache_len : 65536u;
+            if (hdrLen > 0) {
+                UINT8 *hb = (UINT8 *)memalign(128, hdrLen);
+                if (hb) {
+                    if (pgm2_cache_fh_read_at(g_pgm2_snd_cache_file, 0, hb, hdrLen) == hdrLen) {
+                        Pgm2SndHdrBuf = hb;
+                        Pgm2SndHdrLen = hdrLen;
+                    } else {
+                        free(hb);
+                    }
+                }
+            }
+            const UINT32 tailWant = 16u * 1024u * 1024u;
+            if (g_pgm2_snd_cache_len > 64u * 1024u * 1024u && pgm2_psl1ght_avail_kib() >= 28u * 1024u) {
+                UINT8 *tb = (UINT8 *)memalign(128, tailWant);
+                if (tb) {
+                    const UINT32 tailStart = g_pgm2_snd_cache_len - tailWant;
+                    char progMsg[96];
+                    bool tok = pgm2_cache_fh_seek(g_pgm2_snd_cache_file, (uint64_t)tailStart);
+                    UINT32 done = 0;
+                    const UINT32 stepSz = 1024u * 1024u;
+                    snprintf(progMsg, sizeof(progMsg), "Loading snd SFX to RAM (0/%u MB)...", (unsigned)(tailWant >> 20));
+                    pgm2_progress_report(progMsg, 0);
+                    while (tok && done < tailWant) {
+                        UINT32 want = tailWant - done;
+                        if (want > stepSz) want = stepSz;
+                        if (pgm2_cache_fh_read_seq(g_pgm2_snd_cache_file, tb + done, want) != want) {
+                            tok = false;
+                            break;
+                        }
+                        done += want;
+                        snprintf(progMsg, sizeof(progMsg), "Loading snd SFX to RAM (%u/%u MB)...",
+                            (unsigned)(done >> 20), (unsigned)(tailWant >> 20));
+                        pgm2_progress_report(progMsg, (int)((done * 100ULL) / tailWant));
+                    }
+                    if (tok) {
+                        Pgm2SndTailBuf   = tb;
+                        Pgm2SndTailStart = tailStart;
+                        Pgm2SndTailLen   = tailWant;
+                        bprintf(PRINT_IMPORTANT, _T("[FBNeo] PS3 PGM2 SND tail hot-zone pinned: [0x%08X..0x%08X] (16 MiB XDR, avail=%u KiB)\n"),
+                            tailStart, g_pgm2_snd_cache_len, pgm2_psl1ght_avail_kib());
+                    } else {
+                        free(tb);
+                    }
+                }
+            }
+            char sndCachePath[256];
+            const char *dir = pgm2CacheDir();
+            const char *drv = BurnDrvGetTextA(DRV_NAME);
+            const char *drvTag = (drv && drv[0]) ? drv : "game";
+            snprintf(sndCachePath, sizeof(sndCachePath), "%s/fbneo-pgm2-%s-snd.cache", dir, drvTag);
+            pgm2_snd_bg_init(sndCachePath, g_pgm2_snd_cache_len,
+                Pgm2SndTailBuf ? Pgm2SndTailStart : g_pgm2_snd_cache_len);
         }
 #endif
         Pgm2SndROM = NULL;
@@ -3437,8 +4164,14 @@ INT32 pgm2Init()
 
     // Game-specific ROM load + decrypt callback
 //	bprintf(0, _T("PGM2: before pPgm2InitCallback, Pgm2RomPreDecrypted=%d\n"), Pgm2RomPreDecrypted);
+#if PS3_PGM2_FILE_CACHE
+    pgm2_progress_begin();
+#endif
     if (pPgm2InitCallback)
         pPgm2InitCallback();
+#if PS3_PGM2_FILE_CACHE
+    pgm2_progress_end();
+#endif
 //	bprintf(0, _T("PGM2: after pPgm2InitCallback, Pgm2RomPreDecrypted=%d\n"), Pgm2RomPreDecrypted);
 
     // Detect actual ROM file size for correct decrypt length and MAP_ROM range
@@ -4005,7 +4738,14 @@ static void pgm2_perf_dump_on_exit()
             }
             fprintf(pf, "\n");
         }
-        fprintf(pf, "spin_burns=%u\ncoal_iters=%llu\n", g_arm9_spin_burns, (unsigned long long)g_arm9_coal_iters);
+        fprintf(pf, "spin_burns=%u\ncoal_iters=%llu\nsnd_tail_mb=%.2f\nsnd_bg_hits=%u\nsnd_bg_keepalives=%u\n",
+            g_arm9_spin_burns, (unsigned long long)g_arm9_coal_iters,
+#if PS3_PGM2_FILE_CACHE
+            (double)Pgm2SndTailLen / 1048576.0, g_pgm2_snd_bg_hits, g_pgm2_snd_bg_keepalives
+#else
+            0.0, 0u, 0u
+#endif
+        );
         fclose(pf);
     }
 }

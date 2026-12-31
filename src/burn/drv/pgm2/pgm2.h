@@ -183,6 +183,11 @@ extern UINT8 *Pgm2SndPageCache;
 extern INT32  Pgm2SndPageTag[PGM2_PS3_SND_CACHE_PAGES];
 extern UINT8  Pgm2SndSetLru[PGM2_PS3_SND_CACHE_PAGES >> 2];
 extern INT32  nPgm2SndFileCacheActive;
+extern UINT8 *Pgm2SndHdrBuf;
+extern UINT32 Pgm2SndHdrLen;
+extern UINT8 *Pgm2SndTailBuf;
+extern UINT32 Pgm2SndTailStart;
+extern UINT32 Pgm2SndTailLen;
 
 UINT32 pgm2_ps3_bg_cache_miss(UINT32 page);
 UINT32 pgm2_ps3_mask_cache_miss(UINT32 page);
@@ -249,6 +254,14 @@ static inline UINT8 pgm2_ps3_col_read(UINT32 offset)
 
 static inline UINT8 pgm2_ps3_snd_read8(UINT32 offset)
 {
+	if (__builtin_expect(Pgm2SndTailBuf != NULL && offset >= Pgm2SndTailStart, 0)) {
+		UINT32 rel = offset - Pgm2SndTailStart;
+		if (__builtin_expect(rel < Pgm2SndTailLen, 1))
+			return Pgm2SndTailBuf[rel];
+	}
+	if (__builtin_expect(Pgm2SndHdrBuf != NULL && offset < Pgm2SndHdrLen, 0)) {
+		return Pgm2SndHdrBuf[offset];
+	}
 	UINT32 page = offset >> PGM2_PS3_PAGE_SHIFT;
 	UINT32 slot = pgm2_ps3_cache_slot4(Pgm2SndPageTag, Pgm2SndSetLru, PGM2_PS3_SND_SET_MASK, page, pgm2_ps3_snd_cache_miss);
 	return Pgm2SndPageCache[(slot << PGM2_PS3_PAGE_SHIFT) + (offset & PGM2_PS3_PAGE_MASK)];
