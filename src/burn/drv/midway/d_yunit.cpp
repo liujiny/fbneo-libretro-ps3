@@ -33,6 +33,7 @@ static UINT16 *DrvPalMAP;
 
 static UINT16 *local_videoram; // 512 * 512 * 2
 static INT32 *pen_map; // 64k entries
+static UINT16 *BurnPalette16; // compact 16 KiB RGB565 shadow palette for L1D-friendly NARC direct scanline render
 
 enum
 {
@@ -78,6 +79,8 @@ static UINT16 prot_sequence[3];
 static UINT16 palette_mask;
 static UINT8 cmos_w_enable;
 static INT32 t2_analog_sel;
+static UINT8 s_direct_draw_active = 0;
+static UINT8 s_direct_frame_valid = 0;
 
 static void (*sound_write)(UINT16) = NULL;
 static void (*sound_reset_write)(UINT16) = NULL;
@@ -962,12 +965,15 @@ static void midyunit_palette_write(UINT32 address, UINT16 data)
 	INT32 offset = (address & 0x1fff0) >> 3;
 	*((UINT16*)(BurnPalRAM + offset)) = BURN_ENDIAN_SWAP_INT16(data);
 
-	BurnPalette[(offset / 2) & palette_mask] = BurnHighCol(pal5bit(data >> 10), pal5bit(data >> 5), pal5bit(data), 0);
+	INT32 idx = (offset / 2) & palette_mask;
+	UINT32 col = BurnHighCol(pal5bit(data >> 10), pal5bit(data >> 5), pal5bit(data), 0);
+	BurnPalette[idx] = col;
+	BurnPalette16[idx] = (UINT16)col;
 
 	// Palette ram is written to kindof random, relying on the mask to put it in
 	// the right slot.  since we can't derive the palette from the ram itself,
 	// let's keep track of it here:    -dink jan27 2021
-	DrvPalMAP[(offset / 2) & palette_mask] = data;
+	DrvPalMAP[idx] = data;
 }
 
 static void DrvRecalculatePalette()
@@ -976,7 +982,9 @@ static void DrvRecalculatePalette()
 
 	for (INT32 i = 0; i < (palette_mask + 1); i++)
 	{
-		 BurnPalette[i] = BurnHighCol(pal5bit(ram[i] >> 10), pal5bit(ram[i] >> 5), pal5bit(ram[i]), 0);
+		UINT32 col = BurnHighCol(pal5bit(ram[i] >> 10), pal5bit(ram[i] >> 5), pal5bit(ram[i]), 0);
+		BurnPalette[i] = col;
+		BurnPalette16[i] = (UINT16)col;
 	}
 }
 
@@ -1022,103 +1030,210 @@ static void cmos_bankswitch()
 
 static void dma_draw(UINT16 command)
 {
-	int dx = (command & 0x10) ? -1 : 1;
-	int height = dma_state.height;
-	int width = dma_state.width;
-	UINT8 *base = DrvGfxROM;
+	const INT32 height = dma_state.height;
+	const INT32 width = dma_state.width;
+	const UINT16 cmd = command & 0x0f;
+	if (width <= 0 || height <= 0 || cmd == 0)
+		return;
+
+	const INT32 dx = (command & 0x10) ? -1 : 1;
+	const UINT8 *const base = DrvGfxROM;
 	UINT32 offset = dma_state.offset >> 3;
-	UINT16 pal = dma_state.palette;
-	UINT16 color = pal | dma_state.color;
-	int x, y;
+	const INT32 rowbytes = dma_state.rowbytes;
+	const INT32 xpos = dma_state.xpos;
+	const INT32 ypos = dma_state.ypos;
+	const UINT16 pal = dma_state.palette;
+	const UINT16 color = pal | dma_state.color;
 
-	/* we only need the low 4 bits of the command */
-	command &= 0x0f;
-
-	/* loop over the height */
-	for (y = 0; y < height; y++)
+	switch (cmd)
 	{
-		int tx = dma_state.xpos;
-		int ty = dma_state.ypos;
-		UINT32 o = offset;
-		UINT16 *dest;
-
-		/* determine Y position */
-		ty = (ty + y) & 0x1ff;
-		offset += dma_state.rowbytes;
-
-		/* determine destination pointer */
-		dest = &local_videoram[ty * 512];
-
-		/* check for overruns if they are relevant */
-		if (o >= 0x06000000 && command < 0x0c)
-			continue;
-
-		/* switch off the zero/non-zero options */
-		switch (command)
-		{
-			case 0x00:  /* draw nothing */
-				break;
-
-			case 0x01:  /* draw only 0 pixels */
-				for (x = 0; x < width; x++, tx += dx)
-					if (base[o++] == 0)
-						dest[tx] = pal;
-				break;
-
-			case 0x02:  /* draw only non-0 pixels */
-				for (x = 0; x < width; x++, tx += dx)
+		case 0x02: /* draw only non-0 pixels (most common sprite path) */
+			if (dx == 1)
+			{
+				for (INT32 y = 0; y < height; y++)
 				{
-					int pixel = base[o++];
-					if (pixel != 0)
-						dest[tx] = pal | pixel;
+					UINT32 o = offset;
+					offset += rowbytes;
+					if (o >= 0x06000000u) continue;
+					UINT16 *dest = &local_videoram[((ypos + y) & 0x1ff) * 512 + xpos];
+					const UINT8 *src = base + o;
+					INT32 x = 0;
+					for (; x <= width - 4; x += 4)
+					{
+						UINT8 p0 = src[x + 0], p1 = src[x + 1], p2 = src[x + 2], p3 = src[x + 3];
+						if (p0) dest[x + 0] = pal | p0;
+						if (p1) dest[x + 1] = pal | p1;
+						if (p2) dest[x + 2] = pal | p2;
+						if (p3) dest[x + 3] = pal | p3;
+					}
+					for (; x < width; x++)
+					{
+						UINT8 p = src[x];
+						if (p) dest[x] = pal | p;
+					}
 				}
-				break;
-
-			case 0x03:  /* draw all pixels */
-				for (x = 0; x < width; x++, tx += dx)
-					dest[tx] = pal | base[o++];
-				break;
-
-			case 0x04:  /* color only 0 pixels */
-			case 0x05:  /* color only 0 pixels */
-				for (x = 0; x < width; x++, tx += dx)
-					if (base[o++] == 0)
-						dest[tx] = color;
-				break;
-
-			case 0x06:  /* color only 0 pixels, copy the rest */
-			case 0x07:  /* color only 0 pixels, copy the rest */
-				for (x = 0; x < width; x++, tx += dx)
+			}
+			else
+			{
+				for (INT32 y = 0; y < height; y++)
 				{
-					int pixel = base[o++];
+					UINT32 o = offset;
+					offset += rowbytes;
+					if (o >= 0x06000000u) continue;
+					UINT16 *dest = &local_videoram[((ypos + y) & 0x1ff) * 512 + xpos];
+					const UINT8 *src = base + o;
+					for (INT32 x = 0; x < width; x++)
+					{
+						UINT8 p = src[x];
+						if (p) dest[-x] = pal | p;
+					}
+				}
+			}
+			break;
+
+		case 0x03: /* draw all pixels */
+			if (dx == 1)
+			{
+				for (INT32 y = 0; y < height; y++)
+				{
+					UINT32 o = offset;
+					offset += rowbytes;
+					if (o >= 0x06000000u) continue;
+					UINT16 *dest = &local_videoram[((ypos + y) & 0x1ff) * 512 + xpos];
+					const UINT8 *src = base + o;
+					INT32 x = 0;
+					for (; x <= width - 4; x += 4)
+					{
+						dest[x + 0] = pal | src[x + 0];
+						dest[x + 1] = pal | src[x + 1];
+						dest[x + 2] = pal | src[x + 2];
+						dest[x + 3] = pal | src[x + 3];
+					}
+					for (; x < width; x++)
+						dest[x] = pal | src[x];
+				}
+			}
+			else
+			{
+				for (INT32 y = 0; y < height; y++)
+				{
+					UINT32 o = offset;
+					offset += rowbytes;
+					if (o >= 0x06000000u) continue;
+					UINT16 *dest = &local_videoram[((ypos + y) & 0x1ff) * 512 + xpos];
+					const UINT8 *src = base + o;
+					for (INT32 x = 0; x < width; x++)
+						dest[-x] = pal | src[x];
+				}
+			}
+			break;
+
+		case 0x08: /* color only non-0 pixels */
+		case 0x0a:
+			if (dx == 1)
+			{
+				for (INT32 y = 0; y < height; y++)
+				{
+					UINT32 o = offset;
+					offset += rowbytes;
+					if (o >= 0x06000000u) continue;
+					UINT16 *dest = &local_videoram[((ypos + y) & 0x1ff) * 512 + xpos];
+					const UINT8 *src = base + o;
+					for (INT32 x = 0; x < width; x++)
+						if (src[x]) dest[x] = color;
+				}
+			}
+			else
+			{
+				for (INT32 y = 0; y < height; y++)
+				{
+					UINT32 o = offset;
+					offset += rowbytes;
+					if (o >= 0x06000000u) continue;
+					UINT16 *dest = &local_videoram[((ypos + y) & 0x1ff) * 512 + xpos];
+					const UINT8 *src = base + o;
+					for (INT32 x = 0; x < width; x++)
+						if (src[x]) dest[-x] = color;
+				}
+			}
+			break;
+
+		case 0x0c: /* color all pixels */
+		case 0x0d:
+		case 0x0e:
+		case 0x0f:
+		{
+			const UINT32 color32 = ((UINT32)color << 16) | (UINT32)color;
+			const INT32 start_x = (dx == 1) ? xpos : (xpos - width + 1);
+			for (INT32 y = 0; y < height; y++)
+			{
+				UINT16 *dest = &local_videoram[((ypos + y) & 0x1ff) * 512 + start_x];
+				INT32 rem = width;
+				if (rem && ((uintptr_t)dest & 3)) { *dest++ = color; rem--; }
+				UINT32 *d32 = (UINT32 *)dest;
+				INT32 pairs = rem >> 1;
+				while (pairs--) *d32++ = color32;
+				if (rem & 1) *(UINT16 *)d32 = color;
+			}
+			break;
+		}
+
+		case 0x01: /* draw only 0 pixels */
+			for (INT32 y = 0; y < height; y++)
+			{
+				UINT32 o = offset; offset += rowbytes;
+				if (o >= 0x06000000u) continue;
+				UINT16 *dest = &local_videoram[((ypos + y) & 0x1ff) * 512];
+				INT32 tx = xpos;
+				for (INT32 x = 0; x < width; x++, tx += dx)
+					if (base[o++] == 0) dest[tx] = pal;
+			}
+			break;
+
+		case 0x04: /* color only 0 pixels */
+		case 0x05:
+			for (INT32 y = 0; y < height; y++)
+			{
+				UINT32 o = offset; offset += rowbytes;
+				if (o >= 0x06000000u) continue;
+				UINT16 *dest = &local_videoram[((ypos + y) & 0x1ff) * 512];
+				INT32 tx = xpos;
+				for (INT32 x = 0; x < width; x++, tx += dx)
+					if (base[o++] == 0) dest[tx] = color;
+			}
+			break;
+
+		case 0x06: /* color only 0 pixels, copy the rest */
+		case 0x07:
+			for (INT32 y = 0; y < height; y++)
+			{
+				UINT32 o = offset; offset += rowbytes;
+				if (o >= 0x06000000u) continue;
+				UINT16 *dest = &local_videoram[((ypos + y) & 0x1ff) * 512];
+				INT32 tx = xpos;
+				for (INT32 x = 0; x < width; x++, tx += dx)
+				{
+					UINT8 pixel = base[o++];
 					dest[tx] = (pixel == 0) ? color : (pal | pixel);
 				}
-				break;
+			}
+			break;
 
-			case 0x08:  /* color only non-0 pixels */
-			case 0x0a:  /* color only non-0 pixels */
-				for (x = 0; x < width; x++, tx += dx)
-					if (base[o++] != 0)
-						dest[tx] = color;
-				break;
-
-			case 0x09:  /* color only non-0 pixels, copy the rest */
-			case 0x0b:  /* color only non-0 pixels, copy the rest */
-				for (x = 0; x < width; x++, tx += dx)
+		case 0x09: /* color only non-0 pixels, copy the rest */
+		case 0x0b:
+			for (INT32 y = 0; y < height; y++)
+			{
+				UINT32 o = offset; offset += rowbytes;
+				if (o >= 0x06000000u) continue;
+				UINT16 *dest = &local_videoram[((ypos + y) & 0x1ff) * 512];
+				INT32 tx = xpos;
+				for (INT32 x = 0; x < width; x++, tx += dx)
 				{
-					int pixel = base[o++];
+					UINT8 pixel = base[o++];
 					dest[tx] = (pixel != 0) ? color : (pal | pixel);
 				}
-				break;
-
-			case 0x0c:  /* color all pixels */
-			case 0x0d:  /* color all pixels */
-			case 0x0e:  /* color all pixels */
-			case 0x0f:  /* color all pixels */
-				for (x = 0; x < width; x++, tx += dx)
-					dest[tx] = color;
-				break;
-		}
+			}
+			break;
 	}
 }
 
@@ -1372,48 +1487,104 @@ static INT32 scanline_callback(INT32 scanline, TMS34010Display *params)
 	scanline -= params->veblnk; // top clipping
 	if (scanline < 0 || scanline >= visible_height) return 0;
 
-	UINT16 *src = &local_videoram[(params->rowaddr << 9) & 0x3fe00];
-	UINT16 *dest = pTransDraw + (scanline * nScreenWidth);
-	INT32 coladdr = params->coladdr << 1;
+	const UINT16 *src = &local_videoram[(params->rowaddr << 9) & 0x3fe00];
+	INT32 coladdr = (params->coladdr << 1) & 0x1ff;
 
 	vb_start = params->vsblnk;
 	v_total = (params->vtotal) ? params->vtotal + 1 : nScreenHeight + 33; // sometimes it's set to 0 on first frame
 
-#if 0
-	if (scanline == 127) {
-		bprintf(0, _T("ENAB %d\n"), params->enabled);
-		bprintf(0, _T("he %d\n"), params->heblnk*2);
-		bprintf(0, _T("hs %d\n"), params->hsblnk*2);
-		bprintf(0, _T("ve %d\n"), params->veblnk);
-		bprintf(0, _T("vs %d\n"), params->vsblnk);
-		bprintf(0, _T("vt %d\n"), params->vtotal);
-		bprintf(0, _T("ht %d\n"), params->htotal);
-	}
-#endif
+	INT32 count = params->enabled ? ((params->hsblnk - params->heblnk) * 2) : 0;
+	if (count < 0) count = 0;
+	if (count > nScreenWidth) count = nScreenWidth;
 
-	INT32 heblnk = params->heblnk * 2;
-	INT32 hsblnk = params->hsblnk * 2;
+	if (s_direct_draw_active && scanline < nScreenHeight)
+	{
+		UINT16 *dest16 = (UINT16 *)(pBurnDraw + scanline * nBurnPitch);
+		const UINT16 *pal = BurnPalette16;
 
-	if (!params->enabled) heblnk = hsblnk; // blank line!
-
-	if ((hsblnk - heblnk) < nScreenWidth) {
-		for (INT32 x = 0; x < nScreenWidth; x++) {
-			dest[x] = 0;
+		if (count < nScreenWidth)
+		{
+			UINT16 bg = pal[0];
+			for (INT32 x = count; x < nScreenWidth; x++)
+				dest16[x] = bg;
 		}
-	}
 
-	if (flip_screen_x) {
-		for (INT32 x = heblnk; x < hsblnk; x++) {
-			INT32 ex = x - heblnk;
-			if (ex >= 0 && ex < nScreenWidth) {
-				dest[(nScreenWidth - 1) - ex] = pen_map[src[coladdr++ & 0x1ff]];
+		INT32 rem = count;
+		UINT16 *d = dest16;
+		INT32 c = coladdr;
+		while (rem > 0)
+		{
+			INT32 span = 512 - c;
+			if (span > rem) span = rem;
+			const UINT16 *s = src + c;
+			rem -= span;
+			c = (c + span) & 0x1ff;
+
+			while (span > 0 && ((uintptr_t)d & 7))
+			{
+				*d++ = pal[*s++ & 0x1fff];
+				span--;
 			}
+			UINT64 *d64 = (UINT64 *)d;
+			while (span >= 8)
+			{
+				__builtin_prefetch(s + 64, 0, 1);
+				UINT64 p0 = pal[s[0] & 0x1fff];
+				UINT64 p1 = pal[s[1] & 0x1fff];
+				UINT64 p2 = pal[s[2] & 0x1fff];
+				UINT64 p3 = pal[s[3] & 0x1fff];
+				UINT64 p4 = pal[s[4] & 0x1fff];
+				UINT64 p5 = pal[s[5] & 0x1fff];
+				UINT64 p6 = pal[s[6] & 0x1fff];
+				UINT64 p7 = pal[s[7] & 0x1fff];
+#ifdef WORDS_BIGENDIAN
+				d64[0] = (p0 << 48) | (p1 << 32) | (p2 << 16) | p3;
+				d64[1] = (p4 << 48) | (p5 << 32) | (p6 << 16) | p7;
+#else
+				d64[0] = p0 | (p1 << 16) | (p2 << 32) | (p3 << 48);
+				d64[1] = p4 | (p5 << 16) | (p6 << 32) | (p7 << 48);
+#endif
+				d64 += 2;
+				s += 8;
+				span -= 8;
+			}
+			d = (UINT16 *)d64;
+			while (span--)
+				*d++ = pal[*s++ & 0x1fff];
 		}
-	} else {
-		for (INT32 x = heblnk; x < hsblnk; x++) {
-			INT32 ex = x - heblnk;
-			if (ex >= 0 && ex < nScreenWidth) {
-				dest[ex] = pen_map[src[coladdr++ & 0x1ff]];
+		s_direct_frame_valid = 1;
+	}
+	else if (pBurnDraw)
+	{
+		UINT16 *dest = pTransDraw + (scanline * nScreenWidth);
+		if (count < nScreenWidth)
+		{
+			if (flip_screen_x)
+				memset(dest, 0, (size_t)nScreenWidth * sizeof(UINT16));
+			else
+				memset(dest + count, 0, (size_t)(nScreenWidth - count) * sizeof(UINT16));
+		}
+
+		if (flip_screen_x)
+		{
+			for (INT32 ex = 0; ex < count; ex++)
+				dest[(nScreenWidth - 1) - ex] = pen_map[src[coladdr++ & 0x1ff]];
+		}
+		else
+		{
+			INT32 rem = count;
+			UINT16 *d = dest;
+			INT32 c = coladdr;
+			while (rem > 0)
+			{
+				INT32 span = 512 - c;
+				if (span > rem) span = rem;
+				const UINT16 *s = src + c;
+				rem -= span;
+				c = (c + span) & 0x1ff;
+				for (INT32 i = 0; i < span; i++)
+					d[i] = (UINT16)pen_map[s[i]];
+				d += span;
 			}
 		}
 	}
@@ -1457,6 +1628,8 @@ static INT32 DrvDoReset()
 
 	v_total = nScreenHeight + 33;
 	vb_start = (nScreenHeight == 400) ? 427 : 274;
+	s_direct_draw_active = 0;
+	s_direct_frame_valid = 0;
 
 	return 0;
 }
@@ -1474,6 +1647,7 @@ static INT32 MemIndex()
 	pen_map				= ( INT32*)Next; Next += 0x010000 * sizeof( INT32);
 
 	BurnPalette			= (UINT32*)Next; Next += 0x002000 * sizeof(UINT32);
+	BurnPalette16		= (UINT16*)Next; Next += 0x002000 * sizeof(UINT16);
 
 	DrvCMOSRAM			= Next; Next += 0x008000;
 
@@ -1870,9 +2044,13 @@ static INT32 DrvDraw()
 		BurnRecalc = 0;
 	}
 
-	if (res_check()) return 0; // resolution changed?
+	if (res_check()) { s_direct_draw_active = 0; s_direct_frame_valid = 0; return 0; } // resolution changed?
 
-	BurnTransferCopy(BurnPalette);
+	if (s_direct_draw_active) {
+		s_direct_draw_active = 0;
+	} else if (!(s_direct_frame_valid && palette_mask == 0x1fff && nBurnBpp == 2 && !flip_screen_x && !is_term2)) {
+		BurnTransferCopy(BurnPalette);
+	}
 
 	if (is_term2 && DrvDips[2] & 1) {
 		// The emulated crosshair is only needed for calibration.
@@ -1918,10 +2096,17 @@ static INT32 DrvFrame()
 		}
 	}
 
+	if (BurnRecalc) {
+		DrvRecalculatePalette();
+		BurnRecalc = 0;
+	}
+	s_direct_draw_active = (pBurnDraw != NULL && palette_mask == 0x1fff && nBurnBpp == 2 && !flip_screen_x && !is_term2) ? 1 : 0;
+
 	TMS34010NewFrame();
 	M6809NewFrame();
 
-	INT32 nInterleave = (palette_mask == 0x1fff) ? 433 : 289; // narc : others
+	const INT32 is_narc = (palette_mask == 0x1fff);
+	INT32 nInterleave = is_narc ? 433 : 289; // narc : others
 	INT32 nCyclesTotal[3] = { (INT32)((master_clock / 8) * 100) / nBurnFPS, (2000060 * 100) / nBurnFPS, (2000060 * 100) / nBurnFPS };
 	INT32 nCyclesDone[3] = { nExtraCycles, 0, 0 };
 
@@ -1932,27 +2117,46 @@ static INT32 DrvFrame()
 	{
 		INT32 our_line = (i + vb_start) % v_total; // start at vblank (some games(narc) have different vbl)
 
-		M6809Open(0); // main (TMS340) accesses this via sound*
+		if (is_narc)
+		{
+			CPU_RUN(0, TMS34010);
+			TMS34010GenerateScanline(our_line);
 
-		CPU_RUN(0, TMS34010);
-		TMS34010GenerateScanline(our_line);
+			/* Run dual M6809 audio CPUs every 8th scanline (~55 slices/frame);
+			 * TMS34010 sound I/O still forces exact cycle sync via sync_sound(). */
+			if ((i & 7) == 7 || i == nInterleave - 1)
+			{
+				M6809Open(0);
+				if (sound_in_reset()) {
+					CPU_IDLE(1, M6809);
+				} else {
+					CPU_RUN_TIMER(1);
+				}
+				M6809Close();
 
-		if (sound_in_reset()) {
-			CPU_IDLE(1, M6809);
-		} else {
-			CPU_RUN_TIMER(1);
+				M6809Open(1);
+				if (sound_in_reset()) {
+					CPU_IDLE(2, M6809);
+				} else {
+					CPU_RUN(2, M6809);
+				}
+				M6809Close();
+			}
 		}
-		M6809Close();
+		else
+		{
+			M6809Open(0); // main (TMS340) accesses this via sound*
 
-		if (palette_mask != 0x1fff) continue; // only narc!
+			CPU_RUN(0, TMS34010);
+			TMS34010GenerateScanline(our_line);
 
-		M6809Open(1);
-		if (sound_in_reset()) {
-			CPU_IDLE(2, M6809);
-		} else {
-			CPU_RUN(2, M6809);
+			if (sound_in_reset()) {
+				CPU_IDLE(1, M6809);
+			} else {
+				CPU_RUN_TIMER(1);
+			}
+			M6809Close();
 		}
-		M6809Close();
     }
 
 	nExtraCycles = TMS34010TotalCycles() - nCyclesTotal[0];
