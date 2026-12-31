@@ -202,11 +202,47 @@ static m6809_Regs m6809;
 /* public globals */
 #define m6809_ICount m6809.ICount
 
-/* these are re-defined in m6809.h TO RAM, ROM or functions in cpuintrf.c */
-#define RM(Addr)		M6809_RDMEM(Addr)
-#define WM(Addr,Value)	M6809_WRMEM(Addr,Value)
-#define ROP(Addr)		M6809_RDOP(Addr)
-#define ROP_ARG(Addr)	M6809_RDOP_ARG(Addr)
+extern UINT8 **g_m6809_memmap;
+
+static inline unsigned m6809_rdmem_fast(unsigned short addr)
+{
+	UINT8 *pr = g_m6809_memmap[addr >> 8];
+	if (__builtin_expect(pr != NULL, 1))
+		return pr[addr & 0xff];
+	return M6809ReadByte(addr);
+}
+
+static inline void m6809_wrmem_fast(unsigned short addr, unsigned char val)
+{
+	UINT8 *pr = g_m6809_memmap[0x100 | (addr >> 8)];
+	if (__builtin_expect(pr != NULL, 1)) {
+		pr[addr & 0xff] = val;
+		return;
+	}
+	M6809WriteByte(addr, val);
+}
+
+static inline unsigned m6809_rdop_fast(unsigned short addr)
+{
+	UINT8 *pr = g_m6809_memmap[0x200 | (addr >> 8)];
+	if (__builtin_expect(pr != NULL, 1))
+		return pr[addr & 0xff];
+	return M6809ReadOp(addr);
+}
+
+static inline unsigned m6809_rdop_arg_fast(unsigned short addr)
+{
+	UINT8 *pr = g_m6809_memmap[addr >> 8];
+	if (__builtin_expect(pr != NULL, 1))
+		return pr[addr & 0xff];
+	return M6809ReadOpArg(addr);
+}
+
+/* Inline fast-path page-table lookups directly in m6809.cpp */
+#define RM(Addr)		m6809_rdmem_fast((unsigned short)(Addr))
+#define WM(Addr,Value)	m6809_wrmem_fast((unsigned short)(Addr), (unsigned char)(Value))
+#define ROP(Addr)		m6809_rdop_fast((unsigned short)(Addr))
+#define ROP_ARG(Addr)	m6809_rdop_arg_fast((unsigned short)(Addr))
 
 /* macros to access memory */
 #define IMMBYTE(b)	b = ROP_ARG(PCD); PC++

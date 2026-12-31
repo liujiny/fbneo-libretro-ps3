@@ -8,6 +8,8 @@ INT32 nM6809Count = 0;
 static INT32 nActiveCPU = 0;
 
 static M6809Ext *m6809CPUContext = NULL;
+static UINT8 *s_m6809_null_map[0x100 * 3];
+UINT8 **g_m6809_memmap = s_m6809_null_map;
 
 cpu_core_config M6809Config =
 {
@@ -296,6 +298,7 @@ void M6809Exit()
 #endif
 
 	nM6809Count = 0;
+	g_m6809_memmap = s_m6809_null_map;
 
 	if (m6809CPUContext) {
 		free(m6809CPUContext);
@@ -314,6 +317,7 @@ void M6809Open(INT32 num)
 #endif
 
 	nActiveCPU = num;
+	g_m6809_memmap = m6809CPUContext[nActiveCPU].pMemMap;
 	
 	m6809_set_context(&m6809CPUContext[nActiveCPU].reg);
 }
@@ -327,6 +331,7 @@ void M6809Close()
 
 	m6809_get_context(&m6809CPUContext[nActiveCPU].reg);
 	
+	g_m6809_memmap = s_m6809_null_map;
 	nActiveCPU = -1;
 }
 
