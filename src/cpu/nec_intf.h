@@ -90,6 +90,7 @@ void VezSetIRQLineAndVector(INT32 nCPU, const INT32 line, const INT32 vector, co
 
 void nec_set_vector_callback(UINT8 (*cb)());
 void nec_set_irq_line(int state); // for use with vector callback
+void nec_get_idle_regs(UINT16 *aw, UINT16 *ds0, UINT8 *iflag, UINT8 *pending);
 
 
 void VezCheatWrite(UINT32 a, UINT8 d); // cheat core

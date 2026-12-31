@@ -36,6 +36,7 @@ static UINT8 *DrvTransTab;
 
 static UINT32 *bitmap32;
 static UINT8 *DrvAlphaTable;
+static UINT8 DrvAlphaPal[0x80];
 
 static UINT8 *scroll;
 
@@ -61,6 +62,7 @@ static UINT8 fg_bank = 0;
 static UINT8 tx_bank = 0;
 
 static INT32 game_select = 0; // 0 raiden2, 1 raidendx, 2 zeroteam, 3 xsedae, 4 = r2dx, 5 nzeroteam, 6 zerotm2k
+static UINT8 s_zerotm2k_vbl_skip = 0;
 
 static struct BurnInputInfo Raiden2InputList[] = {
 	{"P1 Coin",			BIT_DIGITAL,	DrvJoy4 + 0,	"p1 coin"	},
@@ -2326,6 +2328,13 @@ static void DrvCreateAlphaTable(INT32 raiden2_alpha)
 		DrvAlphaTable[0x52e] = 1;
 		DrvAlphaTable[0x5de] = 1;
 	}
+
+	for (INT32 p = 0; p < 0x80; p++) {
+		UINT8 any = 0;
+		for (INT32 c = 0; c < 15; c++)
+			any |= DrvAlphaTable[(p << 4) + c];
+		DrvAlphaPal[p] = any;
+	}
 }
 
 static void DrvCreateTransTab()
@@ -3174,6 +3183,7 @@ static void zerotm2kGfxDescramble()
 static INT32 Zerotm2kInit()
 {
 	game_select = 6;
+	s_zerotm2k_vbl_skip = 0;
 
 	BurnSetRefreshRate(55.47);
 
@@ -3229,6 +3239,17 @@ static INT32 Zerotm2kInit()
 
 	GenericTilesInit();
 
+	/* Verify exact zerotm2k VBL wait loop at 0x83033..0x83048 before enabling skip */
+	{
+		static const UINT8 sig[22] = {
+			0xa1, 0x00, 0x96, 0x3b, 0x06, 0x00, 0x96, 0x75, 0x0d,
+			0xf7, 0x06, 0x06, 0x92, 0x00, 0x20, 0x74, 0x03, 0xe8,
+			0x92, 0x18, 0xeb, 0xed
+		};
+		if (memcmp(DrvMainROM + 0x83033, sig, sizeof(sig)) == 0)
+			s_zerotm2k_vbl_skip = 1;
+	}
+
 	DrvDoReset();
 
 	return 0;
@@ -3236,6 +3257,7 @@ static INT32 Zerotm2kInit()
 
 static INT32 DrvExit()
 {
+	s_zerotm2k_vbl_skip = 0;
 	GenericTilesExit();
 
 	VezExit();
@@ -3259,62 +3281,68 @@ static INT32 DrvExit()
 
 static inline UINT32 alpha_blend(UINT32 d, UINT32 s)
 {
-	return (((((s & 0xff00ff) * 0x7f) + ((d & 0xff00ff) * 0x81)) & 0xff00ff00) +
-		((((s & 0x00ff00) * 0x7f) + ((d & 0x00ff00) * 0x81)) & 0x00ff0000)) / 0x100;
+	return (((((s & 0xff00ffu) * 0x7fu) + ((d & 0xff00ffu) * 0x81u)) & 0xff00ff00u) +
+		((((s & 0x00ff00u) * 0x7fu) + ((d & 0x00ff00u) * 0x81u)) & 0x00ff0000u)) >> 8;
 }
 
 static void draw_layer(UINT8 *ram, INT32 scr, UINT32 color_base, INT32 bank)
 {
 	UINT16 *vram = (UINT16*)ram;
+	const INT32 sw = nScreenWidth;
+	const INT32 sh = nScreenHeight;
 
 	INT32 scrollx = (scroll[scr * 4 + 0] + (scroll[scr * 4 + 1] * 256)) & 0x1ff;
 	INT32 scrolly = (scroll[scr * 4 + 2] + (scroll[scr * 4 + 3] * 256)) & 0x1ff;
 
 	for (INT32 offs = 0; offs < 32 * 32; offs++)
 	{
-		INT32 sx = (offs & 0x1f) * 16;
-		INT32 sy = (offs / 0x20) * 16;
-
-		sx -= scrollx;
+		INT32 sx = ((offs & 0x1f) << 4) - scrollx;
 		if (sx < -15) sx += 512;
-		sy -= scrolly;
-		if (sy < -15) sy += 512;
+		if (sx >= sw) continue;
 
-		if (sy >= nScreenHeight || sx >= nScreenWidth) continue;
+		INT32 sy = ((offs >> 5) << 4) - scrolly;
+		if (sy < -15) sy += 512;
+		if (sy >= sh) continue;
 
 		INT32 attr = BURN_ENDIAN_SWAP_INT16(vram[offs]);
-		INT32 color = attr >> 12;
 		INT32 code = (attr & 0xfff) + (bank << 12);
-
 		if (DrvTransTab[code]) continue;
 
+		INT32 color = ((attr >> 12) << 4) + (INT32)color_base;
+		const UINT32 *pal = DrvPalette + color;
+		const UINT8 *gfx = DrvGfxROM1 + (code << 8);
+
+		INT32 y0 = (sy < 0) ? -sy : 0;
+		INT32 y1 = (sy + 16 > sh) ? (sh - sy) : 16;
+		INT32 x0 = (sx < 0) ? -sx : 0;
+		INT32 x1 = (sx + 16 > sw) ? (sw - sx) : 16;
+
+		UINT32 *dst = bitmap32 + (sy + y0) * sw + sx;
+		const UINT8 *g = gfx + (y0 << 4);
+
+		if (!DrvAlphaPal[color >> 4])
 		{
-			color *= 16;
-			color += color_base;
-			UINT32 *pal = DrvPalette + color;
-			UINT8 *gfx = DrvGfxROM1 + (code * 0x100);
-			UINT8 *alpha = DrvAlphaTable + color;
-			UINT32 *dst = bitmap32 + sy * nScreenWidth;
-
-			for (INT32 y = 0; y < 16; y++, sy++) {
-				if (sy >= 0 && sy < nScreenHeight) {
-					for (INT32 x = 0; x < 16; x++, sx++) {
-						if (sx < 0 || sx >= nScreenWidth) continue;
-
-						INT32 pxl = gfx[y*16+x];
-
-						if (pxl != 0x0f)
-						{
-							if (alpha[pxl]) {
-								dst[sx] = alpha_blend(dst[sx], pal[pxl]);
-							} else {
-								dst[sx] = pal[pxl];
-							}
-						}	
-					}
-					sx -= 16;
+			for (INT32 y = y0; y < y1; y++, dst += sw, g += 16)
+			{
+				for (INT32 x = x0; x < x1; x++)
+				{
+					UINT8 pxl = g[x];
+					if (pxl != 0x0f)
+						dst[x] = pal[pxl];
 				}
-				dst += nScreenWidth;
+			}
+		}
+		else
+		{
+			const UINT8 *alpha = DrvAlphaTable + color;
+			for (INT32 y = y0; y < y1; y++, dst += sw, g += 16)
+			{
+				for (INT32 x = x0; x < x1; x++)
+				{
+					UINT8 pxl = g[x];
+					if (pxl != 0x0f)
+						dst[x] = alpha[pxl] ? alpha_blend(dst[x], pal[pxl]) : pal[pxl];
+				}
 			}
 		}
 	}
@@ -3323,150 +3351,236 @@ static void draw_layer(UINT8 *ram, INT32 scr, UINT32 color_base, INT32 bank)
 static void draw_txt_layer()
 {
 	UINT16 *vram = (UINT16*)DrvTxRAM;
+	const INT32 sw = nScreenWidth;
+	const INT32 sh = nScreenHeight;
+	const INT32 cols = sw >> 3;
+	const INT32 rows = sh >> 3;
 
-	for (INT32 offs = 0; offs < 64 * 32; offs++)
+	for (INT32 ty = 0; ty < rows; ty++)
 	{
-		INT32 sx = (offs & 0x3f) * 8;
-		INT32 sy = (offs / 0x40) * 8;
-
-		if (sy >= nScreenHeight || sx >= nScreenWidth) continue;
-
-		INT32 attr = BURN_ENDIAN_SWAP_INT16(vram[offs]);
-		INT32 color = attr >> 12;
-		INT32 code = (attr & 0xfff) + (tx_bank * 0x1000);
-
-		if ((code & 0xfff) <= 0x0020) continue;
-
+		INT32 row_offs = ty << 6;
+		INT32 sy = ty << 3;
+		for (INT32 tx = 0; tx < cols; tx++)
 		{
-			color *= 16;
-			color += 0x700;
-			UINT32 *pal = DrvPalette + color;
-			UINT8 *gfx = DrvGfxROM0 + (code * 0x40);
-			UINT8 *alpha = DrvAlphaTable + color;
-			UINT32 *dst = bitmap32 + sy * nScreenWidth;
+			INT32 attr = BURN_ENDIAN_SWAP_INT16(vram[row_offs + tx]);
+			INT32 code_lo = attr & 0xfff;
+			if (code_lo <= 0x0020) continue;
 
-			for (INT32 y = 0; y < 8; y++, sy++) {
-				if (sy >= 0 && sy < nScreenHeight) {
-					for (INT32 x = 0; x < 8; x++, sx++) {
-						if (sx < 0 || sx >= nScreenWidth) continue;
+			INT32 code = code_lo + (tx_bank << 12);
+			INT32 color = ((attr >> 12) << 4) + 0x700;
+			const UINT32 *pal = DrvPalette + color;
+			const UINT8 *gfx = DrvGfxROM0 + (code << 6);
+			UINT32 *dst = bitmap32 + sy * sw + (tx << 3);
 
-						INT32 pxl = gfx[y*8+x];
+			if (!DrvAlphaPal[color >> 4])
+			{
+				for (INT32 y = 0; y < 8; y++, dst += sw, gfx += 8)
+				{
+					for (INT32 x = 0; x < 8; x++)
+					{
+						UINT8 pxl = gfx[x];
 						if (pxl != 0x0f)
-						{
-							if (alpha[pxl]) {
-								dst[sx] = alpha_blend(dst[sx], pal[pxl]);
-							} else {
-								dst[sx] = pal[pxl];
-							}
-						}	
+							dst[x] = pal[pxl];
 					}
-					sx -= 8;
 				}
-				dst += nScreenWidth;
+			}
+			else
+			{
+				const UINT8 *alpha = DrvAlphaTable + color;
+				for (INT32 y = 0; y < 8; y++, dst += sw, gfx += 8)
+				{
+					for (INT32 x = 0; x < 8; x++)
+					{
+						UINT8 pxl = gfx[x];
+						if (pxl != 0x0f)
+							dst[x] = alpha[pxl] ? alpha_blend(dst[x], pal[pxl]) : pal[pxl];
+					}
+				}
 			}
 		}
 	}
 }
 
-static void draw_single_sprite(INT32 code, INT32 color, INT32 sx, INT32 sy, INT32 flipy, INT32 flipx)
+static inline void draw_single_sprite(INT32 code, INT32 color, INT32 sx, INT32 sy, INT32 flipy, INT32 flipx)
 {
-	if (sx < -15 || sy < -15 || sy >= nScreenHeight || sx >= nScreenWidth) return;
+	const INT32 sw = nScreenWidth;
+	const INT32 sh = nScreenHeight;
+	if (sx <= -16 || sy <= -16 || sy >= sh || sx >= sw) return;
 
+	INT32 pal_off = color << 4;
+	const UINT32 *pal = DrvPalette + pal_off;
+	const UINT8 *gfx = DrvGfxROM2 + (code << 8);
+
+	INT32 y0 = (sy < 0) ? -sy : 0;
+	INT32 y1 = (sy + 16 > sh) ? (sh - sy) : 16;
+	INT32 x0 = (sx < 0) ? -sx : 0;
+	INT32 x1 = (sx + 16 > sw) ? (sw - sx) : 16;
+
+	UINT32 *dst = bitmap32 + (sy + y0) * sw + sx;
+	INT32 gy_step = flipy ? -16 : 16;
+	const UINT8 *g = gfx + ((flipy ? (15 - y0) : y0) << 4);
+
+	if (!DrvAlphaPal[color])
 	{
-		INT32 flip = (flipy ? 0xf0 : 0) + (flipx ? 0x0f : 0);
-		color *= 16;
-		UINT32 *pal = DrvPalette + color;
-		UINT8 *gfx = DrvGfxROM2 + (code * 0x100);
-		UINT8 *alpha = DrvAlphaTable + color;
-		UINT32 *dst = bitmap32 + sy * nScreenWidth;
-
-		for (INT32 y = 0; y < 16; y++, sy++) {
-			if (sy >= 0 && sy < nScreenHeight) {
-				for (INT32 x = 0; x < 16; x++, sx++) {
-					if (sx < 0 || sx >= nScreenWidth) continue;
-
-					INT32 pxl = gfx[(y*16+x)^flip];
+		if (!flipx)
+		{
+			for (INT32 y = y0; y < y1; y++, dst += sw, g += gy_step)
+			{
+				for (INT32 x = x0; x < x1; x++)
+				{
+					UINT8 pxl = g[x];
 					if (pxl != 0x0f)
-					{
-						if (alpha[pxl]) {
-							dst[sx] = alpha_blend(dst[sx], pal[pxl]);
-						} else {
-							dst[sx] = pal[pxl];
-						}
-					}	
+						dst[x] = pal[pxl];
 				}
-				sx -= 16;
 			}
-			dst += nScreenWidth;
 		}
+		else
+		{
+			for (INT32 y = y0; y < y1; y++, dst += sw, g += gy_step)
+			{
+				for (INT32 x = x0; x < x1; x++)
+				{
+					UINT8 pxl = g[15 - x];
+					if (pxl != 0x0f)
+						dst[x] = pal[pxl];
+				}
+			}
+		}
+	}
+	else
+	{
+		const UINT8 *alpha = DrvAlphaTable + pal_off;
+		if (!flipx)
+		{
+			for (INT32 y = y0; y < y1; y++, dst += sw, g += gy_step)
+			{
+				for (INT32 x = x0; x < x1; x++)
+				{
+					UINT8 pxl = g[x];
+					if (pxl != 0x0f)
+						dst[x] = alpha[pxl] ? alpha_blend(dst[x], pal[pxl]) : pal[pxl];
+				}
+			}
+		}
+		else
+		{
+			for (INT32 y = y0; y < y1; y++, dst += sw, g += gy_step)
+			{
+				for (INT32 x = x0; x < x1; x++)
+				{
+					UINT8 pxl = g[15 - x];
+					if (pxl != 0x0f)
+						dst[x] = alpha[pxl] ? alpha_blend(dst[x], pal[pxl]) : pal[pxl];
+				}
+			}
+		}
+	}
+}
+
+static UINT16 spr_buckets[4][512];
+static INT32 spr_bucket_cnt[4];
+
+static void prepare_sprites()
+{
+	spr_bucket_cnt[0] = spr_bucket_cnt[1] = spr_bucket_cnt[2] = spr_bucket_cnt[3] = 0;
+	if (layer_enable & 0x10) return;
+
+	UINT16 *sprites = (UINT16*)DrvSprRAM;
+	INT32 idx = sprites_cur_start >> 1;
+	while (idx >= 0)
+	{
+		INT32 pri = (BURN_ENDIAN_SWAP_INT16(sprites[idx]) >> 6) & 3;
+		spr_buckets[pri][spr_bucket_cnt[pri]++] = (UINT16)idx;
+		idx -= 4;
 	}
 }
 
 static void draw_sprites(INT32 priority)
 {
-	if (layer_enable & 0x10) return;
+	INT32 cnt = spr_bucket_cnt[priority];
+	if (!cnt) return;
 
 	UINT16 *sprites = (UINT16*)DrvSprRAM;
-	UINT16 *source = sprites + sprites_cur_start/2;
+	const UINT16 *bucket = spr_buckets[priority];
+	const INT32 sw = nScreenWidth;
+	const INT32 sh = nScreenHeight;
 
-	while( source >= sprites ){
+	for (INT32 i = 0; i < cnt; i++)
+	{
+		UINT16 *source = sprites + bucket[i];
+		INT32 w0 = BURN_ENDIAN_SWAP_INT16(source[0]);
 		INT32 tile_number = BURN_ENDIAN_SWAP_INT16(source[1]);
 		INT32 sx = BURN_ENDIAN_SWAP_INT16(source[2]);
 		INT32 sy = BURN_ENDIAN_SWAP_INT16(source[3]);
-		INT32 colr;
-		INT32 xtiles, ytiles;
-		INT32 ytlim, xtlim;
-		INT32 xflip, yflip;
-		INT32 xstep, ystep;
-		INT32 pri;
 
-		ytlim = (BURN_ENDIAN_SWAP_INT16(source[0]) >> 12) & 0x7;
-		xtlim = (BURN_ENDIAN_SWAP_INT16(source[0]) >> 8 ) & 0x7;
+		INT32 ytlim = ((w0 >> 12) & 0x7) + 1;
+		INT32 xtlim = ((w0 >> 8)  & 0x7) + 1;
+		INT32 xflip = (w0 >> 15) & 0x1;
+		INT32 yflip = (w0 >> 11) & 0x1;
+		INT32 colr  = w0 & 0x3f;
 
-		xflip = (BURN_ENDIAN_SWAP_INT16(source[0]) >> 15) & 0x1;
-		yflip = (BURN_ENDIAN_SWAP_INT16(source[0]) >> 11) & 0x1;
+		INT32 xstep = 16;
+		INT32 ystep = 16;
 
-		colr = BURN_ENDIAN_SWAP_INT16(source[0]) & 0x3f;
+		if (xflip) { ystep = -16; sy += ytlim * 16 - 16; }
+		if (yflip) { xstep = -16; sx += xtlim * 16 - 16; }
 
-		pri = (BURN_ENDIAN_SWAP_INT16(source[0]) >> 6) & 3;
-
-		if (pri != priority) {
-			source -= 4;
-			continue;
-		}
-		
-		ytlim += 1;
-		xtlim += 1;
-
-		xstep = 16;
-		ystep = 16;
-
-		if (xflip)
+		for (INT32 xtiles = 0; xtiles < xtlim; xtiles++)
 		{
-			ystep = -16;
-			sy += ytlim*16-16;
-		}
-
-		if (yflip)
-		{
-			xstep = -16;
-			sx += xtlim*16-16;
-		}
-
-		for (xtiles = 0; xtiles < xtlim; xtiles++)
-		{
-			for (ytiles = 0; ytiles < ytlim; ytiles++)
+			INT32 wx = (sx + xstep * xtiles) & 0x1ff;
+			if (wx >= sw) wx -= 0x200;
+			if (wx <= -16) {
+				tile_number += ytlim;
+				continue;
+			}
+			for (INT32 ytiles = 0; ytiles < ytlim; ytiles++)
 			{
-				draw_single_sprite(tile_number, colr, (sx+xstep*xtiles)&0x1ff,(sy+ystep*ytiles)&0x1ff, xflip, yflip);
-				draw_single_sprite(tile_number, colr, ((sx+xstep*xtiles)&0x1ff)-0x200,(sy+ystep*ytiles)&0x1ff, xflip, yflip);
-				draw_single_sprite(tile_number, colr, (sx+xstep*xtiles)&0x1ff,((sy+ystep*ytiles)&0x1ff)-0x200, xflip, yflip);
-				draw_single_sprite(tile_number, colr, ((sx+xstep*xtiles)&0x1ff)-0x200,((sy+ystep*ytiles)&0x1ff)-0x200, xflip, yflip);
-
+				INT32 wy = (sy + ystep * ytiles) & 0x1ff;
+				if (wy >= sh) wy -= 0x200;
+				if (wy > -16)
+					draw_single_sprite(tile_number, colr, wx, wy, xflip, yflip);
 				tile_number++;
 			}
 		}
+	}
+}
 
-		source -= 4;
+static void blit_bitmap32_to_screen()
+{
+	const INT32 total = nScreenWidth * nScreenHeight;
+	const UINT32 *src = bitmap32;
+
+	if (nBurnBpp == 2 && BurnHighCol(0xff, 0, 0, 0) == 0xf800u)
+	{
+		UINT16 *dst = (UINT16 *)pBurnDraw;
+		INT32 i = 0;
+		for (; i <= total - 4; i += 4)
+		{
+			UINT32 v0 = src[i + 0];
+			UINT32 v1 = src[i + 1];
+			UINT32 v2 = src[i + 2];
+			UINT32 v3 = src[i + 3];
+			dst[i + 0] = (UINT16)(((v0 >> 8) & 0xf800u) | ((v0 >> 5) & 0x07e0u) | ((v0 >> 3) & 0x001fu));
+			dst[i + 1] = (UINT16)(((v1 >> 8) & 0xf800u) | ((v1 >> 5) & 0x07e0u) | ((v1 >> 3) & 0x001fu));
+			dst[i + 2] = (UINT16)(((v2 >> 8) & 0xf800u) | ((v2 >> 5) & 0x07e0u) | ((v2 >> 3) & 0x001fu));
+			dst[i + 3] = (UINT16)(((v3 >> 8) & 0xf800u) | ((v3 >> 5) & 0x07e0u) | ((v3 >> 3) & 0x001fu));
+		}
+		for (; i < total; i++)
+		{
+			UINT32 v = src[i];
+			dst[i] = (UINT16)(((v >> 8) & 0xf800u) | ((v >> 5) & 0x07e0u) | ((v >> 3) & 0x001fu));
+		}
+		return;
+	}
+	if (nBurnBpp == 4 && BurnHighCol(0xff, 0, 0, 0) == 0xff0000u)
+	{
+		memcpy(pBurnDraw, src, (size_t)total * sizeof(UINT32));
+		return;
+	}
+	for (INT32 i = 0; i < total; i++)
+	{
+		UINT32 v = src[i];
+		PutPix(pBurnDraw + (i * nBurnBpp), BurnHighCol(v >> 16, (v >> 8) & 0xff, v & 0xff, 0));
 	}
 }
 
@@ -3479,11 +3593,8 @@ static INT32 DrvDraw()
 		DrvRecalc = 0;
 	}
 
-//	BurnTransferClear();
-	for (INT32 i = 0; i < nScreenWidth * nScreenHeight; i++) {
-		pTransDraw[i] = 0x0800;
-		bitmap32[i] = 0; // black
-	}
+	memset(bitmap32, 0, (size_t)(nScreenWidth * nScreenHeight) * sizeof(UINT32));
+	prepare_sprites();
 
 	if (nBurnLayer & 1) draw_sprites(0);
 	if (nSpriteEnable & 1) if (~layer_enable & 1) draw_layer(DrvBgRAM, 0, 0x400, bg_bank);
@@ -3494,9 +3605,7 @@ static INT32 DrvDraw()
 	if (nBurnLayer & 8) draw_sprites(3);
 	if (nSpriteEnable & 8) if (~layer_enable & 8) draw_txt_layer();
 
-	for (INT32 i = 0; i < nScreenWidth * nScreenHeight; i++) {
-		PutPix(pBurnDraw + (i * nBurnBpp), BurnHighCol(bitmap32[i]>>16, (bitmap32[i]>>8)&0xff, bitmap32[i]&0xff, 0));
-	}
+	blit_bitmap32_to_screen();
 	return 0;
 }
 
@@ -3513,11 +3622,8 @@ static INT32 ZeroteamDraw() // sprite priorities different
 		DrvRecalc = 0;
 	}
 
-//	BurnTransferClear();
-	for (INT32 i = 0; i < nScreenWidth * nScreenHeight; i++) {
-		pTransDraw[i] = 0x0800;
-		bitmap32[i] = 0; // black
-	}
+	memset(bitmap32, 0, (size_t)(nScreenWidth * nScreenHeight) * sizeof(UINT32));
+	prepare_sprites();
 
 	if (nSpriteEnable & 1) if (~layer_enable & 1) draw_layer(DrvBgRAM, 0, 0x400, bg_bank);
 	if (nBurnLayer & 1) draw_sprites(0);
@@ -3528,9 +3634,7 @@ static INT32 ZeroteamDraw() // sprite priorities different
 	if (nSpriteEnable & 8) if (~layer_enable & 8) draw_txt_layer();
 	if (nBurnLayer & 8) draw_sprites(3);
 
-	for (INT32 i = 0; i < nScreenWidth * nScreenHeight; i++) {
-		PutPix(pBurnDraw + (i * nBurnBpp), BurnHighCol(bitmap32[i]>>16, (bitmap32[i]>>8)&0xff, bitmap32[i]&0xff, 0));
-	}
+	blit_bitmap32_to_screen();
 
 	return 0;
 }
@@ -3573,10 +3677,40 @@ static INT32 DrvFrame()
 	ZetOpen(0);
 	VezOpen(0);
 
+	bool vez_vbl_sleeping = false;
 	for (INT32 i = 0; i < nInterleave; i++)
 	{
-		CPU_RUN(0, Vez);
-		if (i == (nInterleave-2)) VezSetIRQLineAndVector(0, 0xc0/4, CPU_IRQSTATUS_ACK);
+		if (vez_vbl_sleeping && i < (nInterleave - 2))
+		{
+			CPU_IDLE(0, Vez);
+		}
+		else
+		{
+			CPU_RUN(0, Vez);
+			if (s_zerotm2k_vbl_skip && i < (nInterleave - 3))
+			{
+				UINT32 pc = VezGetPC(-1);
+				if (pc == 0x83036u || pc == 0x8303au || pc == 0x8303cu || pc == 0x83042u || pc == 0x83047u)
+				{
+					UINT16 aw, ds0;
+					UINT8 iflag, pend;
+					nec_get_idle_regs(&aw, &ds0, &iflag, &pend);
+					if (iflag && !pend)
+					{
+						UINT32 ds_base = (UINT32)ds0 << 4;
+						UINT16 cur_vbl = VezReadWord(ds_base + 0x9600u);
+						UINT16 cur_flg = VezReadWord(ds_base + 0x9206u);
+						if (aw == cur_vbl && (cur_flg & 0x2000u) == 0)
+							vez_vbl_sleeping = true;
+					}
+				}
+			}
+		}
+		if (i == (nInterleave-2))
+		{
+			vez_vbl_sleeping = false;
+			VezSetIRQLineAndVector(0, 0xc0/4, CPU_IRQSTATUS_ACK);
+		}
 
 		CPU_RUN_TIMER(1);
 	}

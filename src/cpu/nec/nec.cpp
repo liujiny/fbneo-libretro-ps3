@@ -426,6 +426,16 @@ void necIdle(int cycles)
 	sChipsPtr->cycles_total += cycles;
 }
 
+void nec_get_idle_regs(UINT16 *aw, UINT16 *ds0, UINT8 *iflag, UINT8 *pending)
+{
+	if (!sChipsPtr) { *aw = 0; *ds0 = 0; *iflag = 0; *pending = 1; return; }
+	nec_state_t *nec_state = sChipsPtr;
+	*aw = Wreg(AW);
+	*ds0 = Sreg(DS0);
+	*iflag = (UINT8)(nec_state->IF ? 1 : 0);
+	*pending = (UINT8)(nec_state->pending_irq ? 1 : 0);
+}
+
 int nec_execute(int cycles)
 {
 	nec_state_t *nec_state = sChipsPtr;
